@@ -738,6 +738,39 @@ export const caddyBullboardRedirect: Check = (install) => {
   };
 };
 
+const API_PROXY = 'reverse_proxy op-api:3000';
+const REAL_IP_HEADER = 'header_up X-Real-IP {remote_host}';
+
+// Caddy forwards a client's own X-Real-IP, and the api reads that header
+// first, so without this anyone picks the IP their rate limits are keyed on.
+export const caddyApiRealIp: Check = (install) => {
+  const caddyfile = install.caddyfile;
+  if (caddyfile === null) {
+    return null;
+  }
+  if (!caddyfile.includes(API_PROXY) || caddyfile.includes(REAL_IP_HEADER)) {
+    return null;
+  }
+  return {
+    id: 'caddy/api-real-ip',
+    severity: 'warn',
+    title: 'Caddy passes a client-supplied X-Real-IP to the api',
+    detail:
+      'Sign-in and API rate limits are keyed on that header, so a caller could pick their own. Caddy should set it from the connection.',
+    fix: (target) => {
+      target.caddyfile = (target.caddyfile ?? '')
+        .replace(
+          /^(\s*)reverse_proxy op-api:3000[ \t]*\{[ \t]*$/m,
+          `$1${API_PROXY} {\n$1    ${REAL_IP_HEADER}`
+        )
+        .replace(
+          /^(\s*)reverse_proxy op-api:3000[ \t]*$/m,
+          `$1${API_PROXY} {\n$1    ${REAL_IP_HEADER}\n$1}`
+        );
+    },
+  };
+};
+
 // The Compose spec dropped the top-level `version` key; Compose v2 warns about
 // it on every command.
 export const composeVersionKey: Check = (install) => {
@@ -821,5 +854,6 @@ export const checks: Check[] = [
   enabledQueues,
   removedEnvVars,
   caddyBullboardRedirect,
+  caddyApiRealIp,
   composeVersionKey,
 ];

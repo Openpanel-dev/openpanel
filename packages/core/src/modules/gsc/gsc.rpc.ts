@@ -3,8 +3,8 @@
 
 import { z } from 'zod';
 import { createTRPCRouter, protectedProcedure } from '../../rpc/base';
-import { Arctic, googleGscClient } from '../auth/auth.service';
 import { zRange, zTimeInterval } from '../report/report.constants';
+import { Arctic, googleGscClient } from './src/oauth';
 
 const OAUTH_COOKIE_MAX_AGE_SECONDS = 60 * 10;
 

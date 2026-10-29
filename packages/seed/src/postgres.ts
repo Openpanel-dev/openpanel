@@ -117,6 +117,7 @@ async function upsertOrganization(
     create: {
       id: SEED_ORGANIZATION.id,
       name: SEED_ORGANIZATION.name,
+      slug: SEED_ORGANIZATION.id,
       createdByUserId: userId,
       timezone,
       onboarding: '',
@@ -136,7 +137,6 @@ async function upsertOrganization(
     create: {
       organizationId: organization.id,
       userId,
-      email: SEED_USER.email,
       role: ORGANIZATION_OWNER_ROLE,
     },
     update: { role: ORGANIZATION_OWNER_ROLE },

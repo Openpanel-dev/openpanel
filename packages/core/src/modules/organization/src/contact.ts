@@ -1,4 +1,7 @@
-import { STORED_ADMIN_ROLES } from '../organization.constants';
+import { ORGANIZATION_ADMIN_ROLES } from '../organization.constants';
+
+// Mutable for Prisma's `in`, which the `as const` below would make readonly.
+const ADMIN_ROLES: string[] = [...ORGANIZATION_ADMIN_ROLES];
 
 export interface OrganizationContact {
   id: string;
@@ -9,7 +12,10 @@ export interface OrganizationContact {
 /** The Prisma `include` `getOrganizationContact` reads: current admins, longest-standing first. */
 export const ORGANIZATION_ADMINS_INCLUDE = {
   members: {
-    where: { role: { in: STORED_ADMIN_ROLES }, user: { deletedAt: null } },
+    where: {
+      role: { in: ADMIN_ROLES },
+      user: { deletedAt: null },
+    },
     orderBy: { createdAt: 'asc' },
     select: { user: { select: { id: true, email: true, firstName: true } } },
   },

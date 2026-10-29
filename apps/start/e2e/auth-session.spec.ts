@@ -48,8 +48,8 @@ test('an invalid session cookie is treated as signed out, not as an error', asyn
   expect(guarded.status()).toBe(401);
 });
 
-// Open defect: the API reads only the first `session` value of the Cookie
-// header, so a stale cookie ahead of a valid one locks the user out.
+// An install upgraded from before better-auth still holds the old `session`
+// cookie; the API ignores it, and it must not get in the way of signing in.
 test('a stale session cookie next to a fresh one does not block signing in', async ({
   page,
   context,
@@ -64,10 +64,10 @@ test('a stale session cookie next to a fresh one does not block signing in', asy
   await gotoHydrated(page, '/login');
   const response = await submitSignIn(page, seed.user);
   expect(response.status()).toBe(200);
-  await page.screenshot({ path: `${SHOTS_DIR}/session-two-cookies.png` });
   await expect(page).toHaveURL(new RegExp(`/${seed.organizationId}$`), {
     timeout: 15_000,
   });
+  await page.screenshot({ path: `${SHOTS_DIR}/session-two-cookies.png` });
 });
 
 // Sign-up, reset and sign-in all use the password exactly as typed.

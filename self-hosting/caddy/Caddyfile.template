@@ -2,7 +2,10 @@ $DOMAIN_NAME {$SSL_CONFIG
     encode gzip
     
     handle_path /api* {
-        reverse_proxy op-api:3000
+        # The api keys rate limits on this header; a client must not set it.
+        reverse_proxy op-api:3000 {
+            header_up X-Real-IP {remote_host}
+        }
     }
 
     reverse_proxy /* op-dashboard:3000

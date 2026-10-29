@@ -42,6 +42,7 @@ describe('doctor on a v1 install', () => {
       'env/enabled-queues',
       'env/removed-vars',
       'caddy/bullboard-redirect',
+      'caddy/api-real-ip',
       'compose/version-key',
     ]);
   });
@@ -124,6 +125,24 @@ describe('doctor on a v1 install', () => {
     applyFixes(install);
     expect(install.caddyfile).toContain('redir / /bullboard/');
     expect(install.caddyfile).toContain('reverse_proxy op-worker:3000');
+  });
+
+  test('the api proxy in the Caddyfile sets X-Real-IP from the connection', () => {
+    const install = loadInstall(V1_FIXTURE);
+    applyFixes(install);
+    expect(install.caddyfile).toContain(
+      '        reverse_proxy op-api:3000 {\n            header_up X-Real-IP {remote_host}\n        }\n'
+    );
+  });
+
+  test('an api proxy block that already exists gains the header inside it', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile =
+      'x {\n    reverse_proxy op-api:3000 {\n        flush_interval -1\n    }\n}\n';
+    applyFixes(install);
+    expect(install.caddyfile).toBe(
+      'x {\n    reverse_proxy op-api:3000 {\n        header_up X-Real-IP {remote_host}\n        flush_interval -1\n    }\n}\n'
+    );
   });
 
   test('writing backs up originals and is idempotent', async () => {

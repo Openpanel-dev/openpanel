@@ -34,7 +34,7 @@ interface Invite {
 interface Member {
   id: string;
   userId: string;
-  email: string;
+  user: { email: string };
   role: string;
   projectScope: 'all' | 'selected';
   projects: { projectId: string; level: string | null }[];
@@ -143,10 +143,9 @@ test.afterEach(async ({ page, seed }) => {
     }
   }
   for (const member of await listMembers(page, organizationId)) {
-    if (THROWAWAY_EMAIL.test(member.email)) {
+    if (THROWAWAY_EMAIL.test(member.user.email)) {
       await trpcMutation(page, 'organization.removeMember', {
         organizationId,
-        userId: member.userId,
         id: member.id,
       });
     }
@@ -200,7 +199,7 @@ test('invite validation: bad email, existing member, duplicate', async ({
   await sheet.getByLabel('Email').fill(seed.user.email.toUpperCase());
   await sendInvite(sheet);
   await expect(
-    page.getByText('User is already a member of the organization')
+    page.getByText('User is already a member of this organization')
   ).toBeVisible();
 
   await sheet.getByLabel('Email').fill(email);
@@ -214,7 +213,7 @@ test('invite validation: bad email, existing member, duplicate', async ({
   await sheet.getByLabel('Email').fill(email.toUpperCase());
   await sendInvite(sheet);
   await expect(
-    page.getByText('User is already invited to the organization')
+    page.getByText('User is already invited to this organization')
   ).toBeVisible();
   await sheet.getByRole('button', { name: 'Close' }).first().click();
 
@@ -341,7 +340,7 @@ test.describe('an invited member', () => {
         )
       ).toBe(false);
       const member = (await listMembers(page, seed.organizationId)).find(
-        (candidate) => candidate.email === email
+        (candidate) => candidate.user.email === email
       );
       expect(member?.role).toBe('member');
       expect(member?.projectScope).toBe('selected');
@@ -468,7 +467,7 @@ test.describe('an invited member', () => {
     );
     try {
       const member = (await listMembers(page, seed.organizationId)).find(
-        (candidate) => candidate.email === email
+        (candidate) => candidate.user.email === email
       );
       expect(member?.role).toBe('viewer');
       expect(member?.projectScope).toBe('selected');

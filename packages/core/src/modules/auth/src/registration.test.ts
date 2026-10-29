@@ -3,14 +3,14 @@ import { testCoreConfig } from '../../../../test/config-fixture';
 import type { ServiceDeps } from '../../../services';
 import { getIsRegistrationAllowed } from './registration';
 
-const HOUR_MS = 60 * 60 * 1000;
 const EXISTING_USER = { id: 'user_1' };
 const mockFirstUser = mock(
   async (): Promise<{ id: string } | null> => EXISTING_USER
 );
-const mockInviteFindUnique = mock(
-  async (): Promise<{ id: string; expiresAt: Date } | null> => null
+const mockInviteFindFirst = mock(
+  async (_query: unknown): Promise<{ id: string } | null> => null
 );
+const INVITE = { inviteId: 'invite-1', email: 'ada@example.com' };
 
 /**
  * ALLOW_REGISTRATION / ALLOW_INVITATION arrive as `config.auth`, where
@@ -25,7 +25,7 @@ function depsWith(auth: {
   return {
     db: {
       user: { findFirst: mockFirstUser },
-      invite: { findUnique: mockInviteFindUnique },
+      invite: { findFirst: mockInviteFindFirst },
     },
     config: testCoreConfig({ auth: { ...base.auth, ...auth } }),
   } as unknown as ServiceDeps;
@@ -33,10 +33,10 @@ function depsWith(auth: {
 
 beforeEach(() => {
   mockFirstUser.mockClear();
-  mockInviteFindUnique.mockClear();
+  mockInviteFindFirst.mockClear();
   // Not the first user unless a test says otherwise
   mockFirstUser.mockResolvedValue(EXISTING_USER);
-  mockInviteFindUnique.mockResolvedValue(null);
+  mockInviteFindFirst.mockResolvedValue(null);
 });
 
 describe('getIsRegistrationAllowed', () => {
@@ -60,57 +60,68 @@ describe('getIsRegistrationAllowed', () => {
   });
 
   it('allows a new user holding a valid invite when registration is disabled', async () => {
-    mockInviteFindUnique.mockResolvedValue({
-      id: 'invite-1',
-      expiresAt: new Date(Date.now() + HOUR_MS),
-    });
+    mockInviteFindFirst.mockResolvedValue({ id: 'invite-1' });
 
     expect(
       await getIsRegistrationAllowed(
         depsWith({ allowRegistration: false, allowInvitation: true }),
-        'invite-1'
+        INVITE
       )
     ).toBe(true);
   });
 
-  it('blocks an expired invite', async () => {
-    mockInviteFindUnique.mockResolvedValue({
-      id: 'invite-1',
-      expiresAt: new Date(Date.now() - HOUR_MS),
-    });
+  it('looks for a pending, unexpired invite sent to the same address', async () => {
+    await getIsRegistrationAllowed(
+      depsWith({ allowRegistration: false, allowInvitation: true }),
+      INVITE
+    );
 
-    expect(
-      await getIsRegistrationAllowed(
-        depsWith({ allowRegistration: false, allowInvitation: true }),
-        'invite-1'
-      )
-    ).toBe(false);
+    expect(mockInviteFindFirst).toHaveBeenCalledTimes(1);
+    expect(mockInviteFindFirst.mock.calls[0]?.[0]).toMatchObject({
+      where: {
+        id: 'invite-1',
+        email: { equals: 'ada@example.com', mode: 'insensitive' },
+        status: 'pending',
+        expiresAt: { gt: expect.any(Date) },
+      },
+    });
   });
 
-  it('blocks an unknown invite id', async () => {
-    mockInviteFindUnique.mockResolvedValue(null);
+  it('checks the invite alone when the address is not known yet', async () => {
+    mockInviteFindFirst.mockResolvedValue({ id: 'invite-1' });
 
     expect(
       await getIsRegistrationAllowed(
         depsWith({ allowRegistration: false, allowInvitation: true }),
-        'nope'
+        { inviteId: 'invite-1' }
+      )
+    ).toBe(true);
+    expect(mockInviteFindFirst.mock.calls[0]?.[0]).toMatchObject({
+      where: { id: 'invite-1', email: undefined, status: 'pending' },
+    });
+  });
+
+  it('blocks an unknown invite, or one for another address', async () => {
+    mockInviteFindFirst.mockResolvedValue(null);
+
+    expect(
+      await getIsRegistrationAllowed(
+        depsWith({ allowRegistration: false, allowInvitation: true }),
+        { inviteId: 'nope', email: 'ada@example.com' }
       )
     ).toBe(false);
   });
 
   it('blocks a valid invite when invitations are disabled', async () => {
-    mockInviteFindUnique.mockResolvedValue({
-      id: 'invite-1',
-      expiresAt: new Date(Date.now() + HOUR_MS),
-    });
+    mockInviteFindFirst.mockResolvedValue({ id: 'invite-1' });
 
     expect(
       await getIsRegistrationAllowed(
         depsWith({ allowRegistration: false, allowInvitation: false }),
-        'invite-1'
+        INVITE
       )
     ).toBe(false);
-    expect(mockInviteFindUnique).not.toHaveBeenCalled();
+    expect(mockInviteFindFirst).not.toHaveBeenCalled();
   });
 
   it('allows open self-hosted registration', async () => {
@@ -123,9 +134,9 @@ describe('getIsRegistrationAllowed', () => {
     expect(
       await getIsRegistrationAllowed(
         depsWith({ allowRegistration: false, allowInvitation: true }),
-        'inv\0ite'
+        { inviteId: 'inv\0ite' }
       )
     ).toBe(false);
-    expect(mockInviteFindUnique).not.toHaveBeenCalled();
+    expect(mockInviteFindFirst).not.toHaveBeenCalled();
   });
 });

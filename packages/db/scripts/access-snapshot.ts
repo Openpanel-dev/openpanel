@@ -45,7 +45,6 @@ function sortLines(lines: AccessLine[]): AccessLine[] {
 
 async function loadMembers() {
   return db.member.findMany({
-    where: { userId: { not: null } },
     select: {
       userId: true,
       organizationId: true,
@@ -70,7 +69,7 @@ async function legacySnapshot(): Promise<AccessLine[]> {
       const read = member.projectScope === 'all' || grant !== undefined;
       lines.push({
         organizationId: member.organizationId,
-        userId: member.userId as string,
+        userId: member.userId,
         projectId: project.id,
         read,
         write: read && !isReadOnly && grant?.level !== 'read',
@@ -85,7 +84,7 @@ async function currentSnapshot(): Promise<AccessLine[]> {
   const members = await loadMembers();
   const lines: AccessLine[] = [];
   for (const member of members) {
-    const userId = member.userId as string;
+    const { userId } = member;
     const organizationId = member.organizationId;
     await getOrganizationAccess.clear({ userId, organizationId });
     const organizationAccess = await getOrganizationAccess({

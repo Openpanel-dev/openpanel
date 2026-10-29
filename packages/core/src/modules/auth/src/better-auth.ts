@@ -1,8 +1,5 @@
-// Sign-in, sign-up, password reset and two-factor run on better-auth. Legacy
-// `session` cookies still resolve (see `http/session.ts`) and are handed
-// better-auth's cookie on the way out, until PR 4 drops them.
-
 import type { Session, User } from '@openpanel/db/src/prisma-client';
+import { generateSecureId } from '@openpanel/shared';
 import { APIError, type BetterAuthPlugin, betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { createAuthMiddleware, getOAuthState } from 'better-auth/api';
@@ -19,13 +16,12 @@ import type { CoreConfig } from '../../../config';
 import type { Db, RedisClient } from '../../../context';
 import type { Logger } from '../../../logger';
 import type { ISetCookie } from '../../../shared/cookie';
-import { connectUserToOrganization } from '../../organization/organization.service';
 import { INVITE_HEADER, PASSWORD_RESET_REQUIRED } from '../auth.constants';
 import { cookieOptions } from './constants';
-import { isOAuthClientConfigured } from './oauth';
+import { isOAuthClientConfigured } from './oauth-client';
+import { organizationPlugin } from './organization-plugin';
 import { hashPassword, verifyPasswordHash } from './password';
 import { getIsRegistrationAllowed } from './registration';
-import { generateSessionToken } from './token';
 
 export const AUTH_BASE_PATH = '/api/auth';
 const COOKIE_PREFIX = 'openpanel';
@@ -110,7 +106,24 @@ async function readInviteId(ctx: InviteSource): Promise<string | undefined> {
   return ctx.getCookie(INVITE_COOKIE) ?? undefined;
 }
 
-function invitePlugin(deps: AuthDeps) {
+type AcceptInvitation = (request: {
+  body: { invitationId: string };
+  headers: Headers;
+}) => Promise<unknown>;
+
+/** A request that carries the session better-auth has just created. */
+async function sessionHeaders(secret: string, token: string): Promise<Headers> {
+  const signed = `${token}.${await makeSignature(token, secret)}`;
+  return new Headers({
+    cookie: `${AUTH_SESSION_COOKIE}=${encodeURIComponent(signed)}`,
+  });
+}
+
+function invitePlugin(
+  deps: AuthDeps,
+  secret: string,
+  acceptInvitation: () => AcceptInvitation
+) {
   return {
     id: 'openpanel-invite',
     hooks: {
@@ -134,14 +147,15 @@ function invitePlugin(deps: AuthDeps) {
               }
               return;
             }
-            // Best effort: an expired invite must not undo the sign-in.
-            await connectUserToOrganization(deps, {
-              user: signedIn.user,
-              inviteId,
+            // Best effort: an expired invite, or one sent to another
+            // address, must not undo the sign-in.
+            await acceptInvitation()({
+              body: { invitationId: inviteId },
+              headers: await sessionHeaders(secret, signedIn.session.token),
             }).catch((error: unknown) => {
-              deps.logger.error(
+              deps.logger.warn(
                 { err: error, userId: signedIn.user.id, inviteId },
-                'Failed to connect user to organization via invite'
+                'Invite not accepted on sign-in'
               );
             });
             if (ctx.getCookie(INVITE_COOKIE)) {
@@ -251,7 +265,9 @@ function socialProviders(config: CoreConfig) {
 
 function buildAuth(deps: AuthDeps, secret: string) {
   const { db, config, logger, redis } = deps;
-  return betterAuth({
+  // Set once the instance exists; the invite hook only runs on a request.
+  let acceptInvitation: AcceptInvitation | undefined;
+  const auth = betterAuth({
     secret,
     basePath: AUTH_BASE_PATH,
     trustedOrigins: config.auth.trustedOrigins,
@@ -319,7 +335,8 @@ function buildAuth(deps: AuthDeps, secret: string) {
         create: {
           before: async (user, ctx) => {
             const inviteId = ctx ? await readInviteId(ctx) : undefined;
-            if (!(await getIsRegistrationAllowed(deps, inviteId))) {
+            const invite = inviteId ? { inviteId, email: user.email } : null;
+            if (!(await getIsRegistrationAllowed(deps, invite))) {
               throw new APIError('FORBIDDEN', {
                 code: 'REGISTRATION_NOT_ALLOWED',
                 message: 'Registrations are not allowed',
@@ -347,6 +364,11 @@ function buildAuth(deps: AuthDeps, secret: string) {
       useSecureCookies: false,
       defaultCookieAttributes: cookieOptions(config),
       ipAddress: { ipAddressHeaders: [TRUSTED_IP_HEADER] },
+      database: {
+        // `members.id` is a uuid column; every other id is text.
+        generateId: ({ model }) =>
+          model === 'member' ? false : generateSecureId(model),
+      },
     },
     plugins: [
       exposedPathsPlugin,
@@ -360,23 +382,30 @@ function buildAuth(deps: AuthDeps, secret: string) {
         customResolveMethod: (ctx) =>
           ctx.path.startsWith('/two-factor/') ? 'email' : null,
       }),
+      organizationPlugin(deps),
       // After `twoFactor`, so a sign-in still waiting for its second factor
       // has no session yet and keeps the invite for later.
-      invitePlugin(deps),
+      invitePlugin(deps, secret, () => {
+        if (!acceptInvitation) {
+          throw new Error('better-auth is not built yet');
+        }
+        return acceptInvitation;
+      }),
     ],
   });
+  acceptInvitation = (request) => auth.api.acceptInvitation(request);
+  return auth;
 }
 
 export type Auth = ReturnType<typeof buildAuth>;
 
-/** Null without a secret: sessions then resolve through the legacy cookie only. */
-export function createAuth(deps: AuthDeps): Auth | null {
+/** Throws without a secret, so a misconfigured API fails at boot rather than refusing every sign-in. */
+export function createAuth(deps: AuthDeps): Auth {
   const secret = deps.config.auth.secret;
   if (!secret) {
-    deps.logger.warn(
-      'AUTH_SECRET and COOKIE_SECRET are unset; sign-in is unavailable and only legacy sessions resolve'
+    throw new Error(
+      'AUTH_SECRET (or COOKIE_SECRET) must be set: it signs every sign-in session'
     );
-    return null;
   }
   return buildAuth(deps, secret);
 }
@@ -456,6 +485,7 @@ export async function getAuthSession(
       expiresAt: session.expiresAt,
       ipAddress: session.ipAddress ?? null,
       userAgent: session.userAgent ?? null,
+      activeOrganizationId: session.activeOrganizationId ?? null,
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
     },
@@ -483,49 +513,6 @@ export async function signInWithPassword(
   return 'twoFactorRedirect' in result.response
     ? { type: 'two_factor' }
     : { type: 'signed_in' };
-}
-
-/**
- * The token better-auth knows this session by. It is its own random value, never
- * the legacy cookie's: that cookie is unsigned, so storing it would let a
- * database read sign in.
- */
-async function claimAuthToken(db: Db, session: Session): Promise<string> {
-  if (session.token) {
-    return session.token;
-  }
-  const token = generateSessionToken();
-  const claimed = await db.session.updateMany({
-    where: { id: session.id, token: null },
-    data: { token },
-  });
-  if (claimed.count > 0) {
-    return token;
-  }
-  // A concurrent request upgraded it first.
-  const row = await db.session.findUniqueOrThrow({
-    where: { id: session.id },
-    select: { token: true },
-  });
-  return row.token ?? token;
-}
-
-/**
- * Gives a legacy session better-auth's cookie on the same row, so the session
- * keeps its id and expiry and signing out either way ends both.
- */
-export async function upgradeLegacySession(
-  { db, config }: Pick<AuthDeps, 'db' | 'config'>,
-  secret: string,
-  session: Session,
-  setCookie: ISetCookie
-): Promise<void> {
-  const token = await claimAuthToken(db, session);
-  const signature = await makeSignature(token, secret);
-  setCookie(AUTH_SESSION_COOKIE, `${token}.${signature}`, {
-    ...cookieOptions(config),
-    maxAge: Math.floor((session.expiresAt.getTime() - Date.now()) / 1000),
-  });
 }
 
 export function deleteAuthSessionCookie(

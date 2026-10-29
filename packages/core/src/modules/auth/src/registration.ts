@@ -14,7 +14,7 @@ const NUL = '\0';
  */
 export async function getIsRegistrationAllowed(
   deps: RegistrationDeps,
-  inviteId?: string | null
+  invite?: { inviteId: string; email?: string } | null
 ) {
   const { allowRegistration, allowInvitation } = deps.config.auth;
   if (allowRegistration === undefined) {
@@ -27,24 +27,33 @@ export async function getIsRegistrationAllowed(
     return true;
   }
 
-  // 2. If there is an invite, it must exist and be unexpired
-  if (inviteId) {
+  // 2. An invite admits only the address it was sent to, as acceptance does.
+  // The sign-up page asks before it knows the address; creating the user
+  // always passes it.
+  if (invite) {
     if (allowInvitation === false) {
       return false;
     }
 
     // Postgres text cannot hold NUL: no invite matches, and the lookup would throw.
-    if (inviteId.includes(NUL)) {
+    if (invite.inviteId.includes(NUL)) {
       return false;
     }
 
-    const invite = await deps.db.invite.findUnique({
+    const pending = await deps.db.invite.findFirst({
       where: {
-        id: inviteId,
+        id: invite.inviteId,
+        email:
+          invite.email === undefined
+            ? undefined
+            : { equals: invite.email, mode: 'insensitive' },
+        status: 'pending',
+        expiresAt: { gt: new Date() },
       },
+      select: { id: true },
     });
 
-    return !!invite && invite.expiresAt >= new Date();
+    return pending !== null;
   }
 
   return allowRegistration;

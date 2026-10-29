@@ -7,7 +7,6 @@ const ORG_ID = `${PREFIX}-org`;
 const OTHER_ORG_ID = `${PREFIX}-other-org`;
 
 const id = (name: string) => `${PREFIX}-${name}`;
-const OLDER = new Date('2024-01-01T00:00:00Z');
 const NEWER = new Date('2024-06-01T00:00:00Z');
 
 async function cleanUp() {
@@ -45,10 +44,7 @@ async function seed() {
         lastName: 'Hopper',
       },
       { id: id('github'), email: 'm29-github@test' },
-      { id: id('google-dup'), email: 'm29-google-dup@test' },
       { id: id('imported'), email: 'm29-imported@test' },
-      { id: id('shared-a'), email: 'm29-shared-a@test' },
-      { id: id('shared-b'), email: 'm29-shared-b@test' },
     ],
   });
   await db.account.createMany({
@@ -63,36 +59,13 @@ async function seed() {
         id: id('acc-google'),
         userId: id('admin'),
         provider: 'google',
-        providerId: 'g-1',
+        accountId: 'g-1',
       },
       {
         id: id('acc-github'),
         userId: id('github'),
         provider: 'github',
-        providerId: 'gh-1',
-        createdAt: OLDER,
-      },
-      {
-        id: id('acc-github-dup'),
-        userId: id('github'),
-        provider: 'github',
-        providerId: 'gh-1',
-        createdAt: NEWER,
-      },
-      {
-        id: id('acc-google-no-email'),
-        userId: id('google-dup'),
-        provider: 'google',
-        providerId: 'g-dup',
-        createdAt: OLDER,
-      },
-      {
-        id: id('acc-google-with-email'),
-        userId: id('google-dup'),
-        provider: 'google',
-        providerId: 'g-dup',
-        email: 'm29-google-dup@test',
-        createdAt: NEWER,
+        accountId: 'gh-1',
       },
       { id: id('acc-oauth'), userId: id('imported'), provider: 'oauth' },
       {
@@ -101,27 +74,21 @@ async function seed() {
         provider: 'github',
         email: 'm29-member@test',
       },
-      {
-        id: id('acc-shared-a'),
-        userId: id('shared-a'),
-        provider: 'github',
-        providerId: 'gh-shared',
-      },
-      {
-        id: id('acc-shared-b'),
-        userId: id('shared-b'),
-        provider: 'github',
-        providerId: 'gh-shared',
-      },
     ],
   });
   await db.organization.create({
-    data: { id: ORG_ID, name: 'M29', createdByUserId: id('creator') },
+    data: {
+      id: ORG_ID,
+      name: 'M29',
+      slug: ORG_ID,
+      createdByUserId: id('creator'),
+    },
   });
   await db.organization.create({
     data: {
       id: OTHER_ORG_ID,
       name: 'M29 other',
+      slug: OTHER_ORG_ID,
       createdByUserId: id('demoted-creator'),
     },
   });
@@ -130,25 +97,21 @@ async function seed() {
       {
         organizationId: ORG_ID,
         userId: id('creator'),
-        email: 'm29-creator@test',
         role: 'org:admin',
       },
       {
         organizationId: ORG_ID,
         userId: id('admin'),
-        email: 'm29-admin@test',
         role: 'org:admin',
       },
       {
         organizationId: ORG_ID,
         userId: id('member'),
-        email: 'm29-member@test',
         role: 'org:member',
       },
       {
         organizationId: OTHER_ORG_ID,
         userId: id('demoted-creator'),
-        email: 'm29-demoted@test',
         role: 'org:member',
       },
     ],
@@ -174,7 +137,7 @@ async function snapshot() {
     }),
     db.account.findMany({
       where: { id: { startsWith: `${PREFIX}-` } },
-      select: { id: true, provider: true, providerId: true, accountId: true },
+      select: { id: true, provider: true, accountId: true },
       orderBy: { id: 'asc' },
     }),
     db.member.findMany({
@@ -233,7 +196,7 @@ describe('29-better-auth-backfill', () => {
     });
   });
 
-  it('copies the IdP id into accountId for Google and GitHub', () => {
+  it('leaves Google and GitHub account ids alone', () => {
     expect(after.accounts[id('acc-google')]?.accountId).toBe('g-1');
     expect(after.accounts[id('acc-github')]?.accountId).toBe('gh-1');
   });
@@ -244,23 +207,6 @@ describe('29-better-auth-backfill', () => {
       accountId: null,
     });
     expect(after.accounts[id('acc-github-no-id')]?.accountId).toBeNull();
-  });
-
-  it("keeps the oldest of a user's duplicate accounts", () => {
-    expect(after.accounts[id('acc-github')]).toBeDefined();
-    expect(after.accounts[id('acc-github-dup')]).toBeUndefined();
-  });
-
-  it('prefers the duplicate that has an email over the oldest', () => {
-    expect(after.accounts[id('acc-google-with-email')]?.accountId).toBe(
-      'g-dup'
-    );
-    expect(after.accounts[id('acc-google-no-email')]).toBeUndefined();
-  });
-
-  it('keeps one IdP id shared by two users on both', () => {
-    expect(after.accounts[id('acc-shared-a')]?.accountId).toBe('gh-shared');
-    expect(after.accounts[id('acc-shared-b')]?.accountId).toBe('gh-shared');
   });
 
   it("renames roles and makes the creator's admin membership owner", () => {

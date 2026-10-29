@@ -171,8 +171,10 @@ function registrationDb(hasUsers: boolean, inviteExpiresAt?: Date) {
   return {
     user: { findFirst: async () => (hasUsers ? { id: 'user_1' } : null) },
     invite: {
-      findUnique: async () =>
-        inviteExpiresAt ? { expiresAt: inviteExpiresAt } : null,
+      findFirst: async ({ where }: { where: { expiresAt: { gt: Date } } }) =>
+        inviteExpiresAt && inviteExpiresAt > where.expiresAt.gt
+          ? { id: 'inv_1' }
+          : null,
     },
   } as unknown as Partial<HttpCtx['db']>;
 }
