@@ -35,7 +35,7 @@ const getGeoLocation = mock(
     latitude: 59,
   })
 );
-const getAsnInfo = mock(async () => ({
+const getAsnInfo = mock(async (_ip?: string) => ({
   asn: undefined,
   org: undefined,
   isHosting: false,
@@ -407,5 +407,101 @@ describe('ingestTrack — __identify', () => {
       expect([identify, eventProfileId]).toEqual([identify, 'fallback']);
       expect(identifyProfile).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe('ingestTrack geolocation opt-out', () => {
+  it.each([
+    'track',
+    'identify',
+  ] as const)('omits location for %s when __geo is false', async (type) => {
+    const produce = mock(async (_payload: unknown) => undefined);
+    identifyProfile.mockClear();
+    getGeoLocation.mockClear();
+    const body: ITrackHandlerPayload =
+      type === 'track'
+        ? { type, payload: { name: 'purchase', properties: { __geo: false } } }
+        : {
+            type,
+            payload: { profileId: 'user-1', properties: { __geo: false } },
+          };
+    await ingestTrack(request(body), transport(produce));
+    expect(getGeoLocation).not.toHaveBeenCalled();
+    if (type === 'track') {
+      expect(produce.mock.calls[0]?.[0]).toHaveProperty(
+        'geo.country',
+        undefined
+      );
+    } else {
+      expect(identifyProfile).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        expect.anything(),
+        expect.objectContaining({
+          geo: expect.objectContaining({ country: undefined }),
+        })
+      );
+    }
+  });
+});
+
+describe('geolocation defaults and identity', () => {
+  it.each([
+    undefined,
+    true,
+    'false',
+    null,
+    0,
+  ])('keeps lookup enabled for %j', async (value) => {
+    getGeoLocation.mockClear();
+    const produce = mock(async (_payload: unknown) => undefined);
+    await ingestTrack(request(track({ __geo: value })), transport(produce));
+    expect(getGeoLocation).toHaveBeenCalledTimes(1);
+    expect(produce.mock.calls[0]?.[0]).toHaveProperty('geo.country', 'SE');
+  });
+  it('preserves identity and ASN detection when location is disabled', async () => {
+    const produce = mock(async (_payload: unknown) => undefined);
+    const baseline = await ingestTrack(request(track()), transport(produce));
+    getAsnInfo.mockClear();
+    const result = await ingestTrack(
+      request(track({ __geo: false })),
+      transport(produce)
+    );
+    expect(result).toEqual(baseline);
+    expect(getAsnInfo).toHaveBeenCalledTimes(1);
+    expect(getAsnInfo).toHaveBeenCalledWith('1.2.3.4');
+    expect(produce.mock.calls[1]?.[0]).not.toHaveProperty(
+      'event.properties.__geo'
+    );
+  });
+});
+
+describe('geolocation opt-out with attached identification', () => {
+  it('omits location from __identify and consumes the control property', async () => {
+    identifyProfile.mockClear();
+    getGeoLocation.mockClear();
+    const produce = mock(async (_payload: unknown) => undefined);
+    await ingestTrack(
+      request(
+        track({
+          __geo: false,
+          __identify: { profileId: 'attached-user', firstName: 'Ada' },
+        })
+      ),
+      transport(produce)
+    );
+    expect(getGeoLocation).not.toHaveBeenCalled();
+    expect(identifyProfile).toHaveBeenCalledTimes(1);
+    expect(identifyProfile).toHaveBeenCalledWith(
+      expect.anything(),
+      PROJECT_ID,
+      expect.objectContaining({ profileId: 'attached-user' }),
+      expect.objectContaining({
+        geo: expect.objectContaining({ country: undefined, city: undefined }),
+      })
+    );
+    expect(produce.mock.calls[0]?.[0]).not.toHaveProperty(
+      'event.properties.__geo'
+    );
   });
 });
