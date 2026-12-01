@@ -234,6 +234,17 @@ describe('sanitizeTrackedProperties', () => {
         __path: asBuffer('/reset?token=a&tab=1'),
       })
     ).toEqual({ href: 'https://pay.example/checkout', __path: '/reset?tab=1' });
+    expect(
+      sanitizeTrackedProperties<Record<string, unknown>>('screen_view', {
+        __query: asBuffer('?token=a&utm_source=mail'),
+        __hash: asBuffer('#access_token=b'),
+      })
+    ).toEqual({ __query: { utm_source: 'mail' }, __hash: undefined });
+    expect(
+      sanitizeTrackedProperties<Record<string, unknown>>('screen_view', {
+        __query: 'token=a',
+      })
+    ).toEqual({ __query: {} });
   });
 
   it('passes missing properties through', () => {

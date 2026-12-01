@@ -3,7 +3,11 @@
 // ids. These helpers strip them before an event is queued, again in the worker
 // for messages queued before, and in the importers. All of them are idempotent.
 
-import { decodeSerializedBuffer, isSerializedBuffer } from '@openpanel/shared';
+import {
+  decodeSerializedBuffer,
+  isSerializedBuffer,
+  parseSearchParams,
+} from '@openpanel/shared';
 import {
   SECRET_QUERY_PARAM_NAMES,
   SECRET_QUERY_PARAM_WORDS,
@@ -180,11 +184,21 @@ export function sanitizeTrackedProperties<
       sanitized[key] = toOriginAndPath(value);
     }
   }
-  if (isRecord(sanitized.__query)) {
-    sanitized.__query = sanitizeQueryRecord(sanitized.__query);
+  // `__query` as text (or a serialized Buffer of it) becomes the record the
+  // worker merges, so a secret cannot ride through as one opaque value.
+  const queryText = urlText(sanitized.__query);
+  const query =
+    queryText === undefined
+      ? sanitized.__query
+      : parseSearchParams(new URLSearchParams(queryText));
+  if (isRecord(query)) {
+    sanitized.__query = sanitizeQueryRecord(query);
+  } else if (queryText !== undefined) {
+    sanitized.__query = undefined;
   }
-  if (typeof sanitized.__hash === 'string') {
-    sanitized.__hash = sanitizeUrlFragment(sanitized.__hash) || undefined;
+  const hash = urlText(sanitized.__hash);
+  if (hash !== undefined) {
+    sanitized.__hash = sanitizeUrlFragment(hash) || undefined;
   }
   const href = urlText(sanitized[LINK_OUT_URL_PROPERTY]);
   if (eventName === LINK_OUT_EVENT && href !== undefined) {
