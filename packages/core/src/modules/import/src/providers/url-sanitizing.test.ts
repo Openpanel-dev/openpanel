@@ -87,4 +87,80 @@ describe('importers strip URL credentials', () => {
     expect(JSON.stringify(event)).not.toContain('SENTINEL');
     expect(event.properties['__query.utm_source']).toBe('mail');
   });
+
+  it('mixpanel: an uppercase scheme, a named route and the utm workaround', () => {
+    const provider = new MixpanelProvider('pid', {
+      from: '2025-01-01',
+      to: '2025-01-02',
+      serviceAccount: 'sa',
+      serviceSecret: 'ss',
+      projectId: '123',
+      provider: 'mixpanel',
+      type: 'api',
+      mapScreenViewProperty: undefined,
+    });
+
+    const event = provider.transformEvent({
+      event: 'callback',
+      properties: {
+        time: 1_746_097_970,
+        distinct_id: '$device:123',
+        $device_id: '123',
+        $current_url: 'HTTPS://shop.example/callback?token=SENTINEL_UPPER',
+        utm_source: 'token=SENTINEL_UTM&utm_medium=mail',
+        mp_lib: 'web',
+      },
+    });
+
+    expect(JSON.stringify(event)).not.toContain('SENTINEL');
+    expect(event.properties['__query.utm_medium']).toBe('mail');
+  });
+
+  it('amplitude: a named route', () => {
+    const provider = new AmplitudeProvider('pid', {
+      provider: 'amplitude',
+      type: 'api',
+      apiKey: 'k',
+      secretKey: 's',
+      from: '2025-01-01',
+      to: '2025-01-02',
+    });
+
+    const event = provider.transformEvent({
+      event_type: 'screen',
+      event_properties: { page_url: 'Checkout?session_id=SENTINEL_ROUTE' },
+      user_properties: {},
+      device_id: 'd1',
+      event_time: '2025-01-01 10:00:00.000000',
+      platform: 'iOS',
+    });
+
+    expect(JSON.stringify(event)).not.toContain('SENTINEL');
+    expect(event.path).toBe('Checkout');
+  });
+
+  it('umami: the referrer query', () => {
+    const provider = new UmamiProvider('pid', {
+      provider: 'umami',
+      type: 'file',
+      fileUrl: 'https://files.example/export.csv',
+      projectMapper: [],
+    });
+
+    const event = provider.transformEvent({
+      event_type: 1,
+      event_name: '',
+      created_at: new Date('2025-01-01T10:00:00Z'),
+      event_id: 'e1',
+      session_id: 's1',
+      website_id: 'w1',
+      hostname: 'shop.example',
+      url_path: '/x',
+      referrer_domain: 'accounts.example',
+      referrer_path: '/oauth/authorize?code=SENTINEL_REFERRER',
+    } as Parameters<UmamiProvider['transformEvent']>[0]);
+
+    expect(JSON.stringify(event)).not.toContain('SENTINEL');
+    expect(event.referrer).toBe('https://accounts.example/oauth/authorize');
+  });
 });

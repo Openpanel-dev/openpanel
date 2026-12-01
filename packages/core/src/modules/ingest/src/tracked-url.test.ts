@@ -93,9 +93,18 @@ describe('sanitizeTrackedUrl', () => {
     );
   });
 
-  it('drops userinfo', () => {
+  it('drops userinfo, with or without a scheme and with an @ inside it', () => {
     expect(sanitizeTrackedUrl('https://user:pass@app.example/x?page=2')).toBe(
       'https://app.example/x?page=2'
+    );
+    expect(sanitizeTrackedUrl('//user:pass@app.example/x')).toBe(
+      '//app.example/x'
+    );
+    expect(sanitizeTrackedUrl('https://u:p@ss@app.example/x')).toBe(
+      'https://app.example/x'
+    );
+    expect(sanitizeTrackedUrl('https://app.example/u/@carl')).toBe(
+      'https://app.example/u/@carl'
     );
   });
 

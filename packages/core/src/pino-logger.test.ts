@@ -46,6 +46,18 @@ describe('createLogger', () => {
     expect(output()).toContain('profile-1');
   });
 
+  it('redacts the message pino takes from an error, and object arguments', () => {
+    const { logger, output } = loggerWithOutput();
+
+    logger.error({ err: new Error('/cb?token=SENTINEL_ERROR_MESSAGE') });
+    logger.error(new Error('/cb?token=SENTINEL_BARE_ERROR'));
+    logger.info('callback %j', { url: '/cb?token=SENTINEL_OBJECT_ARG' });
+
+    expect(output()).not.toContain('SENTINEL_ERROR_MESSAGE');
+    expect(output()).not.toContain('SENTINEL_BARE_ERROR');
+    expect(output()).not.toContain('SENTINEL_OBJECT_ARG');
+  });
+
   it('redacts a URL credential in any string field, whatever its key', () => {
     const { logger, output } = loggerWithOutput();
 

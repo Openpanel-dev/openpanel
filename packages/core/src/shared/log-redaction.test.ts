@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   REDACTED,
+  redactLogArguments,
   redactSensitive,
   redactUrlCredentials,
 } from '@openpanel/shared/server';
@@ -74,6 +75,64 @@ describe('redactUrlCredentials', () => {
     expect(redactUrlCredentials('/x?path=%2Fhome%3Fa%3Db&token=abc')).toBe(
       `/x?path=%2Fhome%3Fa%3Db&token=${REDACTED}`
     );
+  });
+});
+
+describe('redactUrlCredentials — review cases', () => {
+  it('redacts a value that contains a semicolon', () => {
+    expect(
+      redactUrlCredentials('/reset?password=prefix;SECRET&attempt=2')
+    ).toBe(`/reset?password=${REDACTED}&attempt=2`);
+  });
+
+  it('still redacts matrix parameters', () => {
+    expect(redactUrlCredentials('/x;lang=en;token=b;page=2')).toBe(
+      `/x;lang=en;token=${REDACTED};page=2`
+    );
+  });
+
+  it('redacts URL userinfo, also inside a longer text', () => {
+    expect(
+      redactUrlCredentials('fetch https://alice:pw@example.com/p failed')
+    ).toBe(`fetch https://${REDACTED}@example.com/p failed`);
+    expect(redactUrlCredentials('https://a:b@c@example.com/p?page=2')).toBe(
+      `https://${REDACTED}@example.com/p?page=2`
+    );
+  });
+
+  it('leaves an @ in a path, query or address alone', () => {
+    expect(redactUrlCredentials('https://example.com/u/@carl?x=a@b')).toBe(
+      'https://example.com/u/@carl?x=a@b'
+    );
+    expect(redactUrlCredentials('mail carl@example.com')).toBe(
+      'mail carl@example.com'
+    );
+  });
+});
+
+describe('redactLogArguments', () => {
+  it('redacts object interpolation arguments', () => {
+    const [, argument] = redactLogArguments([
+      'callback %j',
+      { url: '/cb?token=SECRET', attempt: 2 },
+    ]) as [string, { url: string; attempt: number }];
+    expect(argument).toEqual({ url: `/cb?token=${REDACTED}`, attempt: 2 });
+  });
+
+  it('gives an error with no message its redacted message', () => {
+    const error = new Error('GET /cb?token=SECRET failed');
+    expect(redactLogArguments([{ err: error }])).toEqual([
+      { err: error },
+      `GET /cb?token=${REDACTED} failed`,
+    ]);
+    expect(redactLogArguments([error])[1]).toBe(
+      `GET /cb?token=${REDACTED} failed`
+    );
+  });
+
+  it('leaves a call without a message or error as it is', () => {
+    const args = [{ id: 1 }];
+    expect(redactLogArguments(args)).toBe(args);
   });
 });
 

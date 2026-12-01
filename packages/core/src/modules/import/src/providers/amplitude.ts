@@ -14,8 +14,7 @@ import {
 } from '../../../../shared/parse-referrer';
 import type { IClickhouseEvent } from '../../../event/event.service';
 import {
-  sanitizeQueryRecord,
-  sanitizeUrlFragment,
+  sanitizeTrackedUrl,
   toOriginAndPath,
 } from '../../../ingest/src/tracked-url';
 import type { IClickhouseProfile } from '../../../profile/profile.service';
@@ -324,14 +323,20 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
     let origin = '';
     let hash = '';
     let query: Record<string, string> = {};
+    // Names what to strip from the properties below; only the sanitized query
+    // is stored.
+    let rawQuery: Record<string, string> = {};
     if (rawUrl) {
-      const parsed = parsePath(rawUrl);
+      const parsed = parsePath(sanitizeTrackedUrl(rawUrl));
       path = parsed.path || '';
       origin = parsed.origin || '';
-      hash = sanitizeUrlFragment(parsed.hash || '');
+      hash = parsed.hash || '';
       query = parsed.query || {};
+      rawQuery = parsePath(rawUrl).query || {};
     } else if (this.config.mapScreenViewProperty) {
-      path = String(props[this.config.mapScreenViewProperty] ?? '');
+      path = sanitizeTrackedUrl(
+        String(props[this.config.mapScreenViewProperty] ?? '')
+      );
     }
 
     const referrerUrl = String(props.referrer || props.$referrer || '');
@@ -339,12 +344,9 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
       referrerUrl && !isSameDomain(referrerUrl, rawUrl || '')
         ? parseReferrer(toOriginAndPath(referrerUrl))
         : null;
-    // The raw query still names what to strip from the properties below; only
-    // the sanitized one is stored.
-    const storedQuery = sanitizeQueryRecord(query);
-    const utmReferrer = getReferrerWithQuery(storedQuery);
+    const utmReferrer = getReferrerWithQuery(query);
 
-    const properties = this.buildProperties(props, query);
+    const properties = this.buildProperties(props, rawQuery);
     const insertId = raw.$insert_id || raw.uuid;
     if (insertId) {
       properties.__source_insert_id = insertId;
@@ -358,8 +360,8 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
     if (hash) {
       properties.__hash = hash;
     }
-    if (Object.keys(storedQuery).length > 0) {
-      properties.__query = storedQuery;
+    if (Object.keys(query).length > 0) {
+      properties.__query = query;
     }
 
     const eventName = this.mapEventName(raw.event_type);

@@ -57,8 +57,14 @@ const LOGGED_ERROR_FIELDS = [
   'cause',
 ] as const;
 
-// A `name=value` pair after `?`, `&`, `#` or `;`, wherever it sits in a text.
-const URL_PARAM_PATTERN = /([?&#;])([^=&#?;\s"'<>]+)=([^&#;\s"'<>]*)/g;
+// A `name=value` pair after `?`, `&` or `#`, wherever it sits in a text. The
+// value runs to the next `&`: a `;` may belong to it (`password=a;b`).
+const URL_PARAM_PATTERN = /([?&#])([^=&#?;\s"'<>]+)=([^&#\s"'<>]*)/g;
+// Matrix parameters (`/x;token=a;b=c`), which only a `;` delimits.
+const MATRIX_PARAM_PATTERN = /(;)([^=&#?;\s"'<>]+)=([^&#;\s"'<>]*)/g;
+// The userinfo of a URL's authority (`https://user:pass@host`), through its
+// last `@`; an `@` in the path or query is left alone.
+const URL_USERINFO_PATTERN = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#"'<>]*@/gi;
 const PLUS_AS_SPACE = /\+/g;
 
 export function isSensitiveKey(key: string): boolean {
@@ -79,20 +85,26 @@ function isSensitiveUrlParam(rawName: string): boolean {
   );
 }
 
+function redactParam(match: string, separator: string, name: string): string {
+  return isSensitiveUrlParam(name) ? `${separator}${name}=${REDACTED}` : match;
+}
+
 /**
  * Replaces the value of every sensitive query or fragment parameter in a text,
- * which may be a URL or a message with URLs in it. Everything else, encoding
- * included, is left as it was.
+ * which may be a URL or a message with URLs in it, and URL userinfo.
+ * Everything else, encoding included, is left as it was.
  */
 export function redactUrlCredentials(text: string): string {
-  if (!text.includes('=')) {
-    return text;
+  let redacted = text;
+  if (redacted.includes('@')) {
+    redacted = redacted.replace(URL_USERINFO_PATTERN, `$1${REDACTED}@`);
   }
-  return text.replace(
-    URL_PARAM_PATTERN,
-    (match, separator: string, name: string) =>
-      isSensitiveUrlParam(name) ? `${separator}${name}=${REDACTED}` : match
-  );
+  if (redacted.includes('=')) {
+    redacted = redacted
+      .replace(URL_PARAM_PATTERN, redactParam)
+      .replace(MATRIX_PARAM_PATTERN, redactParam);
+  }
+  return redacted;
 }
 
 function redactError(error: Error, depth: number): Record<string, unknown> {
@@ -137,9 +149,37 @@ export function redactSensitive(value: unknown, depth = 0): unknown {
   return result;
 }
 
-/** For pino's `hooks.logMethod`: the message and its interpolation arguments. */
+/** The message pino would take from an error when the call passes none. */
+function errorMessage(mergeObject: unknown): string | undefined {
+  if (mergeObject instanceof Error) {
+    return mergeObject.message;
+  }
+  const err = (mergeObject as { err?: unknown } | null)?.err;
+  return err instanceof Error ? err.message : undefined;
+}
+
+/**
+ * For pino's `hooks.logMethod`: the message and its interpolation arguments,
+ * which pino formats into `msg` outside `formatters.log`. A call with an error
+ * and no message gets the error's redacted message, which pino would otherwise
+ * copy in raw.
+ */
 export function redactLogArguments(args: unknown[]): unknown[] {
-  return args.map((arg) =>
-    typeof arg === 'string' ? redactUrlCredentials(arg) : arg
-  );
+  const [first, ...rest] = args;
+  if (typeof first === 'string') {
+    return [
+      redactUrlCredentials(first),
+      ...rest.map((arg) => redactSensitive(arg)),
+    ];
+  }
+  const [message, ...interpolation] = rest;
+  if (typeof message === 'string') {
+    return [
+      first,
+      redactUrlCredentials(message),
+      ...interpolation.map((arg) => redactSensitive(arg)),
+    ];
+  }
+  const derived = errorMessage(first);
+  return derived === undefined ? args : [first, redactUrlCredentials(derived)];
 }

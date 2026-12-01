@@ -14,8 +14,10 @@ const SECRET_NAMES = new Set<string>(SECRET_QUERY_PARAM_NAMES);
 const NAME_SEPARATORS = /[_\-.\s[\]]+/g;
 const NAME_WORD_BOUNDARY = /[_\-.\s[\]]+|(?<=[a-z0-9])(?=[A-Z])/;
 const PLUS_AS_SPACE = /\+/g;
-const USERINFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/i;
+// Through the last `@` of the authority, with or without a scheme.
+const USERINFO = /^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i;
 const FRAGMENT_PARAMETERS = /[=&]/;
+const QUERY_OR_FRAGMENT = /[?#]/;
 
 const PAGE_URL_PROPERTIES = ['__path', 'path'];
 const REFERRER_PROPERTIES = ['__referrer', 'referrer'];
@@ -95,21 +97,19 @@ export function sanitizeTrackedUrl(url: string): string {
   return `${base.replace(USERINFO, '$1')}${query ? `?${query}` : ''}${fragment}`;
 }
 
-/** An external URL (referrer, outgoing link) cut to its origin and path. */
+/**
+ * An external URL (referrer, outgoing link) cut to its origin and path. Cut as
+ * text rather than rebuilt, so a stored value keeps its exact form.
+ */
 export function toOriginAndPath(url: string): string {
-  if (url === '') {
-    return url;
+  // Rows read back from ClickHouse or an older queue may hold null.
+  if (!url) {
+    return '';
   }
-  try {
-    const parsed = new URL(url);
-    if (!parsed.host) {
-      return `${parsed.protocol}${parsed.pathname}`;
-    }
-    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
-  } catch {
-    // Not a URL, so there is no origin to keep; the query is still dropped.
-    return sanitizeTrackedUrl(url).split('?')[0] ?? '';
-  }
+  const queryOrFragment = url.search(QUERY_OR_FRAGMENT);
+  const originAndPath =
+    queryOrFragment === -1 ? url : url.slice(0, queryOrFragment);
+  return originAndPath.replace(USERINFO, '$1');
 }
 
 export function sanitizeQueryRecord<T>(

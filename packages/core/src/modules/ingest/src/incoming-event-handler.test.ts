@@ -911,4 +911,19 @@ describe('incomingEvent URL sanitizing', () => {
     const [event] = createdEvents(createEvent);
     expect(event?.properties).toMatchObject({ __hash: '#plans' });
   });
+
+  test('a referrer inherited from a session stored before the upgrade is cut', async () => {
+    const { deps, createEvent, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'extend',
+      current: makeSession({
+        referrer: 'https://accounts.example/oauth/authorize?code=SENTINEL_OLD',
+      }),
+    });
+
+    await incomingEvent(buildJobData(), deps);
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.referrer).toBe('https://accounts.example/oauth/authorize');
+  });
 });
