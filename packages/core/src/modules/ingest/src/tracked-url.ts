@@ -3,6 +3,7 @@
 // ids. These helpers strip them before an event is queued, again in the worker
 // for messages queued before, and in the importers. All of them are idempotent.
 
+import { decodeSerializedBuffer, isSerializedBuffer } from '@openpanel/shared';
 import {
   SECRET_QUERY_PARAM_NAMES,
   SECRET_QUERY_PARAM_WORDS,
@@ -141,6 +142,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * A URL property as text. A Node Buffer serialized to JSON is decoded here,
+ * as `toDots` would decode it later, so it cannot skip the rules.
+ */
+function urlText(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (isRecord(value) && isSerializedBuffer(value)) {
+    return decodeSerializedBuffer(value);
+  }
+  return undefined;
+}
+
+/**
  * The event's properties with every URL the SDKs put in them sanitized: the
  * page URL, the referrer, a client-sent `__query` / `__hash`, and the target of
  * an outgoing link. Other properties are left alone.
@@ -154,14 +169,14 @@ export function sanitizeTrackedProperties<
 
   const sanitized: Record<string, unknown> = { ...properties };
   for (const key of PAGE_URL_PROPERTIES) {
-    const value = sanitized[key];
-    if (typeof value === 'string') {
+    const value = urlText(sanitized[key]);
+    if (value !== undefined) {
       sanitized[key] = sanitizeTrackedUrl(value);
     }
   }
   for (const key of REFERRER_PROPERTIES) {
-    const value = sanitized[key];
-    if (typeof value === 'string') {
+    const value = urlText(sanitized[key]);
+    if (value !== undefined) {
       sanitized[key] = toOriginAndPath(value);
     }
   }
@@ -171,8 +186,8 @@ export function sanitizeTrackedProperties<
   if (typeof sanitized.__hash === 'string') {
     sanitized.__hash = sanitizeUrlFragment(sanitized.__hash) || undefined;
   }
-  const href = sanitized[LINK_OUT_URL_PROPERTY];
-  if (eventName === LINK_OUT_EVENT && typeof href === 'string') {
+  const href = urlText(sanitized[LINK_OUT_URL_PROPERTY]);
+  if (eventName === LINK_OUT_EVENT && href !== undefined) {
     sanitized[LINK_OUT_URL_PROPERTY] = toOriginAndPath(href);
   }
   return sanitized as T;

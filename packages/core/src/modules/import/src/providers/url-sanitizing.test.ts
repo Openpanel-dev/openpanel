@@ -248,7 +248,18 @@ describe('importers strip URL credentials', () => {
       },
     });
 
-    for (const event of [fromAmplitude, fromMixpanel]) {
+    const fromAmplitudeBuffer = amplitude.transformEvent({
+      event_type: 'link_out',
+      event_properties: {
+        href: { type: 'Buffer', data: [...new TextEncoder().encode(href)] },
+      },
+      user_properties: {},
+      device_id: 'd1',
+      event_time: '2025-01-01 10:00:00.000000',
+      platform: 'Web',
+    });
+
+    for (const event of [fromAmplitude, fromMixpanel, fromAmplitudeBuffer]) {
       expect(event.name).toBe('link_out');
       expect(event.properties.href).toBe('https://pay.example/checkout');
     }

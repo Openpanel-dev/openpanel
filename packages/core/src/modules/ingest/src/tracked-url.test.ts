@@ -223,6 +223,19 @@ describe('sanitizeTrackedProperties', () => {
     ).toEqual({ href: 'https://x.example/?a=1' });
   });
 
+  it('decodes a serialized Buffer URL before applying the rules', () => {
+    const asBuffer = (text: string) => ({
+      type: 'Buffer',
+      data: [...new TextEncoder().encode(text)],
+    });
+    expect(
+      sanitizeTrackedProperties<Record<string, unknown>>('link_out', {
+        href: asBuffer('https://pay.example/checkout?session_id=s'),
+        __path: asBuffer('/reset?token=a&tab=1'),
+      })
+    ).toEqual({ href: 'https://pay.example/checkout', __path: '/reset?tab=1' });
+  });
+
   it('passes missing properties through', () => {
     expect(sanitizeTrackedProperties('x', undefined)).toBeUndefined();
   });
