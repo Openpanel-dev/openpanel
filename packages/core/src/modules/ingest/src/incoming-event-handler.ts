@@ -37,7 +37,12 @@ import { sessionEndsEnqueued } from '../../session/src/session.metrics';
 import type { EnqueueSessionEndInput } from '../../session/src/session-end';
 import type { IncomingEventPayload } from './incoming-event';
 import { sessionsStarted } from './ingest.metrics';
-import { sanitizeTrackedProperties, toOriginAndPath } from './tracked-url';
+import {
+  sanitizeReferrerName,
+  sanitizeTrackedProperties,
+  sanitizeTrackedUrl,
+  toOriginAndPath,
+} from './tracked-url';
 
 const GLOBAL_PROPERTIES = ['__path', '__referrer', '__timestamp', '__revenue'];
 
@@ -430,12 +435,15 @@ async function ingestIncomingEvent(
         : baseEvent.properties,
       // A session stored before referrers were cut may still carry a query.
       referrer: session ? toOriginAndPath(session.referrer) : undefined,
-      // An unrecognised referrer's name is its URL.
       referrerName: session
-        ? toOriginAndPath(session.referrer_name)
+        ? sanitizeReferrerName(session.referrer_name)
         : undefined,
       referrerType: session?.referrer_type ?? undefined,
-      path: session?.exit_path ?? baseEvent.path,
+      // A named route stored before this change may still carry its query.
+      path:
+        session?.exit_path == null
+          ? baseEvent.path
+          : sanitizeTrackedUrl(session.exit_path),
       origin: session?.exit_origin ?? baseEvent.origin,
       os: session?.os ?? baseEvent.os,
       osVersion: session?.os_version ?? baseEvent.osVersion,
@@ -523,7 +531,7 @@ async function ingestIncomingEvent(
     ? {
         ...merge(baseEvent, {
           referrer: toOriginAndPath(session.current.referrer),
-          referrerName: toOriginAndPath(session.current.referrer_name),
+          referrerName: sanitizeReferrerName(session.current.referrer_name),
           referrerType: session.current.referrer_type,
         } as Partial<IServiceCreateEventPayload>),
         properties: inheritSessionUtm(baseEvent.properties, session.current),

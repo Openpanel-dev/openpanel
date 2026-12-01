@@ -14,6 +14,7 @@ import {
 } from '../../../../shared/parse-referrer';
 import type { IClickhouseEvent } from '../../../event/event.service';
 import {
+  sanitizeTrackedProperties,
   sanitizeTrackedUrl,
   toOriginAndPath,
 } from '../../../ingest/src/tracked-url';
@@ -380,7 +381,7 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
       profile_id: profileId,
       project_id: this.projectId,
       session_id: '', // Generated in SQL after import
-      properties: toDots(properties),
+      properties: toDots(sanitizeTrackedProperties(eventName, properties)),
       created_at: formatClickhouseDate(timestamp),
       country: toCountryCode(raw.country),
       city: raw.city || '',

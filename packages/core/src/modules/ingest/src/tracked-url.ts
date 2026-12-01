@@ -112,6 +112,18 @@ export function toOriginAndPath(url: string): string {
   return originAndPath.replace(USERINFO, '$1');
 }
 
+/**
+ * A stored referrer name: an unrecognised referrer's name is its URL, which is
+ * cut like a referrer. A label (`Google`, a utm_source such as `summer?email`)
+ * is kept as it is.
+ */
+export function sanitizeReferrerName(name: string): string {
+  if (!name) {
+    return '';
+  }
+  return name.includes('://') ? toOriginAndPath(name) : name;
+}
+
 export function sanitizeQueryRecord<T>(
   query: Record<string, T>
 ): Record<string, T> {

@@ -12,6 +12,7 @@ import {
 import type { IClickhouseEvent } from '../../../event/event.service';
 import {
   sanitizeQueryRecord,
+  sanitizeTrackedProperties,
   sanitizeTrackedUrl,
   toOriginAndPath,
 } from '../../../ingest/src/tracked-url';
@@ -542,7 +543,7 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
       profile_id: profileId,
       project_id: projectId,
       session_id: '', // Will be generated in SQL after import
-      properties: toDots(properties), // Flatten nested objects/arrays to Map(String, String)
+      properties: toDots(sanitizeTrackedProperties(eventName, properties)), // Flatten nested objects/arrays to Map(String, String)
       created_at: formatClickhouseDate(new Date(props.time * 1000)),
       country,
       city,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   isSecretQueryParam,
   sanitizeQueryRecord,
+  sanitizeReferrerName,
   sanitizeTrackedProperties,
   sanitizeTrackedUrl,
   sanitizeUrlFragment,
@@ -160,6 +161,17 @@ describe('toOriginAndPath', () => {
   it('leaves an empty value and drops the query of a non-URL', () => {
     expect(toOriginAndPath('')).toBe('');
     expect(toOriginAndPath('google?token=a')).toBe('google');
+  });
+});
+
+describe('sanitizeReferrerName', () => {
+  it('cuts a URL-valued name and keeps a label', () => {
+    expect(sanitizeReferrerName('https://idp.example/cb?code=a')).toBe(
+      'https://idp.example/cb'
+    );
+    expect(sanitizeReferrerName('summer?email')).toBe('summer?email');
+    expect(sanitizeReferrerName('Google')).toBe('Google');
+    expect(sanitizeReferrerName('')).toBe('');
   });
 });
 

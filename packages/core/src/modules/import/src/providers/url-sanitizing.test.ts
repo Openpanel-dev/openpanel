@@ -208,4 +208,49 @@ describe('importers strip URL credentials', () => {
       expect(event.path).toBe('/reset?tab=1');
     }
   });
+
+  it('amplitude and mixpanel: the href of an outgoing link', () => {
+    const amplitude = new AmplitudeProvider('pid', {
+      provider: 'amplitude',
+      type: 'api',
+      apiKey: 'k',
+      secretKey: 's',
+      from: '2025-01-01',
+      to: '2025-01-02',
+    });
+    const mixpanel = new MixpanelProvider('pid', {
+      from: '2025-01-01',
+      to: '2025-01-02',
+      serviceAccount: 'sa',
+      serviceSecret: 'ss',
+      projectId: '123',
+      provider: 'mixpanel',
+      type: 'api',
+      mapScreenViewProperty: undefined,
+    });
+    const href = 'https://pay.example/checkout?session_id=SENTINEL_HREF';
+
+    const fromAmplitude = amplitude.transformEvent({
+      event_type: 'link_out',
+      event_properties: { href },
+      user_properties: {},
+      device_id: 'd1',
+      event_time: '2025-01-01 10:00:00.000000',
+      platform: 'Web',
+    });
+    const fromMixpanel = mixpanel.transformEvent({
+      event: 'link_out',
+      properties: {
+        time: 1_746_097_970,
+        distinct_id: '$device:123',
+        $device_id: '123',
+        href,
+      },
+    });
+
+    for (const event of [fromAmplitude, fromMixpanel]) {
+      expect(event.name).toBe('link_out');
+      expect(event.properties.href).toBe('https://pay.example/checkout');
+    }
+  });
 });

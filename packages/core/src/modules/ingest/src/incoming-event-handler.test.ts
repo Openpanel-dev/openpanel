@@ -931,4 +931,34 @@ describe('incomingEvent URL sanitizing', () => {
       'https://accounts.example/oauth/authorize'
     );
   });
+
+  test('a server event keeps utm labels and cleans a legacy session path', async () => {
+    const { deps, createEvent, getExistingSession } = ctx;
+    getExistingSession.mockResolvedValueOnce(
+      makeSession({
+        exit_path: 'Checkout?session_id=SENTINEL_EXIT&tab=2',
+        referrer_name: 'summer?email',
+      })
+    );
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'server_event',
+          timestamp: new Date().toISOString(),
+          properties: {},
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+      }),
+      deps
+    );
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.path).toBe('Checkout?tab=2');
+    expect(event?.referrerName).toBe('summer?email');
+  });
 });
