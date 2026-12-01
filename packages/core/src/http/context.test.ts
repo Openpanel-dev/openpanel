@@ -300,13 +300,13 @@ describe('requestLogging', () => {
     expect(lines(stub)).toHaveLength(0);
   });
 
-  test('logs the tRPC input rather than the query string', async () => {
+  test('logs neither the tRPC input nor the query string', async () => {
     const stub = build();
 
     await stub.app.handle(
       new Request(
         `http://localhost/trpc/report.list?input=${encodeURIComponent(
-          JSON.stringify({ json: { projectId: 'proj-1' } })
+          JSON.stringify({ json: { url: 'https://x.example/SENTINEL_INPUT' } })
         )}`
       )
     );
@@ -315,11 +315,44 @@ describe('requestLogging', () => {
 
     expect(lines(stub)[0]?.payload).toMatchObject({
       url: '/trpc/report.list',
-      input: { projectId: 'proj-1' },
     });
+    expect(JSON.stringify(stub.logger.lines)).not.toContain('SENTINEL_INPUT');
   });
 
-  test('logs the /track body, and the ip only for a verbose client id', async () => {
+  test('never logs the /track body, nor the ip of a client that is not verbose', async () => {
+    const stub = build();
+
+    await stub.app.handle(
+      new Request('http://localhost/track', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'openpanel-client-id': 'client-1',
+          'x-forwarded-for': '203.0.113.77',
+          'user-agent': 'SENTINEL_USER_AGENT',
+        },
+        body: JSON.stringify({
+          type: 'track',
+          payload: {
+            name: 'screen_view',
+            properties: {
+              __path: 'https://shop.example/reset?token=SENTINEL_RESET_TOKEN',
+            },
+          },
+        }),
+      })
+    );
+
+    await settled();
+
+    expect(lines(stub)).toHaveLength(1);
+    const logged = JSON.stringify(stub.logger.lines);
+    expect(logged).not.toContain('SENTINEL_RESET_TOKEN');
+    expect(logged).not.toContain('203.0.113.77');
+    expect(logged).not.toContain('SENTINEL_USER_AGENT');
+  });
+
+  test('logs the ip only for a verbose client id', async () => {
     const stub = build(['client-verbose']);
 
     await stub.app.handle(
@@ -339,7 +372,6 @@ describe('requestLogging', () => {
 
     expect(lines(stub)[0]?.payload).toMatchObject({
       url: '/track',
-      body: { type: 'track' },
       clientIp: '203.0.113.12',
       clientIpHeader: 'x-real-ip',
       userAgent: 'op-sdk/1.0',

@@ -8,7 +8,7 @@
 import { Elysia } from 'elysia';
 import type { AppDeps } from '../context';
 import { HttpError, normalizeError } from '../shared/errors';
-import { requestContext } from './context';
+import { pickHeaders, requestContext } from './context';
 
 const RATE_LIMITED_STATUS = 429;
 const SERVER_ERROR_STATUS = 500;
@@ -19,6 +19,17 @@ const SKIP_LOG_ERROR_CODES = [
   'FST_ERR_CTP_INVALID_MEDIA_TYPE',
   // A 404 is the caller's business, not an incident.
   'NOT_FOUND',
+];
+
+// No IPs, user agent, referer, cookies or auth: an error line names the caller
+// by SDK and client id, nothing that identifies a visitor.
+const LOGGED_ERROR_HEADERS = [
+  'content-type',
+  'content-length',
+  'origin',
+  'openpanel-client-id',
+  'openpanel-sdk-name',
+  'openpanel-sdk-version',
 ];
 
 const VALIDATION_STATUS = 400;
@@ -75,12 +86,16 @@ export function errorHandler(deps: AppDeps, options: ErrorHandlerOptions) {
           id: ctx?.requestId,
           url: path,
           method: request.method,
-          headers: Object.fromEntries(request.headers),
+          headers: pickHeaders(request.headers, LOGGED_ERROR_HEADERS),
         };
+        // Elysia's validation error dumps the received value into its message.
+        const logged = isValidation
+          ? { validation: validationIssue(error), req }
+          : { err: error, req };
         if (status >= SERVER_ERROR_STATUS) {
-          logger.error({ err: error, req }, label);
+          logger.error(logged, label);
         } else {
-          logger.warn({ err: error, req }, label);
+          logger.warn(logged, label);
         }
       }
 
@@ -100,6 +115,23 @@ export function errorHandler(deps: AppDeps, options: ErrorHandlerOptions) {
     });
 }
 
+interface ValidationErrorDetail {
+  type?: string;
+  all?: { path?: string; message?: string }[];
+  message?: string;
+}
+
+/** Where validation failed and the schema's message, never the received value. */
+function validationIssue(error: unknown): {
+  type?: string;
+  path?: string;
+  message?: string;
+} {
+  const detail = error as ValidationErrorDetail;
+  const issue = detail.all?.[0];
+  return { type: detail.type, path: issue?.path, message: issue?.message };
+}
+
 /**
  * Produces the `"<slot>/<path> <zod message>"` format that is part of the
  * response body on `/export` and `/insights`. Elysia's own message is a
@@ -109,11 +141,7 @@ function validationMessage(error: unknown): string {
   // With a zod (Standard Schema) validator the instance carries `type` (the
   // request part) and `all` (one entry per issue, slash-joined `path`).
   // `message` is the whole pretty-printed report: the fallback.
-  const detail = error as {
-    type?: string;
-    all?: { path?: string; message?: string }[];
-    message?: string;
-  };
+  const detail = error as ValidationErrorDetail;
   const issue = detail.all?.[0];
   const slot = VALIDATION_SLOT_NAMES[detail.type ?? ''] ?? detail.type ?? '';
 

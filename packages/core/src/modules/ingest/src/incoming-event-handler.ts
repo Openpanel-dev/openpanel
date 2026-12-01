@@ -234,7 +234,7 @@ async function createEventAndNotify(
     return null;
   }
 
-  logger.info({ event: payload }, 'Creating event');
+  logger.debug({ event: payload.name, projectId }, 'Creating event');
   const [event] = await Promise.all([
     deps.createEvent(payload),
     deps.checkNotificationRulesForEvent(payload).catch(() => null),
@@ -498,7 +498,7 @@ async function ingestIncomingEvent(
       deps
     ).catch((error) => {
       logger.error(
-        { err: error, event: baseEvent },
+        { err: error, event: baseEvent.name, projectId },
         'Error creating session start event'
       );
       throw error;

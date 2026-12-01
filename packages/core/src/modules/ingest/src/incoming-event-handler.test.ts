@@ -745,3 +745,104 @@ describe('incomingEvent with an ai row', () => {
     expect(addAiEvent).not.toHaveBeenCalled();
   });
 });
+
+describe('incomingEvent logging', () => {
+  const SENTINEL_URL =
+    'https://shop.example/reset?token=SENTINEL_RESET_TOKEN#access_token=SENTINEL_FRAGMENT';
+
+  function sentinelJob() {
+    return buildJobData({
+      event: {
+        name: 'screen_view',
+        timestamp: new Date().toISOString(),
+        isTimestampFromThePast: false,
+        properties: {
+          __path: SENTINEL_URL,
+          __referrer: 'https://idp.example/cb?code=SENTINEL_CODE',
+          plan: 'SENTINEL_PROPERTY',
+        },
+      },
+      headers: {
+        'request-id': '123',
+        'user-agent': 'SENTINEL_USER_AGENT',
+        'x-forwarded-for': '203.0.113.7',
+        'openpanel-sdk-name': 'web',
+        'openpanel-sdk-version': '1.0.0',
+      },
+    });
+  }
+
+  const SENTINELS = [
+    'SENTINEL_RESET_TOKEN',
+    'SENTINEL_FRAGMENT',
+    'SENTINEL_CODE',
+    'SENTINEL_PROPERTY',
+    'SENTINEL_USER_AGENT',
+    '203.0.113.7',
+  ];
+
+  function leakedSentinels(lines: unknown[]): string[] {
+    const logged = JSON.stringify(lines);
+    return SENTINELS.filter((sentinel) => logged.includes(sentinel));
+  }
+
+  test('a stored event is logged by name and project at debug, never its payload', async () => {
+    const lines: { level: string; args: unknown[] }[] = [];
+    const record =
+      (level: string) =>
+      (...args: unknown[]) => {
+        lines.push({ level, args });
+      };
+    const logger = {
+      fatal: record('fatal'),
+      error: record('error'),
+      warn: record('warn'),
+      info: record('info'),
+      debug: record('debug'),
+      trace: record('trace'),
+      child: () => logger,
+    };
+    const { deps, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+
+    await incomingEvent(sentinelJob(), { ...deps, logger });
+
+    expect(lines.some((line) => line.level === 'debug')).toBe(true);
+    expect(lines.filter((line) => line.level === 'info')).toEqual([]);
+    expect(leakedSentinels(lines)).toEqual([]);
+  });
+
+  test('a failed session_start logs the event name, not the event', async () => {
+    const lines: unknown[] = [];
+    const record = (...args: unknown[]) => {
+      lines.push(args);
+    };
+    const logger = {
+      fatal: record,
+      error: record,
+      warn: record,
+      info: record,
+      debug: record,
+      trace: record,
+      child: () => logger,
+    };
+    const { deps, ingest, createEvent } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+    createEvent.mockRejectedValueOnce(new Error('clickhouse down'));
+
+    await expect(
+      incomingEvent(sentinelJob(), { ...deps, logger })
+    ).rejects.toThrow('clickhouse down');
+
+    expect(JSON.stringify(lines)).toContain(
+      'Error creating session start event'
+    );
+    expect(leakedSentinels(lines)).toEqual([]);
+  });
+});
