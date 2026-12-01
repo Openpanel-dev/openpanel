@@ -163,4 +163,49 @@ describe('importers strip URL credentials', () => {
     expect(JSON.stringify(event)).not.toContain('SENTINEL');
     expect(event.referrer).toBe('https://accounts.example/oauth/authorize');
   });
+
+  it('amplitude and mixpanel: the mapped screen-view property in the properties', () => {
+    const amplitude = new AmplitudeProvider('pid', {
+      provider: 'amplitude',
+      type: 'api',
+      apiKey: 'k',
+      secretKey: 's',
+      from: '2025-01-01',
+      to: '2025-01-02',
+      mapScreenViewProperty: 'screenUrl',
+    });
+    const mixpanel = new MixpanelProvider('pid', {
+      from: '2025-01-01',
+      to: '2025-01-02',
+      serviceAccount: 'sa',
+      serviceSecret: 'ss',
+      projectId: '123',
+      provider: 'mixpanel',
+      type: 'api',
+      mapScreenViewProperty: 'screenUrl',
+    });
+
+    const fromAmplitude = amplitude.transformEvent({
+      event_type: 'screen',
+      event_properties: { screenUrl: '/reset?token=SENTINEL_MAPPED&tab=1' },
+      user_properties: {},
+      device_id: 'd1',
+      event_time: '2025-01-01 10:00:00.000000',
+      platform: 'iOS',
+    });
+    const fromMixpanel = mixpanel.transformEvent({
+      event: 'screen',
+      properties: {
+        time: 1_746_097_970,
+        distinct_id: '$device:123',
+        $device_id: '123',
+        screenUrl: '/reset?token=SENTINEL_MAPPED&tab=1',
+      },
+    });
+
+    for (const event of [fromAmplitude, fromMixpanel]) {
+      expect(JSON.stringify(event)).not.toContain('SENTINEL');
+      expect(event.path).toBe('/reset?tab=1');
+    }
+  });
 });

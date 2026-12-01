@@ -130,6 +130,17 @@ describe('redactLogArguments', () => {
     );
   });
 
+  it('derives the message from a plain err object too', () => {
+    expect(
+      redactLogArguments([{ err: { message: '/cb?token=SECRET' } }])[1]
+    ).toBe(`/cb?token=${REDACTED}`);
+  });
+
+  it('keeps an explicit msg on the merge object instead of adding one', () => {
+    const args = [{ msg: 'flush failed', err: new Error('boom') }];
+    expect(redactLogArguments(args)).toBe(args);
+  });
+
   it('leaves a call without a message or error as it is', () => {
     const args = [{ id: 1 }];
     expect(redactLogArguments(args)).toBe(args);

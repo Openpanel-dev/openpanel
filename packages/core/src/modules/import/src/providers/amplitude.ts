@@ -347,6 +347,10 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
     const utmReferrer = getReferrerWithQuery(query);
 
     const properties = this.buildProperties(props, rawQuery);
+    const mappedPathKey = this.config.mapScreenViewProperty;
+    if (mappedPathKey && typeof properties[mappedPathKey] === 'string') {
+      properties[mappedPathKey] = sanitizeTrackedUrl(properties[mappedPathKey]);
+    }
     const insertId = raw.$insert_id || raw.uuid;
     if (insertId) {
       properties.__source_insert_id = insertId;

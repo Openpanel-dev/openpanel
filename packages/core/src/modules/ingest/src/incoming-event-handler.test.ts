@@ -918,6 +918,8 @@ describe('incomingEvent URL sanitizing', () => {
       kind: 'extend',
       current: makeSession({
         referrer: 'https://accounts.example/oauth/authorize?code=SENTINEL_OLD',
+        referrer_name:
+          'https://accounts.example/oauth/authorize?code=SENTINEL_OLD_NAME',
       }),
     });
 
@@ -925,5 +927,8 @@ describe('incomingEvent URL sanitizing', () => {
 
     const [event] = createdEvents(createEvent);
     expect(event?.referrer).toBe('https://accounts.example/oauth/authorize');
+    expect(event?.referrerName).toBe(
+      'https://accounts.example/oauth/authorize'
+    );
   });
 });

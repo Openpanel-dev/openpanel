@@ -149,13 +149,23 @@ export function redactSensitive(value: unknown, depth = 0): unknown {
   return result;
 }
 
-/** The message pino would take from an error when the call passes none. */
+/**
+ * The message pino would take from the merge object's error when the call
+ * passes none: any `err.message` string, unless the object has its own `msg`.
+ */
 function errorMessage(mergeObject: unknown): string | undefined {
   if (mergeObject instanceof Error) {
     return mergeObject.message;
   }
-  const err = (mergeObject as { err?: unknown } | null)?.err;
-  return err instanceof Error ? err.message : undefined;
+  if (mergeObject === null || typeof mergeObject !== 'object') {
+    return undefined;
+  }
+  const { err, msg } = mergeObject as { err?: unknown; msg?: unknown };
+  if (msg !== undefined || err === null || typeof err !== 'object') {
+    return undefined;
+  }
+  const { message } = err as { message?: unknown };
+  return typeof message === 'string' ? message : undefined;
 }
 
 /**

@@ -15,7 +15,7 @@ const NAME_SEPARATORS = /[_\-.\s[\]]+/g;
 const NAME_WORD_BOUNDARY = /[_\-.\s[\]]+|(?<=[a-z0-9])(?=[A-Z])/;
 const PLUS_AS_SPACE = /\+/g;
 // Through the last `@` of the authority, with or without a scheme.
-const USERINFO = /^((?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i;
+const USERINFO = /^(\s*(?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i;
 const FRAGMENT_PARAMETERS = /[=&]/;
 const QUERY_OR_FRAGMENT = /[?#]/;
 

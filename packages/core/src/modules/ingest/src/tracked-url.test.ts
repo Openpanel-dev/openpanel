@@ -103,6 +103,12 @@ describe('sanitizeTrackedUrl', () => {
     expect(sanitizeTrackedUrl('https://u:p@ss@app.example/x')).toBe(
       'https://app.example/x'
     );
+    expect(sanitizeTrackedUrl(' https://u:p@app.example/x')).toBe(
+      ' https://app.example/x'
+    );
+    expect(toOriginAndPath(' https://u:p@app.example/x?token=a')).toBe(
+      ' https://app.example/x'
+    );
     expect(sanitizeTrackedUrl('https://app.example/u/@carl')).toBe(
       'https://app.example/u/@carl'
     );

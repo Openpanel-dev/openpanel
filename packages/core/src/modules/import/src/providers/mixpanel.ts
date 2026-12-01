@@ -488,6 +488,10 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
     }
 
     const properties = this.stripMixpanelProperties(props, rawQuery);
+    const mappedPathKey = this.config.mapScreenViewProperty;
+    if (mappedPathKey && typeof properties[mappedPathKey] === 'string') {
+      properties[mappedPathKey] = sanitizeTrackedUrl(properties[mappedPathKey]);
+    }
 
     if (props.$insert_id) {
       properties.__source_insert_id = String(props.$insert_id);

@@ -430,7 +430,10 @@ async function ingestIncomingEvent(
         : baseEvent.properties,
       // A session stored before referrers were cut may still carry a query.
       referrer: session ? toOriginAndPath(session.referrer) : undefined,
-      referrerName: session?.referrer_name ?? undefined,
+      // An unrecognised referrer's name is its URL.
+      referrerName: session
+        ? toOriginAndPath(session.referrer_name)
+        : undefined,
       referrerType: session?.referrer_type ?? undefined,
       path: session?.exit_path ?? baseEvent.path,
       origin: session?.exit_origin ?? baseEvent.origin,
@@ -520,7 +523,7 @@ async function ingestIncomingEvent(
     ? {
         ...merge(baseEvent, {
           referrer: toOriginAndPath(session.current.referrer),
-          referrerName: session.current.referrer_name,
+          referrerName: toOriginAndPath(session.current.referrer_name),
           referrerType: session.current.referrer_type,
         } as Partial<IServiceCreateEventPayload>),
         properties: inheritSessionUtm(baseEvent.properties, session.current),
