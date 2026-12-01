@@ -37,6 +37,7 @@ import { sessionEndsEnqueued } from '../../session/src/session.metrics';
 import type { EnqueueSessionEndInput } from '../../session/src/session-end';
 import type { IncomingEventPayload } from './incoming-event';
 import { sessionsStarted } from './ingest.metrics';
+import { sanitizeTrackedProperties } from './tracked-url';
 
 const GLOBAL_PROPERTIES = ['__path', '__referrer', '__timestamp', '__revenue'];
 
@@ -333,7 +334,12 @@ async function ingestIncomingEvent(
     // falls back to a fresh uuid.
     id: eventId,
   } = jobPayload;
-  const properties: Record<string, unknown> = body.properties ?? {};
+  // Again here, not only at the producer: messages queued before the producer
+  // sanitized, and dead-letter replays, still carry the raw URLs.
+  const properties: Record<string, unknown> = sanitizeTrackedProperties(
+    body.name,
+    body.properties ?? {}
+  );
   const getProperty = (name: string): string | undefined => {
     // replace thing is just for older sdks when we didn't have `__`
     // remove when kiddokitchen app (24.09.02) is not used anymore

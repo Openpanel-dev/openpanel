@@ -846,3 +846,69 @@ describe('incomingEvent logging', () => {
     expect(leakedSentinels(lines)).toEqual([]);
   });
 });
+
+describe('incomingEvent URL sanitizing', () => {
+  // Messages queued before the producer sanitized still carry raw URLs.
+  test('the stored event, session_start and its referrer carry no URL credentials', async () => {
+    const { deps, createEvent, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'screen_view',
+          timestamp: new Date().toISOString(),
+          isTimestampFromThePast: false,
+          properties: {
+            __path:
+              'https://shop.example/checkout/success?session_id=cs_SENTINEL&reset_token=SENTINEL_RESET&utm_source=mail&gclid=g1#access_token=SENTINEL_FRAGMENT',
+            __referrer:
+              'https://accounts.example/oauth/authorize?code=SENTINEL_CODE',
+            __query: { token: 'SENTINEL_CLIENT_QUERY', utm_medium: 'email' },
+          },
+        },
+      }),
+      deps
+    );
+
+    const stored = createdEvents(createEvent);
+    expect(stored).toHaveLength(2);
+    expect(JSON.stringify(stored)).not.toContain('SENTINEL');
+    for (const event of stored) {
+      expect(event).toMatchObject({
+        path: '/checkout/success',
+        origin: 'https://shop.example',
+        referrer: 'https://accounts.example/oauth/authorize',
+      });
+    }
+    const pageView = stored.find((event) => event.name === 'screen_view');
+    expect(pageView?.properties).toMatchObject({
+      __query: { utm_source: 'mail', gclid: 'g1', utm_medium: 'email' },
+    });
+    expect(
+      (pageView?.properties as Record<string, unknown>).__hash
+    ).toBeUndefined();
+  });
+
+  test('a plain anchor is still stored as __hash', async () => {
+    const { deps, createEvent } = ctx;
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'screen_view',
+          timestamp: new Date().toISOString(),
+          isTimestampFromThePast: false,
+          properties: { __path: 'https://shop.example/pricing#plans' },
+        },
+      }),
+      deps
+    );
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.properties).toMatchObject({ __hash: '#plans' });
+  });
+});

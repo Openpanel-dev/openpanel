@@ -10,6 +10,11 @@ import {
   parseReferrer,
 } from '../../../../shared/parse-referrer';
 import type { IClickhouseEvent } from '../../../event/event.service';
+import {
+  sanitizeQueryRecord,
+  sanitizeUrlFragment,
+  toOriginAndPath,
+} from '../../../ingest/src/tracked-url';
 import type { IClickhouseProfile } from '../../../profile/profile.service';
 import type { IMixpanelImportConfig } from '../../import.constants';
 import { BaseImportProvider } from '../base-provider';
@@ -447,7 +452,7 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
       const parsed = parsePath(fullUrl);
       path = parsed.path || '';
       origin = parsed.origin || '';
-      hash = parsed.hash || '';
+      hash = sanitizeUrlFragment(parsed.hash || '');
       query = parsed.query || {};
     } else if (this.config.mapScreenViewProperty) {
       path = props[this.config.mapScreenViewProperty] || '';
@@ -456,10 +461,13 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
     const referrerUrl = props.$initial_referrer || props.$referrer || '';
     const referrer =
       referrerUrl && !isSameDomain(referrerUrl, fullUrl)
-        ? parseReferrer(referrerUrl)
+        ? parseReferrer(toOriginAndPath(referrerUrl))
         : null;
 
-    const utmReferrer = getReferrerWithQuery(query);
+    // The raw query still names what to strip from the properties below; only
+    // the sanitized one is stored.
+    const storedQuery = sanitizeQueryRecord(query);
+    const utmReferrer = getReferrerWithQuery(storedQuery);
 
     const country = props.$country || props.mp_country_code || '';
     const city = props.$city || '';
@@ -507,8 +515,8 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
       properties.__hash = hash;
     }
 
-    if (Object.keys(query).length > 0) {
-      properties.__query = query;
+    if (Object.keys(storedQuery).length > 0) {
+      properties.__query = storedQuery;
     }
 
     if (props.current_page_title) {

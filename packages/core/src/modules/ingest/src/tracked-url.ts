@@ -1,0 +1,167 @@
+// Tracked URLs routinely carry credentials: password-reset and magic-link
+// tokens, OAuth codes, `#access_token=` from implicit flows, checkout session
+// ids. These helpers strip them before an event is queued, again in the worker
+// for messages queued before, and in the importers. All of them are idempotent.
+
+import {
+  SECRET_QUERY_PARAM_NAMES,
+  SECRET_QUERY_PARAM_WORDS,
+} from '../ingest.constants';
+
+const SECRET_WORDS = new Set<string>(SECRET_QUERY_PARAM_WORDS);
+const SECRET_NAMES = new Set<string>(SECRET_QUERY_PARAM_NAMES);
+
+const NAME_SEPARATORS = /[_\-.\s[\]]+/g;
+const NAME_WORD_BOUNDARY = /[_\-.\s[\]]+|(?<=[a-z0-9])(?=[A-Z])/;
+const PLUS_AS_SPACE = /\+/g;
+const USERINFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#@]*@/i;
+const FRAGMENT_PARAMETERS = /[=&]/;
+
+const PAGE_URL_PROPERTIES = ['__path', 'path'];
+const REFERRER_PROPERTIES = ['__referrer', 'referrer'];
+const LINK_OUT_EVENT = 'link_out';
+const LINK_OUT_URL_PROPERTY = 'href';
+
+function decodeName(rawName: string): string {
+  try {
+    return decodeURIComponent(rawName.replace(PLUS_AS_SPACE, ' '));
+  } catch {
+    return rawName;
+  }
+}
+
+export function isSecretQueryParam(name: string): boolean {
+  const lowered = name.toLowerCase();
+  if (SECRET_NAMES.has(lowered)) {
+    return true;
+  }
+  if (SECRET_WORDS.has(lowered.replace(NAME_SEPARATORS, ''))) {
+    return true;
+  }
+  return name
+    .split(NAME_WORD_BOUNDARY)
+    .some((word) => SECRET_WORDS.has(word.toLowerCase()));
+}
+
+function sanitizeQueryString(query: string): string {
+  return query
+    .split('&')
+    .filter((param) => {
+      if (param === '') {
+        return false;
+      }
+      const equalsIndex = param.indexOf('=');
+      const rawName = equalsIndex === -1 ? param : param.slice(0, equalsIndex);
+      return !isSecretQueryParam(decodeName(rawName));
+    })
+    .join('&');
+}
+
+/**
+ * A plain anchor (`#pricing`) or a hash route (`#/settings`) stays; anything
+ * that carries parameters (`#access_token=…`, `#/cb?code=…`) is cut back to
+ * the route, or dropped.
+ */
+export function sanitizeUrlFragment(fragment: string): string {
+  const route = fragment.split('?')[0] ?? '';
+  if (route === '#' || FRAGMENT_PARAMETERS.test(route)) {
+    return '';
+  }
+  return route;
+}
+
+/**
+ * The page URL without secret query parameters, parameter-carrying fragments
+ * and userinfo. Works on absolute URLs, paths and named routes alike, and
+ * leaves every other byte as it was.
+ */
+export function sanitizeTrackedUrl(url: string): string {
+  if (!(url.includes('?') || url.includes('#') || url.includes('@'))) {
+    return url;
+  }
+
+  const hashIndex = url.indexOf('#');
+  const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
+  const fragment =
+    hashIndex === -1 ? '' : sanitizeUrlFragment(url.slice(hashIndex));
+
+  const queryIndex = beforeHash.indexOf('?');
+  const base = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
+  const query =
+    queryIndex === -1
+      ? ''
+      : sanitizeQueryString(beforeHash.slice(queryIndex + 1));
+
+  return `${base.replace(USERINFO, '$1')}${query ? `?${query}` : ''}${fragment}`;
+}
+
+/** An external URL (referrer, outgoing link) cut to its origin and path. */
+export function toOriginAndPath(url: string): string {
+  if (url === '') {
+    return url;
+  }
+  try {
+    const parsed = new URL(url);
+    if (!parsed.host) {
+      return `${parsed.protocol}${parsed.pathname}`;
+    }
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    // Not a URL, so there is no origin to keep; the query is still dropped.
+    return sanitizeTrackedUrl(url).split('?')[0] ?? '';
+  }
+}
+
+export function sanitizeQueryRecord<T>(
+  query: Record<string, T>
+): Record<string, T> {
+  const sanitized: Record<string, T> = {};
+  for (const [name, value] of Object.entries(query)) {
+    if (!isSecretQueryParam(name)) {
+      sanitized[name] = value;
+    }
+  }
+  return sanitized;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The event's properties with every URL the SDKs put in them sanitized: the
+ * page URL, the referrer, a client-sent `__query` / `__hash`, and the target of
+ * an outgoing link. Other properties are left alone.
+ */
+export function sanitizeTrackedProperties<
+  T extends Record<string, unknown> | null | undefined,
+>(eventName: string, properties: T): T {
+  if (!properties) {
+    return properties;
+  }
+
+  const sanitized: Record<string, unknown> = { ...properties };
+  for (const key of PAGE_URL_PROPERTIES) {
+    const value = sanitized[key];
+    if (typeof value === 'string') {
+      sanitized[key] = sanitizeTrackedUrl(value);
+    }
+  }
+  for (const key of REFERRER_PROPERTIES) {
+    const value = sanitized[key];
+    if (typeof value === 'string') {
+      sanitized[key] = toOriginAndPath(value);
+    }
+  }
+  if (isRecord(sanitized.__query)) {
+    sanitized.__query = sanitizeQueryRecord(sanitized.__query);
+  }
+  if (typeof sanitized.__hash === 'string') {
+    sanitized.__hash = sanitizeUrlFragment(sanitized.__hash) || undefined;
+  }
+  const href = sanitized[LINK_OUT_URL_PROPERTY];
+  if (eventName === LINK_OUT_EVENT && typeof href === 'string') {
+    sanitized[LINK_OUT_URL_PROPERTY] = toOriginAndPath(href);
+  }
+  return sanitized as T;
+}
