@@ -5,7 +5,11 @@ import {
   type IChartEventFilter,
   type IChartEventItem,
 } from './report.constants';
-import { transformFilter, updateReportLayouts } from './report.service';
+import {
+  transformFilter,
+  transformReportEventItem,
+  updateReportLayouts,
+} from './report.service';
 import { mergeGlobalFilters } from './src/series';
 
 const globalFilter: IChartEventFilter = {
@@ -108,6 +112,27 @@ describe('transformFilter', () => {
       operator: 'is',
       value: ['/pricing'],
     });
+  });
+});
+
+describe('transformReportEventItem', () => {
+  it('preserves the saved custom event ID', () => {
+    const customEvent = {
+      ...eventSeries,
+      name: 'Checkout activity',
+      customEventId: 'custom-1',
+    };
+
+    const result = transformReportEventItem(customEvent, 0);
+
+    expect(result).toHaveProperty('customEventId', 'custom-1');
+  });
+
+  it('keeps the existing shape of a regular event', () => {
+    const result = transformReportEventItem(eventSeries, 0);
+
+    expect(result).toMatchObject(eventSeries);
+    expect(result).not.toHaveProperty('customEventId');
   });
 });
 
