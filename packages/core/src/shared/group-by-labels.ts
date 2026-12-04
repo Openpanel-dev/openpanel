@@ -1,3 +1,9 @@
+import { BadRequestError } from './errors';
+
+// Every group is padded to every date, so groups x dates is what a chart
+// allocates. A 12-month chart with three breakdowns needs about 1.7 M.
+export const MAX_SERIES_POINTS = 2_000_000;
+
 export interface ISerieDataItem {
   label_0: string | null | undefined;
   label_1?: string | null | undefined;
@@ -62,6 +68,12 @@ export function groupByLabels(data: ISerieDataItem[]): GroupedResult[] {
       total_count: row.total_count,
     });
   });
+
+  if (groupedMap.size * timestamps.size > MAX_SERIES_POINTS) {
+    throw new BadRequestError(
+      `The breakdown splits into ${groupedMap.size} series, too many to chart. Add a filter or use fewer breakdowns.`
+    );
+  }
 
   const result = Array.from(groupedMap.values()).map((group) => ({
     ...group,
