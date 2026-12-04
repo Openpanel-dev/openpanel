@@ -1,38 +1,73 @@
 import { describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
-import { hyperdxTransport, redactSensitive } from './pino-logger';
+import { testCoreConfig } from '../test/config-fixture';
+import { createLogger, hyperdxTransport } from './pino-logger';
 
-describe('redactSensitive', () => {
-  it('filters the query of a string url value', () => {
-    expect(redactSensitive({ url: '/x?token=abc&foo=1' })).toEqual({
-      url: '/x?token=[REDACTED]&foo=1',
-    });
+function loggerWithOutput() {
+  const lines: string[] = [];
+  const logger = createLogger({
+    name: 'test',
+    config: testCoreConfig(),
+    destination: { write: (line: string) => lines.push(line) },
+  });
+  return { logger, output: () => lines.join('') };
+}
+
+describe('createLogger', () => {
+  it('redacts credentials in the message and its interpolation arguments', () => {
+    const { logger, output } = loggerWithOutput();
+
+    logger.info('fetching https://shop.example/reset?token=SENTINEL_MESSAGE');
+    logger.info(
+      { route: '/x' },
+      'callback %s',
+      'https://app.example/cb#access_token=SENTINEL_ARGUMENT&state=1'
+    );
+
+    expect(output()).not.toContain('SENTINEL_MESSAGE');
+    expect(output()).not.toContain('SENTINEL_ARGUMENT');
+    expect(output()).toContain('state=1');
   });
 
-  it('covers keys that merely contain url', () => {
-    expect(redactSensitive({ requestUrl: '/x?apikey=abc' })).toEqual({
-      requestUrl: '/x?apikey=[REDACTED]',
+  it('logs only the diagnostic fields of an error, not what a library attached', () => {
+    const { logger, output } = loggerWithOutput();
+    const redisError = Object.assign(new Error('Connection is closed.'), {
+      command: {
+        name: 'rpush',
+        args: ['profile', '{"email":"SENTINEL_PAYLOAD"}'],
+      },
     });
+
+    logger.error({ err: redisError, id: 'profile-1' }, 'Failed to add profile');
+
+    expect(output()).not.toContain('SENTINEL_PAYLOAD');
+    expect(output()).toContain('Connection is closed.');
+    expect(output()).toContain('profile-1');
   });
 
-  it('leaves a non-string url value to the existing recursion', () => {
-    expect(redactSensitive({ url: { path: '/x', token: 'abc' } })).toEqual({
-      url: { path: '/x', token: '[REDACTED]' },
-    });
+  it('redacts the message pino takes from an error, and object arguments', () => {
+    const { logger, output } = loggerWithOutput();
+
+    logger.error({ err: new Error('/cb?token=SENTINEL_ERROR_MESSAGE') });
+    logger.error(new Error('/cb?token=SENTINEL_BARE_ERROR'));
+    logger.info('callback %j', { url: '/cb?token=SENTINEL_OBJECT_ARG' });
+
+    expect(output()).not.toContain('SENTINEL_ERROR_MESSAGE');
+    expect(output()).not.toContain('SENTINEL_BARE_ERROR');
+    expect(output()).not.toContain('SENTINEL_OBJECT_ARG');
   });
 
-  it('redacts a service account key', () => {
-    expect(
-      redactSensitive({ serviceAccountKey: '{"private_key":"x"}' })
-    ).toEqual({ serviceAccountKey: '[REDACTED]' });
-  });
+  it('redacts a URL credential in any string field, whatever its key', () => {
+    const { logger, output } = loggerWithOutput();
 
-  it('still redacts sensitive keys by name', () => {
-    expect(redactSensitive({ authorization: 'Bearer abc', page: 2 })).toEqual({
-      authorization: '[REDACTED]',
-      page: 2,
-    });
+    logger.warn(
+      { path: 'https://shop.example/checkout?session_id=cs_SENTINEL&page=2' },
+      'odd'
+    );
+
+    expect(output()).not.toContain('cs_SENTINEL');
+    expect(output()).toContain('page=2');
   });
 });
 
