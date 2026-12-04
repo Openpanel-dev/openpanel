@@ -15,6 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test';
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import { MAX_SERIES_POINTS } from '../../../shared/group-by-labels';
 import type {
   IChartBreakdown,
   IChartEvent,
@@ -233,6 +234,23 @@ describe('getChartSql', () => {
     });
     expect(rendered.sql).toContain('WITH FILL');
     await explain(rendered);
+  });
+
+  it('caps a breakdown series one row past the point budget', async () => {
+    const rendered = await getChartSql({
+      event: event(),
+      breakdowns: [breakdown('path')],
+      ...base,
+    });
+    expect(rendered.text).toContain(`LIMIT ${MAX_SERIES_POINTS + 1}`);
+    await explain(rendered);
+
+    const plain = await getChartSql({
+      event: event(),
+      breakdowns: [],
+      ...base,
+    });
+    expect(plain.sql).not.toContain('LIMIT');
   });
 
   it('property metric (property_sum) with group join is unambiguous', async () => {
