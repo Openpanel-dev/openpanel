@@ -586,6 +586,17 @@ async function syncSubscriptionToOrg(
 
   const { DbNull } = deps.prisma;
 
+  // The stored count belongs to the previous window (often the trial) until the
+  // next session_end recomputes it, so a fresh period starts from zero.
+  const startsNewPeriod =
+    organization.subscriptionId !== data.id ||
+    organization.subscriptionStartsAt?.getTime() !==
+      data.currentPeriodStart.getTime();
+  const isLimitRaised =
+    typeof subscriptionPeriodEventsLimit === 'number' &&
+    typeof organization.subscriptionPeriodEventsLimit === 'number' &&
+    organization.subscriptionPeriodEventsLimit < subscriptionPeriodEventsLimit;
+
   const updateData = {
     subscriptionId: data.id,
     subscriptionCustomerId: data.customer.id,
@@ -617,17 +628,14 @@ async function syncSubscriptionToOrg(
         ? (organization.subscriptionFirstStartedAt ?? data.createdAt)
         : data.createdAt,
     subscriptionPeriodEventsLimit,
+    ...(startsNewPeriod ? { subscriptionPeriodEventsCount: 0 } : {}),
     subscriptionPeriodEventsCountExceededAt:
-      typeof subscriptionPeriodEventsLimit === 'number' &&
-      organization.subscriptionPeriodEventsCountExceededAt &&
-      typeof organization.subscriptionPeriodEventsLimit === 'number' &&
-      organization.subscriptionPeriodEventsLimit < subscriptionPeriodEventsLimit
+      startsNewPeriod ||
+      (organization.subscriptionPeriodEventsCountExceededAt && isLimitRaised)
         ? null
         : undefined,
-    // A raised limit re-arms the usage alerts for the new headroom.
-    ...(typeof subscriptionPeriodEventsLimit === 'number' &&
-    typeof organization.subscriptionPeriodEventsLimit === 'number' &&
-    organization.subscriptionPeriodEventsLimit < subscriptionPeriodEventsLimit
+    // A new period or a raised limit re-arms the usage alerts.
+    ...(startsNewPeriod || isLimitRaised
       ? { usageWarningSentAt: null, usageExceededSentAt: null }
       : {}),
     // Reaching checkout takes the org out of the wind-down population for good
