@@ -65,3 +65,10 @@ test('rejects a breakdown with more series than it can chart', () => {
 
   expect(() => groupByLabels(rows)).toThrow('too many to chart');
 });
+
+test('rejects a result cut short by the query limit', () => {
+  const row = { label_0: 'a', label_1: 'b', count: 1, date: DATE };
+  const rows = Array.from({ length: MAX_SERIES_POINTS + 1 }, () => row);
+
+  expect(() => groupByLabels(rows)).toThrow('too many series to chart');
+});

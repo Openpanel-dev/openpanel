@@ -46,6 +46,13 @@ function rowLabels(row: ISerieDataItem): string[] {
 }
 
 export function groupByLabels(data: ISerieDataItem[]): GroupedResult[] {
+  // One row past the budget means the query's LIMIT cut the result short.
+  if (data.length > MAX_SERIES_POINTS) {
+    throw new BadRequestError(
+      'The breakdown has too many series to chart. Add a filter or use fewer breakdowns.'
+    );
+  }
+
   const groupedMap = new Map<string, GroupedResult>();
   const timestamps = new Set<string>();
   data.forEach((row) => {
@@ -69,9 +76,11 @@ export function groupByLabels(data: ISerieDataItem[]): GroupedResult[] {
     });
   });
 
-  if (groupedMap.size * timestamps.size > MAX_SERIES_POINTS) {
+  // The fill rows' unnamed group is dropped below, so it isn't counted.
+  const series = groupedMap.size - (groupedMap.has('') ? 1 : 0);
+  if (series * timestamps.size > MAX_SERIES_POINTS) {
     throw new BadRequestError(
-      `The breakdown splits into ${groupedMap.size} series, too many to chart. Add a filter or use fewer breakdowns.`
+      `The breakdown splits into ${series} series, too many to chart. Add a filter or use fewer breakdowns.`
     );
   }
 
