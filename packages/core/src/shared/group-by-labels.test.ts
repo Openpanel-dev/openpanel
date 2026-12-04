@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { groupByLabels } from './group-by-labels';
+import { groupByLabels, MAX_SERIES_POINTS } from './group-by-labels';
 
 const DATE = '2026-09-01 00:00:00';
 
@@ -53,4 +53,22 @@ test('a fill row without an event label forms no group but pads the dates', () =
     DATE,
     '2026-09-02 00:00:00',
   ]);
+});
+
+test('rejects a breakdown with more series than it can chart', () => {
+  const size = Math.ceil(Math.sqrt(MAX_SERIES_POINTS)) + 1;
+  const rows = Array.from({ length: size }, (_, i) => ({
+    label_0: `series ${i}`,
+    count: 1,
+    date: new Date(Date.UTC(2026, 0, 1, 0, i)).toISOString(),
+  }));
+
+  expect(() => groupByLabels(rows)).toThrow('too many to chart');
+});
+
+test('rejects a result cut short by the query limit', () => {
+  const row = { label_0: 'a', label_1: 'b', count: 1, date: DATE };
+  const rows = Array.from({ length: MAX_SERIES_POINTS + 1 }, () => row);
+
+  expect(() => groupByLabels(rows)).toThrow('too many series to chart');
 });
