@@ -112,15 +112,20 @@ export function useColumns() {
         })
       );
 
+      // An owner always has every project, so there is no access to edit.
+      const canEditAccess = row.original.role !== 'owner';
+
       return (
         <>
-          <DropdownMenuItem
-            onClick={() => {
-              pushModal('EditMember', row.original);
-            }}
-          >
-            Edit access
-          </DropdownMenuItem>
+          {canEditAccess && (
+            <DropdownMenuItem
+              onClick={() => {
+                pushModal('EditMember', row.original);
+              }}
+            >
+              Edit access
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             className="text-destructive"
             onClick={() => {

@@ -1086,10 +1086,16 @@ export async function updateOrganizationMemberAccess(
       userId: input.targetUserId,
       organizationId: input.organizationId,
     },
-    select: { id: true },
+    select: { id: true, role: true },
   });
   if (!member) {
     throw new TRPCNotFoundError('User is not a member of this organization');
+  }
+  const isOwner = normalizeOrganizationRole(member.role) === 'owner';
+  if (isOwner && input.projectScope === 'selected') {
+    throw new TRPCBadRequestError(
+      'An owner always has access to every project'
+    );
   }
   const access = input.projectScope === 'all' ? [] : input.access;
   await assertProjectsInOrganization(deps, input.organizationId, access);
