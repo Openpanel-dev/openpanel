@@ -737,6 +737,34 @@ test('updateOrganizationMemberAccess with scope all clears the selected projects
   expect(memberStore.get('member_1')?.projectScope).toBe('all');
 });
 
+test('updateOrganizationMemberAccess refuses to restrict an owner', async () => {
+  memberStore.set('member_1', {
+    id: 'member_1',
+    organizationId: 'org_1',
+    userId: 'user_1',
+    role: 'owner',
+    email: 'a@example.com',
+    projectScope: 'all',
+  });
+  projectStore.set('proj_new', {
+    id: 'proj_new',
+    organizationId: 'org_1',
+    deleteAt: null,
+  });
+
+  await expect(
+    subject.updateOrganizationMemberAccess(deps, {
+      organizationId: 'org_1',
+      targetUserId: 'user_1',
+      projectScope: 'selected',
+      access: [{ projectId: 'proj_new', level: 'write' }],
+    })
+  ).rejects.toThrow(/owner/i);
+
+  expect(memberProjectStore).toHaveLength(0);
+  expect(memberStore.get('member_1')?.projectScope).toBe('all');
+});
+
 test("connectUserToOrganization keeps an existing member's scope and grants", async () => {
   memberStore.set('member_1', {
     id: 'member_1',

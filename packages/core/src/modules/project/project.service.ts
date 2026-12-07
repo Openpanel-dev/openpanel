@@ -9,7 +9,10 @@ import { cacheablePerDb, type DbScope } from '../../cacheable-per-deps';
 import { chQuery } from '../../ch-query';
 import { TRPCBadRequestError } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
-import { getMemberProjectGrants } from '../../shared/access-lookups';
+import {
+  getMemberProjectGrants,
+  grantProjectToCreator,
+} from '../../shared/access-lookups';
 import { convertClickhouseDateToJs } from '../../shared/ch-dates';
 import { TABLE_NAMES } from '../../shared/ch-tables';
 import { hashClientSecret, newClientSecret } from '../../shared/client-secret';
@@ -324,39 +327,53 @@ export function createProjectService(
       cors: string[];
       crossDomain: boolean;
       types: ProjectType[];
+      /** Absent for API clients, which have no membership to extend. */
+      createdByUserId?: string;
     }
   ): Promise<{
     project: IServiceProject;
     client: CreatedProjectClient | null;
   }> {
     const secret = newClientSecret();
-    const project = await deps.db.project.create({
-      data: {
-        id: await getId(deps, 'project', input.name),
-        organizationId,
-        name: input.name,
-        domain: input.domain ? stripTrailingSlash(input.domain) : null,
-        cors: input.cors.map((c) => stripTrailingSlash(c)),
-        crossDomain: input.crossDomain ?? false,
-        allowUnsafeRevenueTracking: false,
-        filters: [],
-        types: input.types,
-        clients: {
-          create: {
-            organizationId,
-            name: 'First client',
-            type: 'write',
-            secret: await hashClientSecret(secret),
+    const hashedSecret = await hashClientSecret(secret);
+    const id = await getId(deps, 'project', input.name);
+    const project = await deps.db.$transaction(async (tx) => {
+      const created = await tx.project.create({
+        data: {
+          id,
+          organizationId,
+          name: input.name,
+          domain: input.domain ? stripTrailingSlash(input.domain) : null,
+          cors: input.cors.map((c) => stripTrailingSlash(c)),
+          crossDomain: input.crossDomain ?? false,
+          allowUnsafeRevenueTracking: false,
+          filters: [],
+          types: input.types,
+          clients: {
+            create: {
+              organizationId,
+              name: 'First client',
+              type: 'write',
+              secret: hashedSecret,
+            },
           },
         },
-      },
-      include: {
-        clients: {
-          select: {
-            id: true,
+        include: {
+          clients: {
+            select: {
+              id: true,
+            },
           },
         },
-      },
+      });
+      if (input.createdByUserId) {
+        await grantProjectToCreator(tx, {
+          userId: input.createdByUserId,
+          organizationId,
+          projectId: created.id,
+        });
+      }
+      return created;
     });
 
     await Promise.all([
