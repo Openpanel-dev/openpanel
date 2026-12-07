@@ -33,6 +33,15 @@ const projectStore = new Map<string, FakeProject>();
 const clientsByProject = new Map<string, FakeClient[]>();
 const reportCountByProject = new Map<string, number>();
 const memberCountByOrg = new Map<string, number>();
+
+interface FakeMember {
+  id: string;
+  organizationId: string;
+  userId: string;
+  projectScope: 'all' | 'selected';
+}
+const memberStore: FakeMember[] = [];
+const memberProjectStore: { memberId: string; projectId: string }[] = [];
 const organizationDeleteAtById = new Map<string, Date | null>();
 
 function makeProject(
@@ -139,6 +148,32 @@ const member = {
       where: { organizationId: string };
     }) => memberCountByOrg.get(organizationId) ?? 0
   ),
+  findFirst: mock(
+    async ({ where }: { where: Omit<FakeMember, 'id'> }) =>
+      memberStore.find(
+        (m) =>
+          m.organizationId === where.organizationId &&
+          m.userId === where.userId &&
+          m.projectScope === where.projectScope
+      ) ?? null
+  ),
+};
+
+const memberProject = {
+  create: mock(
+    async ({ data }: { data: { memberId: string; projectId: string } }) => {
+      memberProjectStore.push(data);
+      return data;
+    }
+  ),
+};
+
+const fakeDb = {
+  project,
+  report,
+  member,
+  memberProject,
+  $transaction: async <T>(run: (tx: unknown) => Promise<T>) => run(fakeDb),
 };
 
 // Bypasses the Redis cache-aside: this module's own logic is exercised directly.
@@ -189,7 +224,7 @@ beforeAll(async () => {
   const { createProjectService } = await import('./project.service');
   subject = createProjectService(
     {
-      db: { project, report, member },
+      db: fakeDb,
     } as unknown as import('../../services').ServiceDeps,
     testServices()
   );
@@ -201,6 +236,8 @@ beforeEach(() => {
   reportCountByProject.clear();
   memberCountByOrg.clear();
   organizationDeleteAtById.clear();
+  memberStore.length = 0;
+  memberProjectStore.length = 0;
 });
 
 test('listProjectsForOrganization excludes soft-deleted projects and other orgs', async () => {
@@ -233,6 +270,48 @@ test('createProjectForOrganization creates a project with a first write client',
   expect(result.project.organizationId).toBe('org_1');
   expect(result.client).not.toBeNull();
   expect(typeof result.client?.secret).toBe('string');
+});
+
+// A creator limited to selected projects was locked out of what they created.
+test('createProjectForOrganization adds the project to a selected-scope creator', async () => {
+  memberStore.push({
+    id: 'member_1',
+    organizationId: 'org_1',
+    userId: 'user_1',
+    projectScope: 'selected',
+  });
+
+  const result = await subject.createProjectForOrganization('org_1', {
+    name: 'New project',
+    cors: [],
+    crossDomain: false,
+    types: [],
+    createdByUserId: 'user_1',
+  });
+
+  expect(memberProjectStore).toEqual([
+    { memberId: 'member_1', projectId: result.project.id },
+  ]);
+});
+
+test('createProjectForOrganization adds no row for a creator who sees every project', async () => {
+  memberStore.push({
+    id: 'member_1',
+    organizationId: 'org_1',
+    userId: 'user_1',
+    projectScope: 'all',
+  });
+
+  await subject.createProjectForOrganization('org_1', {
+    name: 'New project',
+    cors: [],
+    crossDomain: false,
+    types: [],
+    createdByUserId: 'user_1',
+  });
+
+  expect(member.findFirst).toHaveBeenCalled();
+  expect(memberProjectStore).toHaveLength(0);
 });
 
 test('updateProjectForOrganization returns null for a project in a different org', async () => {
