@@ -133,19 +133,24 @@ test('changing the device mid-visit opens the new session with a full replay sna
     (stored) =>
       stored.some((chunk) => chunk.session_id === nextStep?.session_id)
   );
+  expect(nextStep?.session_id).not.toBe(firstSessionId);
   expect(new Set(chunks.map((chunk) => chunk.session_id))).toEqual(
     new Set([firstSessionId, nextStep?.session_id])
   );
 
   // The new session must hold a DOM baseline before its first DOM change.
-  const nextSessionEvents = (
-    await replayPayloadsForSession(nextStep?.session_id ?? '')
-  ).flatMap((chunk) => JSON.parse(chunk.payload) as { type: number }[]);
-  const firstDomEvent = nextSessionEvents.find(
-    (event) =>
-      event.type === RRWEB_FULL_SNAPSHOT || event.type === RRWEB_INCREMENTAL
+  // The checkout's Meta event can land in its own chunk first, so wait for
+  // a DOM event to arrive before reading the order.
+  const isDomEvent = (event: { type: number }) =>
+    event.type === RRWEB_FULL_SNAPSHOT || event.type === RRWEB_INCREMENTAL;
+  const nextSessionEvents = await waitFor(
+    async () =>
+      (await replayPayloadsForSession(nextStep?.session_id ?? '')).flatMap(
+        (chunk) => JSON.parse(chunk.payload) as { type: number }[]
+      ),
+    (events) => events.some(isDomEvent)
   );
-  expect(firstDomEvent?.type).toBe(RRWEB_FULL_SNAPSHOT);
+  expect(nextSessionEvents.find(isDomEvent)?.type).toBe(RRWEB_FULL_SNAPSHOT);
 });
 
 test('nothing until consent: queued events and replay are sent with the new cookie, withdrawing stops tracking', async ({
