@@ -244,6 +244,27 @@ describe('a device id the site persists', () => {
     expect(sdk.getSessionId()).toBe('session-1');
   });
 
+  test('the filter sees the stored device id, also on queued events', async () => {
+    const sdk = new OpenPanel({
+      clientId: 'test-client',
+      disabled: true,
+      filter: (payload) =>
+        !(
+          payload.type === 'track' &&
+          payload.payload.properties?.__deviceId === 'excluded'
+        ),
+    });
+    const fetch = mock(async () => TRACKED_IDS);
+    sdk.api.fetch = fetch as unknown as typeof sdk.api.fetch;
+    sdk.track('queued');
+
+    sdk.setDeviceId('excluded');
+    sdk.ready();
+    await sdk.track('live');
+
+    expect(fetch).toHaveBeenCalledTimes(0);
+  });
+
   test('persisting the id the server already resolved keeps the session', async () => {
     const { sdk } = createSdk();
     await sdk.track('screen_view');

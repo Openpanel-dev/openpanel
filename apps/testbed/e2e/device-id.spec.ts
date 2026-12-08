@@ -90,6 +90,43 @@ test('a returning visitor keeps the cookie device and one session through identi
   await expectReplayOnSession(since, landing?.session_id ?? '');
 });
 
+test('changing the device mid-visit opens the new session with a full replay snapshot', async ({
+  context,
+  page,
+}) => {
+  const since = new Date();
+  const firstDeviceId = `testbed-cookie-${crypto.randomUUID()}`;
+  const nextDeviceId = `testbed-switched-${crypto.randomUUID()}`;
+  await context.addCookies([
+    { name: COOKIE_NAME, value: firstDeviceId, url: TESTBED_URL },
+  ]);
+
+  await page.goto('/consent.html');
+  await keepReplayBusy(page);
+  await page.evaluate((id) => window.testbedOp.setDeviceId(id), nextDeviceId);
+  await page.getByRole('button', { name: 'Next step' }).click();
+  await keepReplayBusy(page);
+
+  const [nextStep] = named(
+    await waitForEvents(TESTBED_URL, since, (stored) =>
+      named(stored, 'consent_next_step').some(
+        (event) => event.device_id === nextDeviceId
+      )
+    ),
+    'consent_next_step'
+  );
+  const chunks = await waitFor(
+    () => replayChunksSince(since),
+    (stored) =>
+      stored.some((chunk) => chunk.session_id === nextStep?.session_id)
+  );
+  const nextSessionChunks = chunks.filter(
+    (chunk) => chunk.session_id === nextStep?.session_id
+  );
+  expect(nextSessionChunks[0]?.is_full_snapshot).toBe(true);
+  expect(new Set(chunks.map((chunk) => chunk.session_id)).size).toBe(2);
+});
+
 test('nothing until consent: queued events and replay are sent with the new cookie, withdrawing stops tracking', async ({
   context,
   page,

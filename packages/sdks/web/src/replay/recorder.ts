@@ -35,6 +35,7 @@ const HIDDEN_INPUT_SELECTOR = 'input[type="hidden" i]';
 const DEFAULT_BLOCK_SELECTOR = '[data-openpanel-replay-block]';
 
 let stopRecording: (() => void) | null = null;
+let flushRecording: (() => void) | null = null;
 
 export function startReplayRecorder(
   config: ReplayRecorderConfig,
@@ -162,6 +163,12 @@ export function startReplayRecorder(
     }
   }
 
+  flushRecording = () => {
+    if (buffer.length > 0) {
+      flush(buffer.some((e) => e.type === 2));
+    }
+  };
+
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('pagehide', onPageHide);
 
@@ -179,7 +186,22 @@ export function startReplayRecorder(
     window.removeEventListener('pagehide', onPageHide);
     stopFn?.();
     stopRecording = null;
+    flushRecording = null;
   };
+}
+
+/**
+ * Starts a new baseline for a new session: what is buffered goes out under
+ * the old one first, then a full snapshot opens the recording for the next.
+ * Without it the new session would only hold incremental events, which
+ * cannot be replayed.
+ */
+export function checkpointReplayRecorder(changeSession: () => void): void {
+  flushRecording?.();
+  changeSession();
+  if (flushRecording) {
+    record.takeFullSnapshot(true);
+  }
 }
 
 export function stopReplayRecorder(): void {

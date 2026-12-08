@@ -250,10 +250,6 @@ export class OpenPanel {
   }
 
   async send(payload: TrackHandlerPayload) {
-    if (this.options.filter && !this.options.filter(payload)) {
-      return Promise.resolve();
-    }
-
     if (this.shouldQueue(payload)) {
       this.addQueue(payload);
       return Promise.resolve();
@@ -261,7 +257,11 @@ export class OpenPanel {
 
     // The stored device id is read at dispatch, so a queued event takes the
     // id that is current when it leaves, not the one it was queued under.
+    // The filter runs on what is about to be sent, device id included.
     const dispatched = this.withStoredDeviceId(payload);
+    if (this.options.filter && !this.options.filter(dispatched)) {
+      return Promise.resolve();
+    }
     const sentDeviceId = this.sentDeviceId(dispatched);
     const generation = this.deviceGeneration;
 
@@ -436,10 +436,7 @@ export class OpenPanel {
     const nextDeviceId = deviceId || undefined;
     // The session belongs to the old device; replay chunks wait for the
     // session the next event resolves for the new one.
-    const isUnchanged = nextDeviceId
-      ? nextDeviceId === this.getDeviceId()
-      : !this.options.deviceId;
-    if (!isUnchanged) {
+    if (this.changesDevice(nextDeviceId)) {
       this.deviceId = undefined;
       this.sessionId = undefined;
       this.deviceGeneration += 1;
@@ -449,6 +446,15 @@ export class OpenPanel {
 
   getDeviceId(): string {
     return this.options.deviceId || this.deviceId || '';
+  }
+
+  /** Storing the id the browser already has keeps its device and session. */
+  protected changesDevice(deviceId?: string): boolean {
+    const nextDeviceId = deviceId || undefined;
+    if (nextDeviceId) {
+      return nextDeviceId !== this.getDeviceId();
+    }
+    return Boolean(this.options.deviceId);
   }
 
   getSessionId(): string {
