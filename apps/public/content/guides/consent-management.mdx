@@ -187,7 +187,21 @@ export function rememberDevice() {
 }
 ```
 
-In your banner, call `rememberDevice()` and then `op.ready()` on accept. The `readDeviceId` and `writeDeviceId` helpers, the Next.js version and what to do when consent is withdrawn are in [Remember returning visitors](/docs/device-id).
+In your banner, call `rememberDevice()` and then `op.ready()` on accept.
+
+When the visitor withdraws consent, store the new choice before you reload. Otherwise the stored `'granted'` turns tracking back on after the reload:
+
+```ts title="ConsentBanner.tsx"
+import { removeDeviceId } from './device-id';
+
+function handleWithdraw() {
+  localStorage.setItem('consent', 'denied');
+  removeDeviceId();
+  window.location.reload(); // OpenPanel starts disabled again
+}
+```
+
+The `readDeviceId`, `writeDeviceId` and `removeDeviceId` helpers and the Next.js version are in [Remember returning visitors](/docs/device-id).
 
 ## Connect Cookiebot [#cookiebot]
 

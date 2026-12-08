@@ -163,6 +163,87 @@ describe('a device id the site persists', () => {
     expect(sdk.getDeviceId()).toBe('cookie-1');
   });
 
+  test('queued events take the id set before ready(), not the one they were queued under', async () => {
+    const sdk = new OpenPanel({
+      clientId: 'test-client',
+      deviceId: 'cookie-a',
+      disabled: true,
+    });
+    const fetch = mock(async () => TRACKED_IDS);
+    sdk.api.fetch = fetch as unknown as typeof sdk.api.fetch;
+    sdk.track('queued-for-b');
+    sdk.ai({ kind: 'span', traceId: 'trace-1' });
+    sdk.track('queued-without-id');
+
+    sdk.setDeviceId('cookie-b');
+    sdk.ready();
+    await Promise.resolve();
+    const [track, ai] = sentBodies(fetch);
+    expect(
+      (track?.payload.properties as Record<string, unknown>).__deviceId
+    ).toBe('cookie-b');
+    expect(ai?.payload.deviceId).toBe('cookie-b');
+
+    sdk.options.disabled = true;
+    sdk.track('queued-again');
+    sdk.setDeviceId();
+    sdk.ready();
+    expect(sentDeviceIds(fetch).at(-1)).toBeUndefined();
+  });
+
+  test('a per-event device override does not become the browser session', async () => {
+    const { sdk, fetch } = createSdk();
+    sdk.setDeviceId('cookie-1');
+    fetch.mockResolvedValue({
+      deviceId: 'cookie-1',
+      sessionId: 'cookie-session',
+    });
+    await sdk.track('screen_view');
+
+    fetch.mockResolvedValue({ deviceId: 'other', sessionId: 'other-session' });
+    await sdk.revenue(10, { deviceId: 'other' });
+
+    expect(sdk.getSessionId()).toBe('cookie-session');
+  });
+
+  test('a reply to a request sent before setDeviceId() is not adopted', async () => {
+    const { sdk, fetch } = createSdk();
+    const reply = Promise.withResolvers<typeof TRACKED_IDS>();
+    fetch.mockImplementationOnce(() => reply.promise);
+    const inFlight = sdk.track('screen_view');
+
+    sdk.setDeviceId('cookie-1');
+    reply.resolve(TRACKED_IDS);
+    await inFlight;
+
+    expect(sdk.getSessionId()).toBe('');
+    expect(sdk.getDeviceId()).toBe('cookie-1');
+  });
+
+  test('removing the id drops its device and session', async () => {
+    const { sdk, fetch } = createSdk();
+    sdk.setDeviceId('cookie-1');
+    fetch.mockResolvedValue({
+      deviceId: 'cookie-1',
+      sessionId: 'cookie-session',
+    });
+    await sdk.track('screen_view');
+
+    sdk.setDeviceId();
+
+    expect(sdk.getDeviceId()).toBe('');
+    expect(sdk.getSessionId()).toBe('');
+  });
+
+  test('setDeviceId() without an id keeps a cookieless session', async () => {
+    const { sdk } = createSdk();
+    await sdk.track('screen_view');
+
+    sdk.setDeviceId();
+
+    expect(sdk.getSessionId()).toBe('session-1');
+  });
+
   test('persisting the id the server already resolved keeps the session', async () => {
     const { sdk } = createSdk();
     await sdk.track('screen_view');
