@@ -10,6 +10,8 @@ export type StoredEvent = {
   path: string;
   origin: string;
   properties: Record<string, string>;
+  device_id: string;
+  session_id: string;
   stored_at: string;
 };
 
@@ -55,7 +57,7 @@ function toClickhouseDateTime(date: Date) {
 
 export function eventsSince(origin: string, since: Date) {
   return query<StoredEvent>(`
-    SELECT name, path, origin, properties, toString(created_at) AS stored_at
+    SELECT name, path, origin, properties, device_id, session_id, toString(created_at) AS stored_at
     FROM events
     WHERE origin = '${origin}'
       AND created_at >= toDateTime64('${toClickhouseDateTime(since)}', 3, 'UTC')

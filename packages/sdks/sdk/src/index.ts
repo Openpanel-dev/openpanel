@@ -171,6 +171,12 @@ export interface OpenPanelOptions {
   filter?: (payload: TrackHandlerPayload) => boolean;
   /** When true, events are queued until `ready()` is called (same as waitForProfile). */
   disabled?: boolean;
+  /**
+   * A device id you persist yourself, e.g. in a first-party cookie, so a
+   * returning visitor keeps the same device across days. Without it the
+   * device is derived from IP and user agent with a salt that rotates daily.
+   */
+  deviceId?: string;
   debug?: boolean;
 }
 
@@ -292,6 +298,7 @@ export class OpenPanel {
         profileId: profileId ?? this.profileId,
         groups: mergedGroups.length > 0 ? mergedGroups : undefined,
         properties: {
+          ...this.deviceIdProperty(),
           ...(this.global ?? {}),
           ...rest,
         },
@@ -313,6 +320,7 @@ export class OpenPanel {
       type: 'ai',
       payload: {
         ...payload,
+        deviceId: payload.deviceId ?? this.options.deviceId,
         profileId: payload.profileId ?? this.profileId,
         groups: mergedGroups.length > 0 ? mergedGroups : undefined,
       },
@@ -406,8 +414,24 @@ export class OpenPanel {
     });
   }
 
+  /**
+   * Use a device id you persist yourself (see the `deviceId` option). Events
+   * queued before this call, e.g. while waiting for consent, are sent with it
+   * too. Call without an id to go back to the IP and user agent device.
+   */
+  setDeviceId(deviceId?: string) {
+    this.log('set device id', deviceId);
+    const nextDeviceId = deviceId || undefined;
+    // The session belongs to the old device; replay chunks wait for the
+    // session the next event resolves for the new one.
+    if (nextDeviceId && nextDeviceId !== this.getDeviceId()) {
+      this.sessionId = undefined;
+    }
+    this.options.deviceId = nextDeviceId;
+  }
+
   getDeviceId(): string {
-    return this.deviceId ?? '';
+    return this.options.deviceId || this.deviceId || '';
   }
 
   getSessionId(): string {
@@ -428,6 +452,10 @@ export class OpenPanel {
     this.sessionId = undefined;
   }
 
+  private deviceIdProperty(): { __deviceId?: string } {
+    return this.options.deviceId ? { __deviceId: this.options.deviceId } : {};
+  }
+
   /** Apply identity learned after queueing while preserving explicit bindings. */
   private buildFlushPayload(
     item: TrackHandlerPayload
@@ -446,6 +474,10 @@ export class OpenPanel {
         ...item.payload,
         profileId: item.payload.profileId ?? this.profileId,
         groups: mergedGroups.length > 0 ? mergedGroups : undefined,
+        properties: {
+          ...this.deviceIdProperty(),
+          ...item.payload.properties,
+        },
       };
     }
     if (
@@ -470,6 +502,7 @@ export class OpenPanel {
       ];
       return {
         ...item.payload,
+        deviceId: item.payload.deviceId ?? this.options.deviceId,
         profileId: item.payload.profileId ?? this.profileId,
         groups: mergedGroups.length > 0 ? mergedGroups : undefined,
       };
