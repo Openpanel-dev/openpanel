@@ -131,6 +131,38 @@ describe('a device id the site persists', () => {
     expect(replay?.payload.sessionId).toBe('session-2');
   });
 
+  test('replies to other types do not move a stored device to another session', async () => {
+    const { sdk, fetch } = createSdk();
+    sdk.setDeviceId('cookie-1');
+    fetch.mockResolvedValue({
+      deviceId: 'cookie-1',
+      sessionId: 'cookie-session',
+    });
+    await sdk.track('screen_view');
+
+    // The server resolves identify and replay to the IP and user agent device.
+    fetch.mockResolvedValue({
+      deviceId: 'hash-device',
+      sessionId: 'hash-session',
+    });
+    await sdk.identify({ profileId: 'user-1', email: 'a@b.co' });
+    await sdk.send({
+      type: 'replay',
+      payload: {
+        chunk_index: 0,
+        events_count: 1,
+        is_full_snapshot: true,
+        started_at: '2026-12-08T00:00:00.000Z',
+        ended_at: '2026-12-08T00:00:01.000Z',
+        payload: '[]',
+        sessionId: sdk.getSessionId(),
+      },
+    });
+
+    expect(sdk.getSessionId()).toBe('cookie-session');
+    expect(sdk.getDeviceId()).toBe('cookie-1');
+  });
+
   test('persisting the id the server already resolved keeps the session', async () => {
     const { sdk } = createSdk();
     await sdk.track('screen_view');
