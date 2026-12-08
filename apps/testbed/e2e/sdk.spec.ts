@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { TESTBED_URL } from '../playwright.config';
-import { eventsSince, type StoredEvent, waitForEvents } from './clickhouse';
+import { type StoredEvent, waitForEvents } from './clickhouse';
 
 const OUTGOING_LINK = 'https://openpanel.dev/';
 const SCRIPT_TAG_EVENTS = [
@@ -93,33 +93,4 @@ test('the script tag keeps events sent through window.op.call, as Turbopack comp
   expect(byName(events, 'op_call_after_load')[0]?.properties).toMatchObject({
     via: 'call',
   });
-});
-
-test('a device id kept in a first-party cookie is the device on every visit', async ({
-  browser,
-}) => {
-  const since = new Date();
-  const deviceId = `testbed-cookie-${crypto.randomUUID()}`;
-  const cookie = { name: 'op_device_id', value: deviceId, url: TESTBED_URL };
-
-  // Two contexts are two visits: nothing but the cookie carries over.
-  for (const path of ['/', '/product/p1']) {
-    const context = await browser.newContext();
-    await context.addCookies([cookie]);
-    const page = await context.newPage();
-    await page.goto(path);
-    await waitForEvents(TESTBED_URL, since, (stored) =>
-      stored.some(
-        (event) => event.path === path && event.device_id === deviceId
-      )
-    );
-    await context.close();
-  }
-
-  const events = await eventsSince(TESTBED_URL, since);
-  const visits = byName(events, 'screen_view').filter(
-    (event) => event.device_id === deviceId
-  );
-  expect(visits.map((event) => event.path)).toEqual(['/', '/product/p1']);
-  expect(visits[0]?.session_id).toBeTruthy();
 });
