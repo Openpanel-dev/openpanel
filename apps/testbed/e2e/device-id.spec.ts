@@ -3,6 +3,7 @@ import { TESTBED_URL } from '../playwright.config';
 import {
   eventsSince,
   replayChunksSince,
+  replayPayloadsForSession,
   type StoredEvent,
   waitFor,
   waitForEvents,
@@ -16,6 +17,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MIN_REPLAY_CHUNKS = 3;
 const REPLAY_ACTIVITY_MS = 1500;
 const NOTHING_SENT_WAIT_MS = 8000;
+// rrweb event types (EventType in rrweb).
+const RRWEB_FULL_SNAPSHOT = 2;
+const RRWEB_INCREMENTAL = 3;
 
 function named(events: StoredEvent[], name: string) {
   return events.filter((event) => event.name === name);
@@ -103,6 +107,15 @@ test('changing the device mid-visit opens the new session with a full replay sna
 
   await page.goto('/consent.html');
   await keepReplayBusy(page);
+  // Switch only once the first device has a session and replay on it.
+  await page.waitForFunction(() => window.testbedOp.getSessionId() !== '');
+  const firstSessionId = await page.evaluate(() =>
+    window.testbedOp.getSessionId()
+  );
+  await waitFor(
+    () => replayChunksSince(since),
+    (stored) => stored.some((chunk) => chunk.session_id === firstSessionId)
+  );
   await page.evaluate((id) => window.testbedOp.setDeviceId(id), nextDeviceId);
   await page.getByRole('button', { name: 'Next step' }).click();
   await keepReplayBusy(page);
@@ -120,11 +133,19 @@ test('changing the device mid-visit opens the new session with a full replay sna
     (stored) =>
       stored.some((chunk) => chunk.session_id === nextStep?.session_id)
   );
-  const nextSessionChunks = chunks.filter(
-    (chunk) => chunk.session_id === nextStep?.session_id
+  expect(new Set(chunks.map((chunk) => chunk.session_id))).toEqual(
+    new Set([firstSessionId, nextStep?.session_id])
   );
-  expect(nextSessionChunks[0]?.is_full_snapshot).toBe(true);
-  expect(new Set(chunks.map((chunk) => chunk.session_id)).size).toBe(2);
+
+  // The new session must hold a DOM baseline before its first DOM change.
+  const nextSessionEvents = (
+    await replayPayloadsForSession(nextStep?.session_id ?? '')
+  ).flatMap((chunk) => JSON.parse(chunk.payload) as { type: number }[]);
+  const firstDomEvent = nextSessionEvents.find(
+    (event) =>
+      event.type === RRWEB_FULL_SNAPSHOT || event.type === RRWEB_INCREMENTAL
+  );
+  expect(firstDomEvent?.type).toBe(RRWEB_FULL_SNAPSHOT);
 });
 
 test('nothing until consent: queued events and replay are sent with the new cookie, withdrawing stops tracking', async ({

@@ -124,3 +124,12 @@ export async function waitFor<T>(
   }
   return value;
 }
+
+export function replayPayloadsForSession(sessionId: string) {
+  return query<{ payload: string }>(`
+    SELECT payload
+    FROM session_replay_chunks
+    WHERE session_id = '${sessionId}'
+    ORDER BY started_at, chunk_index
+  `);
+}

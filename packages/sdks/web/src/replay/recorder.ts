@@ -36,6 +36,9 @@ const DEFAULT_BLOCK_SELECTOR = '[data-openpanel-replay-block]';
 
 let stopRecording: (() => void) | null = null;
 let flushRecording: (() => void) | null = null;
+// rrweb can return from record() before it records (while the document is
+// still loading), and takeFullSnapshot() throws until it does.
+let hasStartedRecording = false;
 
 export function startReplayRecorder(
   config: ReplayRecorderConfig,
@@ -122,6 +125,7 @@ export function startReplayRecorder(
 
   const stopFn = record({
     emit(event: eventWithTime, isCheckout?: boolean) {
+      hasStartedRecording = true;
       buffer.push(event);
       flushIfNeeded(!!isCheckout);
     },
@@ -187,6 +191,7 @@ export function startReplayRecorder(
     stopFn?.();
     stopRecording = null;
     flushRecording = null;
+    hasStartedRecording = false;
   };
 }
 
@@ -199,7 +204,8 @@ export function startReplayRecorder(
 export function checkpointReplayRecorder(changeSession: () => void): void {
   flushRecording?.();
   changeSession();
-  if (flushRecording) {
+  // Before recording starts, rrweb's first snapshot opens the new session.
+  if (flushRecording && hasStartedRecording) {
     record.takeFullSnapshot(true);
   }
 }
