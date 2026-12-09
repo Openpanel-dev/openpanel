@@ -275,14 +275,15 @@ export class OpenPanel {
     const isStale = generation !== this.deviceGeneration;
     if (
       payload.type === 'ai' ||
+      !result ||
       isStale ||
       !this.resolvesActiveDevice(payload, sentDeviceId)
     ) {
       return result;
     }
-    this.deviceId = result?.deviceId;
+    this.deviceId = result.deviceId;
     const hadSession = !!this.sessionId;
-    this.sessionId = result?.sessionId;
+    this.sessionId = result.sessionId;
 
     // Flush queued items (e.g. replay chunks) when sessionId first arrives
     if (!hadSession && this.sessionId) {
