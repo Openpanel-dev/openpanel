@@ -35,6 +35,10 @@ const HIDDEN_INPUT_SELECTOR = 'input[type="hidden" i]';
 const DEFAULT_BLOCK_SELECTOR = '[data-openpanel-replay-block]';
 
 let stopRecording: (() => void) | null = null;
+let flushRecording: (() => void) | null = null;
+// rrweb can return from record() before it records (while the document is
+// still loading), and takeFullSnapshot() throws until it does.
+let hasStartedRecording = false;
 
 export function startReplayRecorder(
   config: ReplayRecorderConfig,
@@ -121,6 +125,7 @@ export function startReplayRecorder(
 
   const stopFn = record({
     emit(event: eventWithTime, isCheckout?: boolean) {
+      hasStartedRecording = true;
       buffer.push(event);
       flushIfNeeded(!!isCheckout);
     },
@@ -162,6 +167,12 @@ export function startReplayRecorder(
     }
   }
 
+  flushRecording = () => {
+    if (buffer.length > 0) {
+      flush(buffer.some((e) => e.type === 2));
+    }
+  };
+
   document.addEventListener('visibilitychange', onVisibilityChange);
   window.addEventListener('pagehide', onPageHide);
 
@@ -179,7 +190,24 @@ export function startReplayRecorder(
     window.removeEventListener('pagehide', onPageHide);
     stopFn?.();
     stopRecording = null;
+    flushRecording = null;
+    hasStartedRecording = false;
   };
+}
+
+/**
+ * Starts a new baseline for a new session: what is buffered goes out under
+ * the old one first, then a full snapshot opens the recording for the next.
+ * Without it the new session would only hold incremental events, which
+ * cannot be replayed.
+ */
+export function checkpointReplayRecorder(changeSession: () => void): void {
+  flushRecording?.();
+  changeSession();
+  // Before recording starts, rrweb's first snapshot opens the new session.
+  if (flushRecording && hasStartedRecording) {
+    record.takeFullSnapshot(true);
+  }
 }
 
 export function stopReplayRecorder(): void {

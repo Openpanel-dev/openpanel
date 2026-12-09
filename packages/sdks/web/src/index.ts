@@ -77,6 +77,7 @@ export class OpenPanel extends OpenPanelBase {
   private lastPath = '';
   private debounceTimer: any;
   private pendingRevenues: PendingRevenue[] = [];
+  private replayRecorder: typeof import('./replay') | null = null;
 
   constructor(public options: OpenPanelOptions) {
     super({
@@ -123,6 +124,7 @@ export class OpenPanel extends OpenPanelBase {
             if (!mod) {
               return;
             }
+            this.replayRecorder = mod;
             mod.startReplayRecorder(this.options.sessionReplay!, (chunk) => {
               // Replay chunks go through send() and are queued when disabled or waitForProfile
               // until ready() is called (base SDK also queues replay until sessionId is set).
@@ -192,6 +194,16 @@ export class OpenPanel extends OpenPanelBase {
       console.warn('[OpenPanel] Failed to load replay module', e);
       return null;
     }
+  }
+
+  setDeviceId(deviceId?: string) {
+    if (!(this.replayRecorder && this.changesDevice(deviceId))) {
+      super.setDeviceId(deviceId);
+      return;
+    }
+    this.replayRecorder.checkpointReplayRecorder(() =>
+      super.setDeviceId(deviceId)
+    );
   }
 
   private debounce(func: () => void, delay: number) {
