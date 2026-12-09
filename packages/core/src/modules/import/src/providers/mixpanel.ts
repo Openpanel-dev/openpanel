@@ -10,6 +10,12 @@ import {
   parseReferrer,
 } from '../../../../shared/parse-referrer';
 import type { IClickhouseEvent } from '../../../event/event.service';
+import {
+  sanitizeQueryRecord,
+  sanitizeTrackedProperties,
+  sanitizeTrackedUrl,
+  toOriginAndPath,
+} from '../../../ingest/src/tracked-url';
 import type { IClickhouseProfile } from '../../../profile/profile.service';
 import type { IMixpanelImportConfig } from '../../import.constants';
 import { BaseImportProvider } from '../base-provider';
@@ -442,21 +448,27 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
     let origin = '';
     let hash = '';
     let query: Record<string, string> = {};
+    // Names what to strip from the properties below; only the sanitized query
+    // is stored.
+    let rawQuery: Record<string, string> = {};
 
     if (fullUrl) {
-      const parsed = parsePath(fullUrl);
+      const parsed = parsePath(sanitizeTrackedUrl(fullUrl));
       path = parsed.path || '';
       origin = parsed.origin || '';
       hash = parsed.hash || '';
       query = parsed.query || {};
+      rawQuery = parsePath(fullUrl).query || {};
     } else if (this.config.mapScreenViewProperty) {
-      path = props[this.config.mapScreenViewProperty] || '';
+      path = sanitizeTrackedUrl(
+        String(props[this.config.mapScreenViewProperty] || '')
+      );
     }
 
     const referrerUrl = props.$initial_referrer || props.$referrer || '';
     const referrer =
       referrerUrl && !isSameDomain(referrerUrl, fullUrl)
-        ? parseReferrer(referrerUrl)
+        ? parseReferrer(toOriginAndPath(referrerUrl))
         : null;
 
     const utmReferrer = getReferrerWithQuery(query);
@@ -476,7 +488,11 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
       eventName = 'screen_view';
     }
 
-    const properties = this.stripMixpanelProperties(props, query);
+    const properties = this.stripMixpanelProperties(props, rawQuery);
+    const mappedPathKey = this.config.mapScreenViewProperty;
+    if (mappedPathKey && typeof properties[mappedPathKey] === 'string') {
+      properties[mappedPathKey] = sanitizeTrackedUrl(properties[mappedPathKey]);
+    }
 
     if (props.$insert_id) {
       properties.__source_insert_id = String(props.$insert_id);
@@ -527,7 +543,7 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
       profile_id: profileId,
       project_id: projectId,
       session_id: '', // Will be generated in SQL after import
-      properties: toDots(properties), // Flatten nested objects/arrays to Map(String, String)
+      properties: toDots(sanitizeTrackedProperties(eventName, properties)), // Flatten nested objects/arrays to Map(String, String)
       created_at: formatClickhouseDate(new Date(props.time * 1000)),
       country,
       city,
@@ -559,8 +575,10 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
     // Workaround: UTM tags can arrive as a query string inside `utm_source`.
     if (props.utm_source && !properties.__query?.utm_source) {
       const split = decodeURIComponent(props.utm_source).split('&');
-      const query = Object.fromEntries(split.map((item) => item.split('=')));
-      for (const [key, value] of Object.entries(query)) {
+      const utmQuery = sanitizeQueryRecord(
+        Object.fromEntries(split.map((item) => item.split('=')))
+      );
+      for (const [key, value] of Object.entries(utmQuery)) {
         if (key && value) {
           event.properties[`__query.${key}`] = String(value);
         } else if (

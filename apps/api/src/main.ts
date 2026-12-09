@@ -363,7 +363,6 @@ async function buildHttpApp(deps: AppDeps) {
       router: appRouter,
       logger,
       cookieOptions: cookieOptions(config.core),
-      ipHeaders: config.core.ipHeaders,
       simulateLatency: !config.core.isProduction,
       signCookie,
       demoMode: Boolean(config.core.demoUserId),

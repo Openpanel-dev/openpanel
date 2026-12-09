@@ -25,6 +25,7 @@ import {
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import { capturingLogger } from '../../../test/rpc-fixtures';
 import type { ServiceDeps, Services } from '../../services';
 
 const actualRedis = await import('@openpanel/redis');
@@ -154,7 +155,7 @@ describe('handleStatelessMcpRequest — auth', () => {
 });
 
 describe('handleStatelessMcpRequest — protocol', () => {
-  const INVALID_BODIES: Array<[string, unknown]> = [
+  const INVALID_BODIES: [string, unknown][] = [
     ['id without method', { jsonrpc: '2.0', id: 9 }],
     ['a response message', { jsonrpc: '2.0', id: 9, result: {} }],
     ['missing jsonrpc', { id: 9, method: 'ping' }],
@@ -191,7 +192,7 @@ describe('handleStatelessMcpRequest — protocol', () => {
     ['a string', 'hello'],
     ['null', null],
     ['an array', [1, 2]],
-  ] as Array<[string, unknown]>) {
+  ] as [string, unknown][]) {
     it(`400s ${label} body instead of throwing`, async () => {
       const res = await post(VALID_TOKEN, body);
       expect(res.status).toBe(400);
@@ -384,5 +385,35 @@ describe('handleStatelessMcpRequest — protocol', () => {
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
     expect(mockGetClientByIdCached).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('handleStatelessMcpRequest — logging', () => {
+  it('logs the tool name of a call, never its arguments', async () => {
+    const logger = capturingLogger();
+    mockFindUnique.mockResolvedValue(null);
+
+    await handleStatelessMcpRequest(
+      { ...deps, logger } as ServiceDeps,
+      services,
+      VALID_TOKEN,
+      {
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: {
+          name: 'list_projects',
+          arguments: { filter: 'SENTINEL_TOOL_ARGUMENT' },
+        },
+      }
+    );
+
+    const toolCall = logger.lines.find(
+      (line) => line.message === 'MCP tool call'
+    );
+    expect(toolCall?.payload).toMatchObject({ tool: 'list_projects' });
+    expect(JSON.stringify(logger.lines)).not.toContain(
+      'SENTINEL_TOOL_ARGUMENT'
+    );
   });
 });

@@ -1,9 +1,7 @@
 import type { AnyRouter, TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
-import type { IpHeaderConfig } from '../config';
 import type { HttpCtx } from '../context';
 import type { Logger } from '../logger';
-import { getTrustedIpFromHeaders } from '../shared/get-client-ip';
 import {
   makeTrpcContext,
   type TrpcContext,
@@ -42,10 +40,7 @@ const DEADLINE_HTTP_STATUS = 504;
  * `bootLogger` is the fallback for when `createContext` itself threw: there is
  * no `ctx` then, and `ctx.logger.error(...)` would throw inside the handler.
  */
-export function createTrpcOnError(
-  bootLogger: Logger,
-  ipHeaders: IpHeaderConfig
-) {
+export function createTrpcOnError(bootLogger: Logger) {
   return function onError(report: TrpcErrorReport): void {
     if (
       report.error.code === 'UNAUTHORIZED' &&
@@ -54,20 +49,14 @@ export function createTrpcOnError(
       return;
     }
 
-    // Trusted headers only, so this is the address to block at the edge.
-    const { ip, header } = getTrustedIpFromHeaders(
-      ipHeaders,
-      report.req.headers
-    );
+    // No input, session, IP or user agent: inputs carry credentials and
+    // personal data. The rate limiter logs the address to block on its own.
     const payload = {
       err: report.error,
       path: report.path,
-      input: report.input,
       type: report.type,
-      session: report.ctx?.session,
-      ip,
-      ipHeader: header,
-      userAgent: report.req.headers.get('user-agent'),
+      code: report.error.code,
+      userId: report.ctx?.session?.userId,
     };
 
     const logger = report.ctx?.logger ?? bootLogger;
@@ -91,7 +80,6 @@ export function createTrpcOnError(
 export interface TrpcFetchHandlerOptions extends TrpcContextOptions {
   router: AnyRouter;
   logger: Logger;
-  ipHeaders: IpHeaderConfig;
   endpoint?: string;
   deadlineMs?: number;
 }
@@ -101,12 +89,11 @@ export function createTrpcFetchHandler(options: TrpcFetchHandlerOptions) {
   const {
     router,
     logger,
-    ipHeaders,
     endpoint = TRPC_ENDPOINT,
     deadlineMs = RPC_DEADLINE_MS,
     ...contextOptions
   } = options;
-  const onError = createTrpcOnError(logger, ipHeaders);
+  const onError = createTrpcOnError(logger);
 
   return async (request: Request, ctx: HttpCtx): Promise<Response> => {
     const disarmDeadline = ctx.cancellation

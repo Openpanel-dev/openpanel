@@ -10,7 +10,9 @@ export { generateId, generateSecureId, shortId } from './id';
 export { getSafeJson, getSuperJson, setSuperJson } from './json';
 export { average, ifNaN, max, min, round, sum } from './math';
 export {
+  decodeSerializedBuffer,
   deepMergeObjects,
+  isSerializedBuffer,
   strip,
   TO_DOTS_MAX_KEYS,
   TO_DOTS_MAX_KEYS_PER_OBJECT,
