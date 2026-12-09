@@ -5,6 +5,7 @@ import {
   MAX_PROFILE_EMAIL_LENGTH,
   MAX_PROFILE_NAME_LENGTH,
   zIdentifyPayload,
+  zReplayPayload,
   zTrackHandlerPayload,
 } from './ingest.constants';
 
@@ -76,5 +77,24 @@ describe('zIdentifyPayload', () => {
       });
       expect([malformed, result.success]).toEqual([malformed, false]);
     }
+  });
+});
+
+describe('zReplayPayload', () => {
+  const replayPayload = (eventsCount: number) => ({
+    chunk_index: 0,
+    events_count: eventsCount,
+    is_full_snapshot: true,
+    started_at: '2026-06-08T12:00:00.000Z',
+    ended_at: '2026-06-08T12:00:01.000Z',
+    payload: '[]',
+  });
+
+  test('accepts the UInt16 upper bound for events_count', () => {
+    expect(zReplayPayload.safeParse(replayPayload(65_535)).success).toBe(true);
+  });
+
+  test('rejects events_count values the UInt16 column cannot represent', () => {
+    expect(zReplayPayload.safeParse(replayPayload(65_536)).success).toBe(false);
   });
 });
