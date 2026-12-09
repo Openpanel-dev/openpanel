@@ -13,6 +13,7 @@
 // clauses by key keeps a stable clause order.
 
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import { MAX_SERIES_POINTS } from '../../../shared/group-by-labels';
 import { assertTimeBucketBudget } from '../../../shared/time-buckets';
 import type {
   IChartBreakdown,
@@ -587,11 +588,18 @@ export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
   addBreakdownLabels(input, body, groupBy);
   body.select.count = countExpression(event, body, undefined);
 
+  // Each row is one point, so one past the budget is enough for
+  // groupByLabels to reject the chart without reading every row.
+  const limit =
+    input.breakdowns.length > 0
+      ? sql`LIMIT ${sql.uint64(MAX_SERIES_POINTS + 1)}`
+      : sql.empty;
+
   if (event.segment === 'one_event_per_user') {
     // Filters were applied inside the subquery, so neither joins nor WHERE
     // are re-emitted; the subquery carries the `e` alias outward.
     const from = oneEventPerUserFrom(body);
-    return sql`${withClause(body.ctes)}${selectClause(body.select)} FROM ${from}   ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${fill}`;
+    return sql`${withClause(body.ctes)}${selectClause(body.select)} FROM ${from}   ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${fill} ${limit}`;
   }
 
   // Single-pass total_count: aggregate uniqState(profile_id) alongside the
@@ -607,7 +615,7 @@ export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
       ? sql`uniqMerge(_uc_state) OVER (PARTITION BY ${sql.join(partition, ', ')}) as total_count`
       : sql`uniqMerge(_uc_state) OVER () as total_count`;
 
-  return sql`${withClause(body.ctes)}SELECT * EXCEPT (_uc_state), ${totalCount} FROM (${selectClause(body.select)} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)}) ${orderByClause(orderBy)} ${fill}`;
+  return sql`${withClause(body.ctes)}SELECT * EXCEPT (_uc_state), ${totalCount} FROM (${selectClause(body.select)} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)}) ${orderByClause(orderBy)} ${fill} ${limit}`;
 }
 
 /** The per-user value a distribution buckets by: one aggregate over each user's events. */
