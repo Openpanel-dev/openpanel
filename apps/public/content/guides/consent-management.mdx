@@ -4,7 +4,7 @@ description: "Learn how to queue analytics events and session replays until the 
 difficulty: beginner
 timeToComplete: 15
 date: 2026-03-02
-updated: 2026-03-02
+updated: 2026-12-08
 cover: /content/cover-default.jpg
 team: OpenPanel Team
 steps:
@@ -18,6 +18,10 @@ steps:
     anchor: "decline"
   - name: "Persist consent across page loads"
     anchor: "persist"
+  - name: "Remember returning visitors"
+    anchor: "remember"
+  - name: "Connect Cookiebot"
+    anchor: "cookiebot"
 ---
 
 Privacy regulations like GDPR and CCPA require that you obtain explicit user consent before tracking behaviour or recording sessions. This guide shows how to use OpenPanel's built-in queue to hold all tracking until the user makes a choice, then flush everything at once—or discard it silently on decline.
@@ -61,7 +65,7 @@ From this point on, any `op.track(...)` calls elsewhere in your app are safely q
 
 ## Build a consent banner [#banner]
 
-How you build the UI is up to you. The key is to call `op.ready()` when the user accepts, and do nothing (or call `op.clear()`) when they decline.
+How you build the UI is up to you. The key is to call `op.ready()` when the user accepts, and do nothing when they decline.
 
 ```tsx title="ConsentBanner.tsx"
 import { op } from './op';
@@ -121,15 +125,16 @@ On `op.ready()`, buffered replay chunks flush along with the queued events. The 
 
 If the user declines, don't call `ready()`. The queue lives only in memory and is automatically discarded when the tab closes or the page navigates away. No data is ever sent.
 
-If you want to be explicit, you can clear the queue immediately:
+There is nothing to clear. `op.clear()` is for logging a user out: it resets the profile and session ids and leaves the queue alone, so you don't need it here.
 
 ```ts
 function handleDecline() {
   localStorage.setItem('consent', 'denied');
-  // op stays disabled — nothing will be sent
-  // The in-memory queue will be garbage collected
+  // op stays disabled, so nothing will be sent
 }
 ```
+
+If a user withdraws consent after `ready()` has run, reload the page. OpenPanel then starts again with `disabled: true`, since there is no method to pause tracking once it has started.
 
 ## Persist consent across page loads [#persist]
 
@@ -157,6 +162,89 @@ export function ConsentBanner() {
   // ... render banner
 }
 ```
+
+## Remember returning visitors [#remember]
+
+OpenPanel's device id is cookieless and changes every day, so a visitor who comes back tomorrow counts as a new device. With consent you can keep a device id in your own first-party cookie and pass it to the SDK. Set it before `ready()` so the queued events use it too:
+
+```ts title="op.ts"
+import { OpenPanel } from '@openpanel/web';
+import { readDeviceId, writeDeviceId } from './device-id';
+
+const deviceId = readDeviceId(); // set on an earlier visit, after consent
+
+export const op = new OpenPanel({
+  clientId: 'YOUR_CLIENT_ID',
+  trackScreenViews: true,
+  deviceId,
+  disabled: localStorage.getItem('consent') !== 'granted',
+});
+
+export function rememberDevice() {
+  const id = readDeviceId() ?? (op.getDeviceId() || crypto.randomUUID());
+  writeDeviceId(id);
+  op.setDeviceId(id);
+}
+```
+
+In your banner, call `rememberDevice()` and then `op.ready()` on accept.
+
+When the visitor withdraws consent, store the new choice before you reload. Otherwise the stored `'granted'` turns tracking back on after the reload:
+
+```ts title="ConsentBanner.tsx"
+import { removeDeviceId } from './device-id';
+
+function handleWithdraw() {
+  localStorage.setItem('consent', 'denied');
+  removeDeviceId();
+  window.location.reload(); // OpenPanel starts disabled again
+}
+```
+
+The `readDeviceId`, `writeDeviceId` and `removeDeviceId` helpers and the Next.js version are in [Remember returning visitors](/docs/device-id).
+
+## Connect Cookiebot [#cookiebot]
+
+Cookiebot finds trackers by scanning for the cookies they set. OpenPanel sets none, so it never shows up in the scan and you connect it yourself.
+
+1. **Declare it.** In the Cookiebot manager, add OpenPanel to your cookie declaration by hand under Statistics, so visitors see it in the banner. If you use the device id cookie from the previous step, declare `op_device_id` there as well.
+2. **Start OpenPanel disabled** and let Cookiebot's events turn it on:
+
+```ts title="op.ts"
+import { OpenPanel } from '@openpanel/web';
+import { readDeviceId, removeDeviceId, writeDeviceId } from './device-id';
+
+export const op = new OpenPanel({
+  clientId: 'YOUR_CLIENT_ID',
+  trackScreenViews: true,
+  sessionReplay: { enabled: true },
+  deviceId: readDeviceId(),
+  disabled: true, // nothing is sent until ready()
+});
+
+// Fires when the visitor accepts, and on every page load after they have accepted
+window.addEventListener('CookiebotOnAccept', () => {
+  if (!window.Cookiebot?.consent?.statistics) return;
+  const id = readDeviceId() ?? (op.getDeviceId() || crypto.randomUUID());
+  writeDeviceId(id);
+  op.setDeviceId(id);
+  op.ready();
+});
+
+// Also fires on page load when the visitor declined earlier, so only reload
+// when there is consent to take back, or the page would reload forever
+window.addEventListener('CookiebotOnDecline', () => {
+  if (!readDeviceId()) return;
+  removeDeviceId();
+  window.location.reload();
+});
+```
+
+3. **Identify as usual.** Call `op.identify()` when the user logs in. While OpenPanel is disabled the call waits in the queue with the events and replay chunks. Once the visitor accepts, everything is sent, including the screen view from before the banner was answered. If they decline, nothing is ever sent.
+
+To let visitors change their mind later, link to `Cookiebot.renew()`, which opens the consent dialog again.
+
+If you load OpenPanel with the script tag, you can also let Cookiebot block the script itself until consent. You then lose the events from before consent, so we recommend the approach above.
 
 ## Full example
 
@@ -209,6 +297,7 @@ export function ConsentBanner() {
 ## Related
 
 - [Consent management docs](/docs/consent-management) — quick reference for `disabled` and `waitForProfile`
+- [Remember returning visitors](/docs/device-id) — keep the device id in a first-party cookie
 - [Session replay](/docs/session-replay) — privacy controls for what gets recorded
 - [Identify users](/docs/get-started/identify-users) — link events to a user profile
 

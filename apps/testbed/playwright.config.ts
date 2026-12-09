@@ -33,6 +33,9 @@ export const TESTBED_PORT = Number(
   process.env.TESTBED_PORT ??
     (webPort ? webPort + WORKTREE_PORT_OFFSET : DEFAULT_PORT)
 );
+// Chromium by default; TESTBED_BROWSERS=all adds Firefox and WebKit (Safari).
+const EVERY_BROWSER = process.env.TESTBED_BROWSERS === 'all';
+
 export const TESTBED_URL = `http://localhost:${TESTBED_PORT}`;
 
 // Plain http to the API process beats the worktree's self-signed https proxy.
@@ -75,5 +78,15 @@ export default defineConfig({
       VITE_OPENPANEL_CLIENT_ID: clientId,
     },
   },
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  projects: [
+    { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
+    ...(EVERY_BROWSER
+      ? [
+          // No device preset: its spoofed user agent is skipped on keepalive
+          // requests, so one page would resolve to two devices.
+          { name: 'firefox', use: { browserName: 'firefox' as const } },
+          { name: 'webkit', use: { browserName: 'webkit' as const } },
+        ]
+      : []),
+  ],
 });

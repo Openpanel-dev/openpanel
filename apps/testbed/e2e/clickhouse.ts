@@ -10,6 +10,9 @@ export type StoredEvent = {
   path: string;
   origin: string;
   properties: Record<string, string>;
+  device_id: string;
+  session_id: string;
+  profile_id: string;
   stored_at: string;
 };
 
@@ -55,7 +58,7 @@ function toClickhouseDateTime(date: Date) {
 
 export function eventsSince(origin: string, since: Date) {
   return query<StoredEvent>(`
-    SELECT name, path, origin, properties, toString(created_at) AS stored_at
+    SELECT name, path, origin, properties, device_id, session_id, profile_id, toString(created_at) AS stored_at
     FROM events
     WHERE origin = '${origin}'
       AND created_at >= toDateTime64('${toClickhouseDateTime(since)}', 3, 'UTC')
@@ -84,4 +87,49 @@ export async function waitForEvents(
   throw new Error(
     `Timed out after ${timeoutMs}ms waiting for events in ClickHouse. Stored so far: ${JSON.stringify(seen)}`
   );
+}
+
+export interface StoredReplayChunk {
+  session_id: string;
+  chunk_index: number;
+  is_full_snapshot: boolean;
+}
+
+// Only the testbed's consent page records replays in a worktree's database,
+// so the start time is enough to scope the chunks to one test.
+export function replayChunksSince(since: Date) {
+  return query<StoredReplayChunk>(`
+    SELECT session_id, chunk_index, is_full_snapshot
+    FROM session_replay_chunks
+    WHERE started_at >= toDateTime64('${toClickhouseDateTime(since)}', 3, 'UTC')
+    ORDER BY started_at, chunk_index
+  `);
+}
+
+export async function waitFor<T>(
+  read: () => Promise<T>,
+  isComplete: (value: T) => boolean,
+  timeoutMs = DEFAULT_TIMEOUT_MS
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let value = await read();
+  while (!isComplete(value) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    value = await read();
+  }
+  if (!isComplete(value)) {
+    throw new Error(
+      `Timed out after ${timeoutMs}ms. Last read: ${JSON.stringify(value)}`
+    );
+  }
+  return value;
+}
+
+export function replayPayloadsForSession(sessionId: string) {
+  return query<{ payload: string }>(`
+    SELECT payload
+    FROM session_replay_chunks
+    WHERE session_id = '${sessionId}'
+    ORDER BY started_at, chunk_index
+  `);
 }
