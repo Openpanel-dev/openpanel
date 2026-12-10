@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
-import { Readable } from 'node:stream';
+import { Readable, pipeline } from 'node:stream';
 import { createBrotliDecompress, createGunzip } from 'node:zlib';
 import { isSameDomain, parsePath, toDots } from '@openpanel/shared';
 import unzipper from 'unzipper';
@@ -219,7 +219,10 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
     window: string
   ): AsyncGenerator<AmplitudeRawEvent, void, unknown> {
     const body = Readable.fromWeb(response.body as any);
-    const zip = body.pipe(unzipper.Parse({ forceStream: true }));
+    // pipeline() forwards a failed download to the parser, so the loop below
+    // throws instead of the unhandled 'error' event ending the process.
+    const zip = unzipper.Parse({ forceStream: true });
+    pipeline(body, zip, () => undefined);
 
     for await (const entry of zip) {
       const isDataFile =
@@ -269,11 +272,15 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
     }
 
     const source = Readable.from(sourceChunks());
-    const stream = isGzip
-      ? source.pipe(createGunzip())
+    const decompress = isGzip
+      ? createGunzip()
       : isBrotli
-        ? source.pipe(createBrotliDecompress())
-        : source;
+        ? createBrotliDecompress()
+        : undefined;
+    if (decompress) {
+      pipeline(source, decompress, () => undefined);
+    }
+    const stream = decompress ?? source;
 
     const rl = createInterface({
       input: stream,
