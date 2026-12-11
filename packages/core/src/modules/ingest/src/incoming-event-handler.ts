@@ -8,7 +8,10 @@
 
 import { getTime, isSameDomain, parsePath } from '@openpanel/shared';
 import { anyPass, isEmpty, isNil, mergeDeepRight, omit, reject } from 'ramda';
-import type { SessionIngestResult } from '../../../buffers/session-buffer';
+import type {
+  AddRevenueResult,
+  SessionIngestResult,
+} from '../../../buffers/session-buffer';
 import type { Ctx } from '../../../context';
 import type { Logger } from '../../../logger';
 import {
@@ -98,7 +101,8 @@ export interface IncomingEventSessions {
     deviceId: string;
     sessionId: string;
     revenue: number;
-  }): Promise<boolean>;
+    creditId?: string;
+  }): Promise<AddRevenueResult>;
 }
 
 export interface IncomingEventMetrics {
@@ -450,12 +454,21 @@ async function ingestIncomingEvent(
     // The event row carries the session's id, so the session's revenue must
     // carry the event's amount — otherwise per-session reports (entry pages,
     // referrers) miss every payment tracked from a backend.
-    if (session && baseEvent.name === 'revenue' && baseEvent.revenue) {
+    // Checked against the enriched payload, as createEventAndNotify does, so
+    // an excluded event leaves the session untouched. A failed credit throws
+    // and the message is redelivered; `creditId` keeps that to one credit.
+    if (
+      session &&
+      baseEvent.name === 'revenue' &&
+      baseEvent.revenue &&
+      !(await isEventExcludedByProjectFilter(payload, projectId, deps))
+    ) {
       await deps.sessions.addRevenue({
         projectId,
         deviceId: session.device_id,
         sessionId: session.id,
         revenue: baseEvent.revenue,
+        creditId: eventId,
       });
     }
 

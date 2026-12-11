@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, mock } from 'bun:test';
+import { beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { getRedisCache } from '@openpanel/redis';
 import { bufferDepsWithCh } from '../../test/buffer-fixtures';
 import { testCoreConfig } from '../../test/config-fixture';
@@ -224,7 +224,7 @@ describe('SessionBuffer', () => {
         sessionId,
         revenue: 1080,
       })
-    ).toBe(true);
+    ).toBe('credited');
 
     const after = await sessionBuffer.getExistingSession({
       projectId,
@@ -250,7 +250,7 @@ describe('SessionBuffer', () => {
         sessionId: 'some-other-session',
         revenue: 500,
       })
-    ).toBe(false);
+    ).toBe('no-session');
     expect(
       await sessionBuffer.addRevenue({
         projectId,
@@ -258,7 +258,7 @@ describe('SessionBuffer', () => {
         sessionId,
         revenue: 500,
       })
-    ).toBe(false);
+    ).toBe('no-session');
 
     const session = await sessionBuffer.getExistingSession({
       projectId,
@@ -266,6 +266,85 @@ describe('SessionBuffer', () => {
     });
     expect(session?.revenue).toBe(0);
     expect(await sessionBuffer.getBufferSize()).toBe(sizeBefore);
+  });
+
+  it("addRevenue leaves the reaper's wallclock score alone", async () => {
+    await sessionBuffer.ingest(makePayload());
+    await redis.zadd(`session:wallclock:${projectId}`, 1000, deviceId);
+
+    await sessionBuffer.addRevenue({
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+    });
+
+    expect(await redis.zscore(`session:wallclock:${projectId}`, deviceId)).toBe(
+      '1000'
+    );
+  });
+
+  it('addRevenue credits a redelivered event once', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const credit = {
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+      creditId: 'event-1',
+    };
+
+    expect(await sessionBuffer.addRevenue(credit)).toBe('credited');
+    expect(await sessionBuffer.addRevenue(credit)).toBe('duplicate');
+
+    const session = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(session?.revenue).toBe(1080);
+  });
+
+  it('addRevenue re-reads and retries when the version moved under it', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const live = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    // A client write landed between the read and the script: the first read
+    // returns a version that is no longer the stored one.
+    const stale = { ...live!, version: live!.version - 1 };
+    const read = spyOn(sessionBuffer, 'getExistingSession');
+    read.mockImplementationOnce(async () => stale);
+
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId,
+        sessionId,
+        revenue: 1080,
+      })
+    ).toBe('credited');
+    read.mockRestore();
+
+    const session = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(session?.revenue).toBe(1080);
+    expect(session?.version).toBe(live!.version + 1);
+  });
+
+  it('addRevenue throws on a Redis failure instead of reporting a no-op', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const read = spyOn(sessionBuffer, 'getExistingSession');
+    read.mockImplementationOnce(async () => {
+      throw new Error('connection reset');
+    });
+
+    await expect(
+      sessionBuffer.addRevenue({ projectId, deviceId, sessionId, revenue: 1 })
+    ).rejects.toThrow('connection reset');
+    read.mockRestore();
   });
 
   it('returns kind=boundary when gap > 30min, with closed + current populated', async () => {

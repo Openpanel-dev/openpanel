@@ -332,6 +332,37 @@ async function buildContext(
   };
 }
 
+/**
+ * Server events key on the profile so one user's events stay ordered. A
+ * server-side `revenue` event is the exception: the consumer credits it to the
+ * profile's live client session (`SessionBuffer.addRevenue`), so it keys on
+ * that session's device instead, and is processed in order with the device's
+ * own events rather than racing their writes to the same session. Falls back
+ * to the profile key when there is no live session or the lookup fails.
+ */
+async function serverPartitionGroup(
+  projectId: string,
+  payload: ITrackPayload,
+  buffers: IngestBuffers
+): Promise<string | undefined> {
+  if (!payload.profileId) {
+    return undefined;
+  }
+  const profileGroup = `${projectId}:${payload.profileId}`;
+  if (payload.name !== 'revenue') {
+    return profileGroup;
+  }
+  try {
+    const live = await buffers.session.getExistingSession({
+      projectId,
+      profileId: String(payload.profileId),
+    });
+    return live?.device_id || profileGroup;
+  } catch {
+    return profileGroup;
+  }
+}
+
 async function handleTrack(
   payload: ITrackPayload,
   context: TrackContext,
@@ -348,9 +379,7 @@ async function handleTrack(
     isServer: uaInfo.isServer,
   });
   const groupId = uaInfo.isServer
-    ? payload.profileId
-      ? `${projectId}:${payload.profileId}`
-      : undefined
+    ? await serverPartitionGroup(projectId, payload, transport.buffers)
     : deviceId;
   const promises: Promise<unknown>[] = [];
 

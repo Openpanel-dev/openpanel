@@ -55,6 +55,42 @@ end
 return 1
 `);
 
+const revenueCreditKey = (projectId: string, creditId: string) =>
+  `session:revenue-credit:${projectId}:${creditId}`;
+const ADD_REVENUE_MAX_ATTEMPTS = 5;
+// Long enough to outlive any realistic consumer outage before redelivery.
+const REVENUE_CREDIT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+// Revenue-only compare-and-set. KEYS: session blob, CH buffer list, credit
+// marker ('' for none). ARGV: session id, expected version, new blob (also the
+// +1 row), the -1 row, marker TTL in ms.
+// Returns 1 credited, 2 already credited, 0 slot empty or another session,
+// -1 version moved (caller re-reads and retries).
+const addRevenueScript = defineRedisScript(`
+if KEYS[3] ~= '' and redis.call('EXISTS', KEYS[3]) == 1 then
+  return 2
+end
+local cur = redis.call('GET', KEYS[1])
+if not cur then
+  return 0
+end
+local ok, parsed = pcall(cjson.decode, cur)
+if not ok or not parsed or parsed.id ~= ARGV[1] then
+  return 0
+end
+if tostring(parsed.version) ~= ARGV[2] then
+  return -1
+end
+redis.call('SET', KEYS[1], ARGV[3])
+redis.call('RPUSH', KEYS[2], ARGV[3], ARGV[4])
+if KEYS[3] ~= '' then
+  redis.call('SET', KEYS[3], '1', 'PX', ARGV[5])
+end
+return 1
+`);
+
+export type AddRevenueResult = 'credited' | 'duplicate' | 'no-session';
+
 export type SessionIngestResult =
   | { kind: 'new'; current: IClickhouseSession }
   | { kind: 'extend'; current: IClickhouseSession }
@@ -212,30 +248,39 @@ export class SessionBuffer extends BaseBuffer {
    * `sessions.revenue`, so without this a payment tracked from a webhook only
    * shows in the overview total.
    *
-   * Re-reads the blob by deviceId so the bump lands on the latest version,
-   * and does nothing if that slot now holds a different session. Only
-   * `revenue` changes: ended_at, exit path and counters stay as the client
-   * left them.
+   * - Only `revenue` changes. ended_at, exit path, counters, the wallclock
+   *   score the reaper reads and the profile pointer stay as the client left
+   *   them, so a payment never postpones `session_end`.
+   * - The write is a compare-and-set on the session id and version, retried
+   *   against a fresh read when another write got in first. A slot that is
+   *   empty or holds a different session is a no-op.
+   * - `creditId` (the producer-minted event id) makes a redelivered message
+   *   credit once: the marker is set in the same script as the write.
+   * - Redis failures throw, so the consumer redelivers instead of committing
+   *   an event whose amount never reached its session.
    */
   async addRevenue({
     projectId,
     deviceId,
     sessionId,
     revenue,
+    creditId,
   }: {
     projectId: string;
     deviceId: string;
     sessionId: string;
     revenue: number;
-  }): Promise<boolean> {
+    creditId?: string;
+  }): Promise<AddRevenueResult> {
     if (!(revenue && deviceId && sessionId)) {
-      return false;
+      return 'no-session';
     }
+    const markerKey = creditId ? revenueCreditKey(projectId, creditId) : '';
 
-    try {
+    for (let attempt = 0; attempt < ADD_REVENUE_MAX_ATTEMPTS; attempt++) {
       const existing = await this.getExistingSession({ projectId, deviceId });
       if (!existing || existing.id !== sessionId) {
-        return false;
+        return 'no-session';
       }
 
       const current: IClickhouseSession = {
@@ -244,16 +289,34 @@ export class SessionBuffer extends BaseBuffer {
         version: existing.version + 1,
         revenue: (existing.revenue ?? 0) + revenue,
       };
-      await this.persist(
-        current,
-        [current, { ...existing, sign: -1 }],
-        existing
+      const currentJson = JSON.stringify(current);
+      const result = await addRevenueScript(
+        this.redis,
+        [sessionKey(projectId, deviceId), this.redisKey, markerKey],
+        [
+          sessionId,
+          String(existing.version),
+          currentJson,
+          JSON.stringify({ ...existing, sign: -1 }),
+          String(REVENUE_CREDIT_TTL_MS),
+        ]
       );
-      return true;
-    } catch (error) {
-      this.logger.error({ err: error }, 'Failed to add revenue to session');
-      return false;
+
+      if (result === 1) {
+        return 'credited';
+      }
+      if (result === 2) {
+        return 'duplicate';
+      }
+      if (result === 0) {
+        return 'no-session';
+      }
+      // -1: the version moved between our read and the script; read again.
     }
+
+    throw new Error(
+      `session ${sessionId} kept changing while crediting revenue`
+    );
   }
 
   /**

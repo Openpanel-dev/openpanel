@@ -154,7 +154,7 @@ function makeDeps() {
     async () => undefined
   );
   const addRevenue = mock<IncomingEventDeps['sessions']['addRevenue']>(
-    async () => true
+    async () => 'credited' as const
   );
   const addAiEvent = mock<IncomingEventDeps['aiEvents']['add']>(
     async () => undefined
@@ -485,6 +485,7 @@ describe('incomingEvent', () => {
 
     await incomingEvent(
       buildJobData({
+        id: 'revenue-event-1',
         event: {
           name: 'revenue',
           timestamp: new Date().toISOString(),
@@ -512,6 +513,7 @@ describe('incomingEvent', () => {
       deviceId: 'paying-device',
       sessionId: 'paying-session',
       revenue: 1080,
+      creditId: 'revenue-event-1',
     });
     expect(createdEvents(createEvent)[0]!).toMatchObject({
       name: 'revenue',
@@ -550,6 +552,42 @@ describe('incomingEvent', () => {
     await incomingEvent(serverJob({}), deps);
 
     expect(addRevenue).not.toHaveBeenCalled();
+  });
+
+  test('an excluded server revenue event leaves the session untouched', async () => {
+    const { deps, createEvent, getExistingSession, addRevenue } = ctx;
+    (deps.projects.getCached as ReturnType<typeof mock>).mockResolvedValue({
+      firstEventAt: new Date(),
+      filters: [
+        { type: 'event', name: 'revenue', segment: 'event', filters: [] },
+      ],
+    });
+    getExistingSession.mockResolvedValueOnce(makeSession({ id: 's-1' }));
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'revenue',
+          timestamp: new Date().toISOString(),
+          properties: { __revenue: 1080 },
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+        headers: {
+          'user-agent': 'OpenPanel Server/1.0',
+          'openpanel-sdk-name': 'server',
+          'openpanel-sdk-version': '1.0.0',
+          'request-id': '123',
+        },
+      }),
+      deps
+    );
+
+    expect(addRevenue).not.toHaveBeenCalled();
+    expect(createEvent).not.toHaveBeenCalled();
   });
 
   test('handles server events without any active session', async () => {
