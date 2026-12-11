@@ -93,6 +93,12 @@ export interface IncomingEventSessions {
   ingest(
     payload: IServiceCreateEventPayload
   ): Promise<SessionIngestResult | null>;
+  addRevenue(options: {
+    projectId: string;
+    deviceId: string;
+    sessionId: string;
+    revenue: number;
+  }): Promise<boolean>;
 }
 
 export interface IncomingEventMetrics {
@@ -440,6 +446,18 @@ async function ingestIncomingEvent(
       longitude: session?.longitude ?? baseEvent.longitude,
       latitude: session?.latitude ?? baseEvent.latitude,
     };
+
+    // The event row carries the session's id, so the session's revenue must
+    // carry the event's amount — otherwise per-session reports (entry pages,
+    // referrers) miss every payment tracked from a backend.
+    if (session && baseEvent.name === 'revenue' && baseEvent.revenue) {
+      await deps.sessions.addRevenue({
+        projectId,
+        deviceId: session.device_id,
+        sessionId: session.id,
+        revenue: baseEvent.revenue,
+      });
+    }
 
     return createEventAndNotify(
       { ...(payload as IServiceEvent), id: eventId },

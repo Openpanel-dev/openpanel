@@ -206,6 +206,68 @@ describe('SessionBuffer', () => {
     expect(await sessionBuffer.getBufferSize()).toBe(sizeBefore + 2);
   });
 
+  it('addRevenue credits the live session and leaves its window alone', async () => {
+    const t0 = new Date();
+    await sessionBuffer.ingest(
+      makePayload({ createdAt: t0, path: '/pricing' })
+    );
+    const before = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    const sizeBefore = await sessionBuffer.getBufferSize();
+
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId,
+        sessionId,
+        revenue: 1080,
+      })
+    ).toBe(true);
+
+    const after = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(after?.revenue).toBe(1080);
+    expect(after?.version).toBe((before?.version ?? 0) + 1);
+    expect(after?.ended_at).toBe(before?.ended_at);
+    expect(after?.exit_path).toBe('/pricing');
+    expect(after?.event_count).toBe(before?.event_count);
+    // One (-1, old version) to cancel the resident row, one (+1, new version).
+    expect(await sessionBuffer.getBufferSize()).toBe(sizeBefore + 2);
+  });
+
+  it('addRevenue is a no-op when the slot holds another session or none', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const sizeBefore = await sessionBuffer.getBufferSize();
+
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId,
+        sessionId: 'some-other-session',
+        revenue: 500,
+      })
+    ).toBe(false);
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId: 'unknown-device',
+        sessionId,
+        revenue: 500,
+      })
+    ).toBe(false);
+
+    const session = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(session?.revenue).toBe(0);
+    expect(await sessionBuffer.getBufferSize()).toBe(sizeBefore);
+  });
+
   it('returns kind=boundary when gap > 30min, with closed + current populated', async () => {
     const t0 = new Date();
     const first = await sessionBuffer.ingest(makePayload({ createdAt: t0 }));

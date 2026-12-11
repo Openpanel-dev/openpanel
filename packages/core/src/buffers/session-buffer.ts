@@ -205,6 +205,58 @@ export class SessionBuffer extends BaseBuffer {
   }
 
   /**
+   * Credit revenue from a server-side event to the live client session it
+   * rides along on. Server-side events never go through `ingest()` (they
+   * must not open, close or stretch a session), but their revenue belongs to
+   * the session that converted: Entries, Exits and Referrers all read
+   * `sessions.revenue`, so without this a payment tracked from a webhook only
+   * shows in the overview total.
+   *
+   * Re-reads the blob by deviceId so the bump lands on the latest version,
+   * and does nothing if that slot now holds a different session. Only
+   * `revenue` changes: ended_at, exit path and counters stay as the client
+   * left them.
+   */
+  async addRevenue({
+    projectId,
+    deviceId,
+    sessionId,
+    revenue,
+  }: {
+    projectId: string;
+    deviceId: string;
+    sessionId: string;
+    revenue: number;
+  }): Promise<boolean> {
+    if (!(revenue && deviceId && sessionId)) {
+      return false;
+    }
+
+    try {
+      const existing = await this.getExistingSession({ projectId, deviceId });
+      if (!existing || existing.id !== sessionId) {
+        return false;
+      }
+
+      const current: IClickhouseSession = {
+        ...existing,
+        sign: 1,
+        version: existing.version + 1,
+        revenue: (existing.revenue ?? 0) + revenue,
+      };
+      await this.persist(
+        current,
+        [current, { ...existing, sign: -1 }],
+        existing
+      );
+      return true;
+    } catch (error) {
+      this.logger.error({ err: error }, 'Failed to add revenue to session');
+      return false;
+    }
+  }
+
+  /**
    * Remove a closed session from Redis. Atomically gated on `sessionId` via
    * Lua: if a different session now occupies the `(projectId, deviceId)`
    * slot (because a boundary already overwrote it with a new session), the
