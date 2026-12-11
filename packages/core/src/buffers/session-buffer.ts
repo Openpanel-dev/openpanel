@@ -63,12 +63,20 @@ const REVENUE_CREDIT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 // Revenue-only compare-and-set. KEYS: session blob, CH buffer list, credit
 // marker ('' for none). ARGV: session id, expected version, new blob (also the
-// +1 row), the -1 row, marker TTL in ms.
-// Returns 1 credited, 2 already credited, 0 slot empty or another session,
-// -1 version moved (caller re-reads and retries).
+// +1 row), the -1 row, marker TTL in ms, marker value (the credited target).
+// Returns 1 credited, {2, marker} already credited (and where), 0 slot empty
+// or another session, -1 version moved (caller re-reads and retries).
+//
+// Redis does not roll back a script that fails half-way, so every check that
+// can fail runs before the first write, and the writes go list first: a
+// failure can then only leave the session untouched and the event unmarked,
+// which a redelivery retries cleanly.
 const addRevenueScript = defineRedisScript(`
-if KEYS[3] ~= '' and redis.call('EXISTS', KEYS[3]) == 1 then
-  return 2
+if KEYS[3] ~= '' then
+  local marker = redis.call('GET', KEYS[3])
+  if marker then
+    return {2, marker}
+  end
 end
 local cur = redis.call('GET', KEYS[1])
 if not cur then
@@ -81,15 +89,36 @@ end
 if tostring(parsed.version) ~= ARGV[2] then
   return -1
 end
-redis.call('SET', KEYS[1], ARGV[3])
+local listType = redis.call('TYPE', KEYS[2]).ok
+if listType ~= 'list' and listType ~= 'none' then
+  return redis.error_reply('WRONGTYPE ' .. KEYS[2] .. ' is a ' .. listType)
+end
 redis.call('RPUSH', KEYS[2], ARGV[3], ARGV[4])
+redis.call('SET', KEYS[1], ARGV[3])
 if KEYS[3] ~= '' then
-  redis.call('SET', KEYS[3], '1', 'PX', ARGV[5])
+  redis.call('SET', KEYS[3], ARGV[6], 'PX', ARGV[5])
 end
 return 1
 `);
 
-export type AddRevenueResult = 'credited' | 'duplicate' | 'no-session';
+/** Where a revenue event's amount was credited: kept with its marker so a
+ *  redelivered event names the session that holds its revenue. */
+export interface RevenueCreditTarget {
+  sessionId: string;
+  deviceId: string;
+}
+
+export type AddRevenueResult =
+  | ({ status: 'credited' | 'duplicate' } & RevenueCreditTarget)
+  | { status: 'skipped' };
+
+function parseCreditTarget(raw: unknown): RevenueCreditTarget | null {
+  const parsed =
+    typeof raw === 'string' ? getSafeJson<RevenueCreditTarget>(raw) : null;
+  return parsed?.sessionId && parsed.deviceId
+    ? { sessionId: parsed.sessionId, deviceId: parsed.deviceId }
+    : null;
+}
 
 export type SessionIngestResult =
   | { kind: 'new'; current: IClickhouseSession }
@@ -272,50 +301,69 @@ export class SessionBuffer extends BaseBuffer {
     revenue: number;
     creditId?: string;
   }): Promise<AddRevenueResult> {
-    if (!(revenue && deviceId && sessionId)) {
-      return 'no-session';
+    // Infinity / NaN would serialise as null and silently reset the balance.
+    if (!(Number.isFinite(revenue) && revenue !== 0 && deviceId && sessionId)) {
+      return { status: 'skipped' };
     }
     const markerKey = creditId ? revenueCreditKey(projectId, creditId) : '';
+    const target = JSON.stringify({ sessionId, deviceId });
 
     for (let attempt = 0; attempt < ADD_REVENUE_MAX_ATTEMPTS; attempt++) {
       const existing = await this.getExistingSession({ projectId, deviceId });
       if (!existing || existing.id !== sessionId) {
-        return 'no-session';
+        return { status: 'skipped' };
       }
 
+      const balance = (existing.revenue ?? 0) + revenue;
+      if (!Number.isFinite(balance)) {
+        return { status: 'skipped' };
+      }
       const current: IClickhouseSession = {
         ...existing,
         sign: 1,
         version: existing.version + 1,
-        revenue: (existing.revenue ?? 0) + revenue,
+        revenue: balance,
       };
-      const currentJson = JSON.stringify(current);
       const result = await addRevenueScript(
         this.redis,
         [sessionKey(projectId, deviceId), this.redisKey, markerKey],
         [
           sessionId,
           String(existing.version),
-          currentJson,
+          JSON.stringify(current),
           JSON.stringify({ ...existing, sign: -1 }),
           String(REVENUE_CREDIT_TTL_MS),
+          target,
         ]
       );
 
       if (result === 1) {
-        return 'credited';
+        return { status: 'credited', sessionId, deviceId };
       }
-      if (result === 2) {
-        return 'duplicate';
+      if (Array.isArray(result) && result[0] === 2) {
+        const previous = parseCreditTarget(result[1]);
+        return previous
+          ? { status: 'duplicate', ...previous }
+          : { status: 'duplicate', sessionId, deviceId };
       }
       if (result === 0) {
-        return 'no-session';
+        return { status: 'skipped' };
       }
       // -1: the version moved between our read and the script; read again.
     }
 
     throw new Error(
       `session ${sessionId} kept changing while crediting revenue`
+    );
+  }
+
+  /** The session a revenue event was already credited to, if any. */
+  async getRevenueCredit(
+    projectId: string,
+    creditId: string
+  ): Promise<RevenueCreditTarget | null> {
+    return parseCreditTarget(
+      await this.redis.get(revenueCreditKey(projectId, creditId))
     );
   }
 

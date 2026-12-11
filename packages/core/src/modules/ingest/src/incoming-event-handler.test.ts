@@ -154,14 +154,21 @@ function makeDeps() {
     async () => undefined
   );
   const addRevenue = mock<IncomingEventDeps['sessions']['addRevenue']>(
-    async () => 'credited' as const
+    async ({ sessionId, deviceId }) => ({
+      status: 'credited' as const,
+      sessionId,
+      deviceId,
+    })
   );
+  const getRevenueCredit = mock<
+    IncomingEventDeps['sessions']['getRevenueCredit']
+  >(async () => null);
   const addAiEvent = mock<IncomingEventDeps['aiEvents']['add']>(
     async () => undefined
   );
   const deps: IncomingEventDeps = {
     logger: noopLogger,
-    sessions: { getExistingSession, ingest, addRevenue },
+    sessions: { getExistingSession, ingest, addRevenue, getRevenueCredit },
     createEvent,
     checkNotificationRulesForEvent: mock(async () => true),
     projects: {
@@ -182,6 +189,7 @@ function makeDeps() {
     getExistingSession,
     ingest,
     addRevenue,
+    getRevenueCredit,
     enqueueSessionEnd,
     addAiEvent,
   };
@@ -520,6 +528,58 @@ describe('incomingEvent', () => {
       revenue: 1080,
       sessionId: 'paying-session',
       path: '/pricing',
+    });
+  });
+
+  test('a redelivered revenue event keeps the session it was credited to', async () => {
+    const {
+      deps,
+      createEvent,
+      getExistingSession,
+      addRevenue,
+      getRevenueCredit,
+    } = ctx;
+    // Credited to session A on the first delivery; the profile is on B now.
+    getRevenueCredit.mockResolvedValueOnce({
+      sessionId: 'session-a',
+      deviceId: 'device-a',
+    });
+    getExistingSession.mockResolvedValueOnce(
+      makeSession({ id: 'session-b', device_id: 'device-b' })
+    );
+
+    await incomingEvent(
+      buildJobData({
+        id: 'revenue-event-1',
+        event: {
+          name: 'revenue',
+          timestamp: new Date().toISOString(),
+          properties: { __revenue: 1080 },
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+        headers: {
+          'user-agent': 'OpenPanel Server/1.0',
+          'openpanel-sdk-name': 'server',
+          'openpanel-sdk-version': '1.0.0',
+          'request-id': '123',
+        },
+      }),
+      deps
+    );
+
+    expect(getRevenueCredit).toHaveBeenCalledWith(
+      expect.any(String),
+      'revenue-event-1'
+    );
+    expect(addRevenue).not.toHaveBeenCalled();
+    expect(createdEvents(createEvent)[0]!).toMatchObject({
+      name: 'revenue',
+      sessionId: 'session-a',
+      deviceId: 'device-a',
     });
   });
 

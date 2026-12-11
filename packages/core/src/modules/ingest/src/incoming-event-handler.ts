@@ -10,6 +10,7 @@ import { getTime, isSameDomain, parsePath } from '@openpanel/shared';
 import { anyPass, isEmpty, isNil, mergeDeepRight, omit, reject } from 'ramda';
 import type {
   AddRevenueResult,
+  RevenueCreditTarget,
   SessionIngestResult,
 } from '../../../buffers/session-buffer';
 import type { Ctx } from '../../../context';
@@ -103,6 +104,10 @@ export interface IncomingEventSessions {
     revenue: number;
     creditId?: string;
   }): Promise<AddRevenueResult>;
+  getRevenueCredit(
+    projectId: string,
+    creditId: string
+  ): Promise<RevenueCreditTarget | null>;
 }
 
 export interface IncomingEventMetrics {
@@ -458,18 +463,30 @@ async function ingestIncomingEvent(
     // an excluded event leaves the session untouched. A failed credit throws
     // and the message is redelivered; `creditId` keeps that to one credit.
     if (
-      session &&
       baseEvent.name === 'revenue' &&
       baseEvent.revenue &&
       !(await isEventExcludedByProjectFilter(payload, projectId, deps))
     ) {
-      await deps.sessions.addRevenue({
-        projectId,
-        deviceId: session.device_id,
-        sessionId: session.id,
-        revenue: baseEvent.revenue,
-        creditId: eventId,
-      });
+      // A redelivery after a successful credit (say the event row failed to
+      // persist) must name the session that holds the amount, even if the
+      // profile has moved on to another session since.
+      let target: RevenueCreditTarget | null = eventId
+        ? await deps.sessions.getRevenueCredit(projectId, eventId)
+        : null;
+      if (!target && session) {
+        const credit = await deps.sessions.addRevenue({
+          projectId,
+          deviceId: session.device_id,
+          sessionId: session.id,
+          revenue: baseEvent.revenue,
+          creditId: eventId,
+        });
+        target = credit.status === 'skipped' ? null : credit;
+      }
+      if (target) {
+        payload.sessionId = target.sessionId;
+        payload.deviceId = target.deviceId;
+      }
     }
 
     return createEventAndNotify(

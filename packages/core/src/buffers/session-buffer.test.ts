@@ -224,7 +224,7 @@ describe('SessionBuffer', () => {
         sessionId,
         revenue: 1080,
       })
-    ).toBe('credited');
+    ).toMatchObject({ status: 'credited' });
 
     const after = await sessionBuffer.getExistingSession({
       projectId,
@@ -250,7 +250,7 @@ describe('SessionBuffer', () => {
         sessionId: 'some-other-session',
         revenue: 500,
       })
-    ).toBe('no-session');
+    ).toEqual({ status: 'skipped' });
     expect(
       await sessionBuffer.addRevenue({
         projectId,
@@ -258,7 +258,7 @@ describe('SessionBuffer', () => {
         sessionId,
         revenue: 500,
       })
-    ).toBe('no-session');
+    ).toEqual({ status: 'skipped' });
 
     const session = await sessionBuffer.getExistingSession({
       projectId,
@@ -294,14 +294,104 @@ describe('SessionBuffer', () => {
       creditId: 'event-1',
     };
 
-    expect(await sessionBuffer.addRevenue(credit)).toBe('credited');
-    expect(await sessionBuffer.addRevenue(credit)).toBe('duplicate');
+    expect(await sessionBuffer.addRevenue(credit)).toMatchObject({
+      status: 'credited',
+    });
+    expect(await sessionBuffer.addRevenue(credit)).toMatchObject({
+      status: 'duplicate',
+    });
 
     const session = await sessionBuffer.getExistingSession({
       projectId,
       deviceId,
     });
     expect(session?.revenue).toBe(1080);
+  });
+
+  it('addRevenue rejects non-finite amounts and keeps the balance', async () => {
+    await sessionBuffer.ingest(makePayload());
+    await sessionBuffer.addRevenue({
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+    });
+
+    for (const revenue of [Number.POSITIVE_INFINITY, Number.NaN]) {
+      expect(
+        await sessionBuffer.addRevenue({
+          projectId,
+          deviceId,
+          sessionId,
+          revenue,
+        })
+      ).toEqual({ status: 'skipped' });
+    }
+
+    const session = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(session?.revenue).toBe(1080);
+  });
+
+  it('a duplicate credit reports the session that holds the amount', async () => {
+    await sessionBuffer.ingest(makePayload());
+    await sessionBuffer.addRevenue({
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+      creditId: 'event-1',
+    });
+    // The profile has since moved to another device's session.
+    await sessionBuffer.ingest(
+      makePayload({ deviceId: 'device-2', sessionId: 'session-2' })
+    );
+
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId: 'device-2',
+        sessionId: 'session-2',
+        revenue: 1080,
+        creditId: 'event-1',
+      })
+    ).toEqual({ status: 'duplicate', sessionId, deviceId });
+    expect(await sessionBuffer.getRevenueCredit(projectId, 'event-1')).toEqual({
+      sessionId,
+      deviceId,
+    });
+    const other = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId: 'device-2',
+    });
+    expect(other?.revenue).toBe(0);
+  });
+
+  it('a script that cannot append leaves the session and marker untouched', async () => {
+    await sessionBuffer.ingest(makePayload());
+    await sessionBuffer.tryFlush();
+    const before = await redis.get(`session:${projectId}:${deviceId}`);
+    // Wrong type for the ClickHouse buffer list: the append would fail.
+    await redis.del('session-buffer');
+    await redis.set('session-buffer', 'not-a-list');
+
+    await expect(
+      sessionBuffer.addRevenue({
+        projectId,
+        deviceId,
+        sessionId,
+        revenue: 1080,
+        creditId: 'event-1',
+      })
+    ).rejects.toThrow('WRONGTYPE');
+
+    expect(await redis.get(`session:${projectId}:${deviceId}`)).toBe(before);
+    expect(
+      await sessionBuffer.getRevenueCredit(projectId, 'event-1')
+    ).toBeNull();
+    await redis.del('session-buffer');
   });
 
   it('addRevenue re-reads and retries when the version moved under it', async () => {
@@ -323,7 +413,7 @@ describe('SessionBuffer', () => {
         sessionId,
         revenue: 1080,
       })
-    ).toBe('credited');
+    ).toMatchObject({ status: 'credited' });
     read.mockRestore();
 
     const session = await sessionBuffer.getExistingSession({
