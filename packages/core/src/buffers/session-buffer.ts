@@ -93,6 +93,16 @@ local listType = redis.call('TYPE', KEYS[2]).ok
 if listType ~= 'list' and listType ~= 'none' then
   return redis.error_reply('WRONGTYPE ' .. KEYS[2] .. ' is a ' .. listType)
 end
+-- ACLs are checked per command, so a user allowed RPUSH but not SET would
+-- fail after the append. Check every write up front (Redis >= 7).
+if redis.acl_check_cmd then
+  local allowed = redis.acl_check_cmd('RPUSH', KEYS[2], ARGV[3])
+    and redis.acl_check_cmd('SET', KEYS[1], ARGV[3])
+    and (KEYS[3] == '' or redis.acl_check_cmd('SET', KEYS[3], ARGV[6], 'PX', ARGV[5]))
+  if not allowed then
+    return redis.error_reply('NOPERM revenue credit is not allowed to write')
+  end
+end
 redis.call('RPUSH', KEYS[2], ARGV[3], ARGV[4])
 redis.call('SET', KEYS[1], ARGV[3])
 if KEYS[3] ~= '' then
@@ -101,11 +111,14 @@ end
 return 1
 `);
 
-/** Where a revenue event's amount was credited: kept with its marker so a
- *  redelivered event names the session that holds its revenue. */
+/** Where a revenue event's amount was credited, kept with its marker. A
+ *  redelivered event is rebuilt from it, so it names the session that holds
+ *  its revenue and carries the enrichment it was accepted with. */
 export interface RevenueCreditTarget {
   sessionId: string;
   deviceId: string;
+  /** The event fields derived from that session; opaque to the buffer. */
+  attribution?: Record<string, unknown>;
 }
 
 export type AddRevenueResult =
@@ -115,9 +128,13 @@ export type AddRevenueResult =
 function parseCreditTarget(raw: unknown): RevenueCreditTarget | null {
   const parsed =
     typeof raw === 'string' ? getSafeJson<RevenueCreditTarget>(raw) : null;
-  return parsed?.sessionId && parsed.deviceId
-    ? { sessionId: parsed.sessionId, deviceId: parsed.deviceId }
-    : null;
+  if (!(parsed?.sessionId && parsed.deviceId)) {
+    return null;
+  }
+  const { sessionId, deviceId, attribution } = parsed;
+  return attribution && typeof attribution === 'object'
+    ? { sessionId, deviceId, attribution }
+    : { sessionId, deviceId };
 }
 
 export type SessionIngestResult =
@@ -294,19 +311,21 @@ export class SessionBuffer extends BaseBuffer {
     sessionId,
     revenue,
     creditId,
+    attribution,
   }: {
     projectId: string;
     deviceId: string;
     sessionId: string;
     revenue: number;
     creditId?: string;
+    attribution?: Record<string, unknown>;
   }): Promise<AddRevenueResult> {
     // Infinity / NaN would serialise as null and silently reset the balance.
     if (!(Number.isFinite(revenue) && revenue !== 0 && deviceId && sessionId)) {
       return { status: 'skipped' };
     }
     const markerKey = creditId ? revenueCreditKey(projectId, creditId) : '';
-    const target = JSON.stringify({ sessionId, deviceId });
+    const target = JSON.stringify({ sessionId, deviceId, attribution });
 
     for (let attempt = 0; attempt < ADD_REVENUE_MAX_ATTEMPTS; attempt++) {
       const existing = await this.getExistingSession({ projectId, deviceId });
@@ -338,7 +357,7 @@ export class SessionBuffer extends BaseBuffer {
       );
 
       if (result === 1) {
-        return { status: 'credited', sessionId, deviceId };
+        return { status: 'credited', sessionId, deviceId, attribution };
       }
       if (Array.isArray(result) && result[0] === 2) {
         const previous = parseCreditTarget(result[1]);

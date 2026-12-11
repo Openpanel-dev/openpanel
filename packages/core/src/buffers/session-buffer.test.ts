@@ -394,6 +394,54 @@ describe('SessionBuffer', () => {
     await redis.del('session-buffer');
   });
 
+  it('a credit the ACL would stop half-way writes nothing', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const before = await redis.get(`session:${projectId}:${deviceId}`);
+    const listBefore = await sessionBuffer.getBufferSize();
+
+    // RPUSH stays allowed, SET does not: the failure would land after the
+    // append if the script did not check its writes first.
+    await redis.call('ACL', 'SETUSER', 'default', '-set');
+    try {
+      await expect(
+        sessionBuffer.addRevenue({
+          projectId,
+          deviceId,
+          sessionId,
+          revenue: 1080,
+          creditId: 'event-1',
+        })
+      ).rejects.toThrow('NOPERM');
+    } finally {
+      await redis.call('ACL', 'SETUSER', 'default', '+set');
+    }
+
+    expect(await redis.get(`session:${projectId}:${deviceId}`)).toBe(before);
+    expect(await sessionBuffer.getBufferSize()).toBe(listBefore);
+    expect(
+      await sessionBuffer.getRevenueCredit(projectId, 'event-1')
+    ).toBeNull();
+  });
+
+  it('keeps the attribution a credit was accepted with', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const attribution = { country: 'US', path: '/pricing' };
+    await sessionBuffer.addRevenue({
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+      creditId: 'event-1',
+      attribution,
+    });
+
+    expect(await sessionBuffer.getRevenueCredit(projectId, 'event-1')).toEqual({
+      sessionId,
+      deviceId,
+      attribution,
+    });
+  });
+
   it('addRevenue re-reads and retries when the version moved under it', async () => {
     await sessionBuffer.ingest(makePayload());
     const live = await sessionBuffer.getExistingSession({

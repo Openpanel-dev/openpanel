@@ -522,6 +522,10 @@ describe('incomingEvent', () => {
       sessionId: 'paying-session',
       revenue: 1080,
       creditId: 'revenue-event-1',
+      attribution: expect.objectContaining({
+        sessionId: 'paying-session',
+        path: '/pricing',
+      }),
     });
     expect(createdEvents(createEvent)[0]!).toMatchObject({
       name: 'revenue',
@@ -543,9 +547,15 @@ describe('incomingEvent', () => {
     getRevenueCredit.mockResolvedValueOnce({
       sessionId: 'session-a',
       deviceId: 'device-a',
+      attribution: { country: 'US', path: '/pricing' },
     });
     getExistingSession.mockResolvedValueOnce(
-      makeSession({ id: 'session-b', device_id: 'device-b' })
+      makeSession({
+        id: 'session-b',
+        device_id: 'device-b',
+        country: 'CA',
+        exit_path: '/elsewhere',
+      })
     );
 
     await incomingEvent(
@@ -580,7 +590,11 @@ describe('incomingEvent', () => {
       name: 'revenue',
       sessionId: 'session-a',
       deviceId: 'device-a',
+      country: 'US',
+      path: '/pricing',
     });
+    // Rebuilt from the credit, not from the profile's current session.
+    expect(getExistingSession).not.toHaveBeenCalled();
   });
 
   test('does not credit revenue when no session or no amount', async () => {

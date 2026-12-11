@@ -7,7 +7,15 @@
 // producer stamped reaches the row the consumer writes.
 
 import { getTime, isSameDomain, parsePath } from '@openpanel/shared';
-import { anyPass, isEmpty, isNil, mergeDeepRight, omit, reject } from 'ramda';
+import {
+  anyPass,
+  isEmpty,
+  isNil,
+  mergeDeepRight,
+  omit,
+  pick,
+  reject,
+} from 'ramda';
 import type {
   AddRevenueResult,
   RevenueCreditTarget,
@@ -103,6 +111,7 @@ export interface IncomingEventSessions {
     sessionId: string;
     revenue: number;
     creditId?: string;
+    attribution?: Record<string, unknown>;
   }): Promise<AddRevenueResult>;
   getRevenueCredit(
     projectId: string,
@@ -260,6 +269,31 @@ async function createEventAndNotify(
   await markFirstEvent(projectId, logger, deps).catch(() => null);
   return event;
 }
+
+/** The fields a server-side event takes from the session it rides on, kept
+ *  with a revenue credit so a redelivery is rebuilt the same way. */
+const SESSION_ATTRIBUTION_FIELDS = [
+  'deviceId',
+  'sessionId',
+  'properties',
+  'referrer',
+  'referrerName',
+  'referrerType',
+  'path',
+  'origin',
+  'os',
+  'osVersion',
+  'browserVersion',
+  'browser',
+  'device',
+  'brand',
+  'model',
+  'city',
+  'country',
+  'region',
+  'longitude',
+  'latitude',
+] as const;
 
 const parseRevenue = (revenue: unknown): number | undefined => {
   if (!revenue) {
@@ -422,6 +456,30 @@ async function ingestIncomingEvent(
   // sessions of their own. AI counts as server-side even when the caller
   // forwards a browser's user-agent.
   if (uaInfo.isServer || isTimestampFromThePast || ai) {
+    // A redelivered revenue event that was already credited is rebuilt from
+    // what was stored with the credit: its session, its enrichment and so its
+    // filter decision. Otherwise a profile that moved on (another session,
+    // another country) could re-attribute or drop the row while the amount
+    // stays on the first session.
+    const prior =
+      baseEvent.name === 'revenue' && baseEvent.revenue && eventId
+        ? await deps.sessions.getRevenueCredit(projectId, eventId)
+        : null;
+    if (prior) {
+      return createEventAndNotify(
+        {
+          ...(baseEvent as IServiceEvent),
+          ...(prior.attribution as Partial<IServiceEvent> | undefined),
+          sessionId: prior.sessionId,
+          deviceId: prior.deviceId,
+          id: eventId,
+        },
+        logger,
+        projectId,
+        deps
+      );
+    }
+
     const session =
       profileId && !isTimestampFromThePast
         ? await deps.sessions.getExistingSession({ profileId, projectId })
@@ -463,29 +521,25 @@ async function ingestIncomingEvent(
     // an excluded event leaves the session untouched. A failed credit throws
     // and the message is redelivered; `creditId` keeps that to one credit.
     if (
+      session &&
       baseEvent.name === 'revenue' &&
       baseEvent.revenue &&
       !(await isEventExcludedByProjectFilter(payload, projectId, deps))
     ) {
-      // A redelivery after a successful credit (say the event row failed to
-      // persist) must name the session that holds the amount, even if the
-      // profile has moved on to another session since.
-      let target: RevenueCreditTarget | null = eventId
-        ? await deps.sessions.getRevenueCredit(projectId, eventId)
-        : null;
-      if (!target && session) {
-        const credit = await deps.sessions.addRevenue({
-          projectId,
-          deviceId: session.device_id,
-          sessionId: session.id,
-          revenue: baseEvent.revenue,
-          creditId: eventId,
+      const credit = await deps.sessions.addRevenue({
+        projectId,
+        deviceId: session.device_id,
+        sessionId: session.id,
+        revenue: baseEvent.revenue,
+        creditId: eventId,
+        attribution: pick(SESSION_ATTRIBUTION_FIELDS, payload),
+      });
+      // Another delivery of this event got there first: use its attribution.
+      if (credit.status === 'duplicate') {
+        Object.assign(payload, credit.attribution, {
+          sessionId: credit.sessionId,
+          deviceId: credit.deviceId,
         });
-        target = credit.status === 'skipped' ? null : credit;
-      }
-      if (target) {
-        payload.sessionId = target.sessionId;
-        payload.deviceId = target.deviceId;
       }
     }
 
