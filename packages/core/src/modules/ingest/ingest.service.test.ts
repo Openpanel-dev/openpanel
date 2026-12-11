@@ -315,6 +315,66 @@ describe('ingestTrack — events transport', () => {
     expect(partitionKey).toBe(DEVICE_ID);
   });
 
+  describe('server-side revenue partition key', () => {
+    const serverRequest = (payload: Record<string, unknown>) => ({
+      ...request({ type: 'track', payload } as unknown as ITrackHandlerPayload),
+      headers: { 'user-agent': 'node-fetch/1.0' },
+    });
+    const withLiveSession = (
+      produce: ReturnType<typeof mock>,
+      getExistingSession: ReturnType<typeof mock>
+    ) => {
+      const t = transport(produce) as unknown as {
+        buffers: { session: Record<string, unknown> };
+      };
+      t.buffers.session = { ...t.buffers.session, getExistingSession };
+      return t as unknown as Parameters<typeof ingestTrack>[1];
+    };
+    const keyOf = (produce: ReturnType<typeof mock>) =>
+      (produce.mock.calls[0] as unknown as [unknown, string])[1];
+
+    it('keys on the live session device so it orders with that device', async () => {
+      const produce = mock(async () => undefined);
+      const getExistingSession = mock(async () => ({
+        device_id: 'live-device',
+      }));
+
+      await ingestTrack(
+        serverRequest({
+          name: 'revenue',
+          profileId: 'p1',
+          properties: { __revenue: 1080 },
+        }) as Parameters<typeof ingestTrack>[0],
+        withLiveSession(produce, getExistingSession)
+      );
+
+      expect(getExistingSession).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        profileId: 'p1',
+      });
+      expect(keyOf(produce)).toBe('live-device');
+    });
+
+    it('keys on the profile without a live session, a lookup or a revenue', async () => {
+      for (const [name, lookup] of [
+        ['revenue', mock(async () => null)],
+        ['revenue', mock(() => Promise.reject(new Error('redis down')))],
+        ['order_shipped', mock(async () => ({ device_id: 'live-device' }))],
+      ] as const) {
+        const produce = mock(async () => undefined);
+        await ingestTrack(
+          serverRequest({
+            name,
+            profileId: 'p1',
+            properties: {},
+          }) as Parameters<typeof ingestTrack>[0],
+          withLiveSession(produce, lookup)
+        );
+        expect(keyOf(produce)).toBe(`${PROJECT_ID}:p1`);
+      }
+    });
+  });
+
   it('surfaces a produce failure instead of falling back to another queue', async () => {
     const produce = mock(() => Promise.reject(new Error('kafka unavailable')));
 
