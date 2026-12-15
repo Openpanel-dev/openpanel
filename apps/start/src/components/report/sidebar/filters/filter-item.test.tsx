@@ -80,6 +80,8 @@ describe('PureFilterItem on a numeric field', () => {
     expect(screen.getByText('Not a valid number')).toBeTruthy();
     rerender(filterItem({ value: ['2000'], operator: 'is' }));
     expect(screen.queryByText('Not a valid number')).toBeNull();
+    rerender(filterItem({ value: ['2000'] }));
+    expect(screen.queryByText('Not a valid number')).toBeNull();
   });
 
   test('drops the error when the saved value is reset', () => {

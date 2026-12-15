@@ -28,9 +28,14 @@ export function NumericFilterValue({
   immediate,
 }: NumericFilterValueProps) {
   const savedFilter = JSON.stringify([filter.operator, filter.value]);
-  // Bound to the saved filter, so any change to that also drops the error.
   const [rejectedOn, setRejectedOn] = useState<string>();
-  const error = rejectedOn === savedFilter ? INVALID_NUMBER_MESSAGE : undefined;
+  const isRejected = rejectedOn === savedFilter;
+  // The rejected draft is gone once the saved filter changes; forget its error
+  // so that changing back does not bring it up again.
+  if (rejectedOn !== undefined && !isRejected) {
+    setRejectedOn(undefined);
+  }
+  const error = isRejected ? INVALID_NUMBER_MESSAGE : undefined;
   const unit = getNumericFilterField(filter)?.unit;
   const isMultiValue = filter.operator === 'is' || filter.operator === 'isNot';
 
