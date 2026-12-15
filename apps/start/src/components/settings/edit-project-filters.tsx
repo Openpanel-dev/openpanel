@@ -4,7 +4,10 @@ import type {
   IProjectFilterIp,
   IProjectFilterProfileId,
 } from '@openpanel/core/modules/project/project.constants';
-import { zProjectFilterEvent } from '@openpanel/core/modules/project/project.constants';
+import {
+  isUnfilledFilter,
+  zProjectFilterEvent,
+} from '@openpanel/core/modules/project/project.constants';
 import type {
   IChartEventFilter,
   IChartEventFilterOperator,
@@ -43,6 +46,8 @@ type IEventRule = IForm['eventRules'][number];
 interface EventRuleItemProps {
   projectId: string;
   rule: IEventRule;
+  /** Error per filter, in the rule's filter order. */
+  filterErrors: (string | undefined)[];
   onChange: (rule: IEventRule) => void;
   onRemove: () => void;
 }
@@ -50,6 +55,7 @@ interface EventRuleItemProps {
 function EventRuleItem({
   projectId,
   rule,
+  filterErrors,
   onChange,
   onRemove,
 }: EventRuleItemProps) {
@@ -120,9 +126,10 @@ function EventRuleItem({
         </Button>
       </div>
 
-      {rule.filters.map((filter) => (
+      {rule.filters.map((filter, index) => (
         <PureFilterItem
           className="border-t border-l-2 border-l-emerald-500 p-2 px-4"
+          error={filterErrors[index]}
           eventName={rule.name}
           filter={filter}
           immediateInput
@@ -209,26 +216,37 @@ export default function EditProjectFilters({ project }: Props) {
     });
   };
 
+  // The rule can be scrolled out of view when Save is pressed.
+  const onInvalid = () => {
+    const unfilled = form
+      .getValues('eventRules')
+      .flatMap((rule) => rule.filters.filter(isUnfilledFilter))
+      .map((filter) => filter.name);
+    toast.error(`Not saved. Filters without a value: ${unfilled.join(', ')}`);
+  };
+
   const eventRules = form.watch('eventRules');
 
+  // Rules are edited outside a registered field, so a shown error would
+  // otherwise outlive its fix.
+  const setEventRules = (rules: IEventRule[]) => {
+    form.setValue('eventRules', rules, {
+      shouldValidate: form.formState.isSubmitted,
+    });
+  };
+
   const addEventRule = () => {
-    form.setValue('eventRules', [
-      ...eventRules,
-      { name: '', filters: [], segment: 'event' },
-    ]);
+    setEventRules([...eventRules, { name: '', filters: [], segment: 'event' }]);
   };
 
   const updateEventRule = (index: number, rule: IEventRule) => {
     const updated = [...eventRules];
     updated[index] = rule;
-    form.setValue('eventRules', updated);
+    setEventRules(updated);
   };
 
   const removeEventRule = (index: number) => {
-    form.setValue(
-      'eventRules',
-      eventRules.filter((_, i) => i !== index)
-    );
+    setEventRules(eventRules.filter((_, i) => i !== index));
   };
 
   return (
@@ -281,6 +299,12 @@ export default function EditProjectFilters({ project }: Props) {
             <div className="space-y-3">
               {eventRules.map((rule, index) => (
                 <EventRuleItem
+                  filterErrors={rule.filters.map(
+                    (_, filterIndex) =>
+                      form.formState.errors.eventRules?.[index]?.filters?.[
+                        filterIndex
+                      ]?.message
+                  )}
                   // biome-ignore lint/suspicious/noArrayIndexKey: order is stable
                   key={index}
                   onChange={(updated) => updateEventRule(index, updated)}
@@ -305,7 +329,7 @@ export default function EditProjectFilters({ project }: Props) {
             className="self-end"
             icon={SaveIcon}
             loading={mutation.isPending}
-            onClick={form.handleSubmit(onSubmit)}
+            onClick={form.handleSubmit(onSubmit, onInvalid)}
             type="button"
           >
             Save

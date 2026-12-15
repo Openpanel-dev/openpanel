@@ -22,6 +22,10 @@ import {
   getServerIntegration,
   redactIntegration,
 } from '../integration/src/registry';
+import {
+  type IProjectFilterEvent,
+  isUnfilledFilter,
+} from '../project/project.constants';
 import type {
   IChartEvent,
   IChartEventFilter,
@@ -182,6 +186,14 @@ function toEventField(column: string): string {
   );
 }
 
+/** An anonymous event has no profile id until it is stored; then it gets the device id. */
+function hasProfile({
+  profileId,
+  deviceId,
+}: IServiceCreateEventPayload): boolean {
+  return !!profileId && profileId !== deviceId;
+}
+
 /**
  * Reads the value as ClickHouse stores it, so a null filter here agrees with
  * one in a report. A name the event cannot answer (`profile.*`, `group.*`, a
@@ -219,8 +231,10 @@ export function matchEventFilters(
   return filters.every((filter) => {
     const { name, value, operator } = filter;
 
-    const isNullOperator = operator === 'isNull' || operator === 'isNotNull';
-    if (isNullOperator && name !== 'has_profile') {
+    if (operator === 'isNull' || operator === 'isNotNull') {
+      if (name === 'has_profile') {
+        return hasProfile(payload) === (operator === 'isNotNull');
+      }
       return matchesNullOperator(payload, name, operator);
     }
 
@@ -228,17 +242,15 @@ export function matchEventFilters(
       return true;
     }
 
-    if (name === 'has_profile') {
-      if (value.includes('true')) {
-        return payload.profileId !== payload.deviceId;
-      }
-      return payload.profileId === payload.deviceId;
-    }
-
-    const rawValue: unknown = path(
-      name.startsWith('properties.') ? name.split('.') : [name],
-      payload
-    );
+    const rawValue: unknown =
+      name === 'has_profile'
+        ? hasProfile(payload)
+        : path(
+            name.startsWith(PROPERTIES_PREFIX)
+              ? name.split('.')
+              : [toEventField(name)],
+            payload
+          );
     const propertyValue = toPropertyText(rawValue);
 
     switch (operator) {
@@ -280,13 +292,19 @@ export function matchEventFilters(
   });
 }
 
+const isExcludeRule = (
+  rule: IChartEvent | IProjectFilterEvent
+): rule is IProjectFilterEvent => 'type' in rule && rule.type === 'event';
+
 /**
  * A filter that throws counts as not matching: ingest runs project filters
- * through here, and an error would cost the event.
+ * through here, and an error would cost the event. For the same reason an
+ * exclude rule with an unfilled filter matches nothing, while a notification
+ * or funnel rule ignores that filter.
  */
 export function matchEvent(
   payload: IServiceCreateEventPayload,
-  chartEvent: IChartEvent,
+  chartEvent: IChartEvent | IProjectFilterEvent,
   logger?: Logger
 ): boolean {
   if (payload.name !== chartEvent.name && chartEvent.name !== '*') {
@@ -294,6 +312,12 @@ export function matchEvent(
   }
 
   try {
+    if (
+      isExcludeRule(chartEvent) &&
+      chartEvent.filters.some(isUnfilledFilter)
+    ) {
+      return false;
+    }
     return matchEventFilters(payload, chartEvent.filters, logger);
   } catch (error) {
     logger?.error(
