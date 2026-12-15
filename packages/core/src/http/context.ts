@@ -109,7 +109,7 @@ export function requestLogging(
         if (path.includes('trpc')) {
           ctx.logger.info(
             {
-              url: path,
+              url: redactPath(path),
               method: request.method,
               input: parseTrpcInput(query.input),
               elapsed,
