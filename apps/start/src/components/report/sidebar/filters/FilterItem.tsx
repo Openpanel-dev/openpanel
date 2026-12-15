@@ -307,7 +307,6 @@ export function PureFilterItem({
         <NumericFilterValue
           filter={filter}
           immediate={immediateInput}
-          key={filter.operator}
           onChange={changeFilterValue}
           suggestions={potentialValues}
         />

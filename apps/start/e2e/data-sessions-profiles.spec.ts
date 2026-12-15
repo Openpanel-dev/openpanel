@@ -75,17 +75,13 @@ async function open(page: Page, path: string) {
 const rows = (page: Page) => page.locator('[data-index]');
 const tableRows = (page: Page) => page.locator('tbody tr');
 
-/** The duration cell of a session row ("45.2s", "1m 30s", "2h 5m") in seconds. */
-function durationSeconds(rowText: string): number {
-  const cell = rowText
-    .split(/[\n\t]/)
-    .map((line) => line.trim())
-    .find((line) => /^\d[\d.]*[hms]( \d+[ms])?$/.test(line));
-  if (!cell) {
-    throw new Error(`No duration in row: ${rowText}`);
+/** A duration as the sessions list shows it ("45.2s", "1m 30s") in seconds. */
+function durationSeconds(duration: string): number {
+  if (!/^[\d.]+[hms]( \d+[ms])?$/.test(duration)) {
+    throw new Error(`Not a duration: ${duration}`);
   }
   const secondsPerUnit = { h: 3600, m: 60, s: 1 };
-  return cell.split(' ').reduce((total, part) => {
+  return duration.split(' ').reduce((total, part) => {
     const unit = part.slice(-1) as keyof typeof secondsPerUnit;
     return total + Number(part.slice(0, -1)) * secondsPerUnit[unit];
   }, 0);
@@ -193,8 +189,15 @@ test.describe('sessions', () => {
     await page.screenshot({
       path: `${SHOTS}/sessions-filtered-duration.png`,
     });
-    for (const text of await rows(page).allInnerTexts()) {
-      expect(durationSeconds(text)).toBeLessThanOrEqual(90);
+    const headers = await page.locator('.sticky.top-0 > div').allTextContents();
+    const durationColumn = headers.indexOf('Duration');
+    expect(durationColumn).toBeGreaterThan(-1);
+    const durations = await rows(page)
+      .locator(`> div:nth-child(${durationColumn + 1})`)
+      .allInnerTexts();
+    expect(durations.length).toBeGreaterThan(0);
+    for (const duration of durations) {
+      expect(durationSeconds(duration.trim())).toBeLessThanOrEqual(90);
     }
     expect(problems).toEqual([]);
   });

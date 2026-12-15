@@ -82,6 +82,14 @@ describe('PureFilterItem on a numeric field', () => {
     expect(screen.queryByText('Not a valid number')).toBeNull();
   });
 
+  test('drops the error when the saved value is reset', () => {
+    const { rerender } = render(filterItem({ value: ['2000'] }));
+    enter('abc');
+    rerender(filterItem({ value: [] }));
+    expect(screen.queryByText('Not a valid number')).toBeNull();
+    expect(screen.getByRole('textbox')).toHaveProperty('value', '');
+  });
+
   test('clears the value when the input is emptied', () => {
     const onChangeValue = renderFilter({ value: ['2000'] });
     enter('');

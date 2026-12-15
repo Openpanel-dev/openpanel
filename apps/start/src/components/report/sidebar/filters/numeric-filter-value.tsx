@@ -27,17 +27,20 @@ export function NumericFilterValue({
   onChange,
   immediate,
 }: NumericFilterValueProps) {
-  const [error, setError] = useState<string>();
+  const savedFilter = JSON.stringify([filter.operator, filter.value]);
+  // Bound to the saved filter, so any change to that also drops the error.
+  const [rejectedOn, setRejectedOn] = useState<string>();
+  const error = rejectedOn === savedFilter ? INVALID_NUMBER_MESSAGE : undefined;
   const unit = getNumericFilterField(filter)?.unit;
   const isMultiValue = filter.operator === 'is' || filter.operator === 'isNot';
 
   const commit = (inputs: string[]) => {
     const stored = parseNumericFilterInputs(inputs, unit);
     if (!stored) {
-      setError(INVALID_NUMBER_MESSAGE);
+      setRejectedOn(savedFilter);
       return;
     }
-    setError(undefined);
+    setRejectedOn(undefined);
     // The overview drops a filter whose empty value is set to empty again.
     if (stored.length > 0 || filter.value.length > 0) {
       onChange(stored);
