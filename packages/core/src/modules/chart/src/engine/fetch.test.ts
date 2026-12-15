@@ -18,6 +18,7 @@ interface Row {
   label_1: string;
   count: number;
   date: string;
+  [label: `label_${number}`]: string;
 }
 
 const CHUNK_ROWS = 1000;
@@ -44,7 +45,7 @@ function uniqueSeriesRows(count: number): Row[] {
 
 function fetchRows(
   rows: Row[],
-  { readRows = { count: 0 }, close = mock() } = {}
+  { readRows = { count: 0 }, close = mock(), breakdowns = ['path'] } = {}
 ) {
   async function* stream() {
     const lines = rows.map((row) => ({ text: JSON.stringify(row) }));
@@ -65,7 +66,7 @@ function fetchRows(
     range: 'custom',
     previous: false,
     metric: 'sum',
-    breakdowns: [{ id: 'b', name: 'path' }],
+    breakdowns: breakdowns.map((name) => ({ id: name, name })),
     series: [],
   };
   return fetch(
@@ -123,4 +124,30 @@ test('stops reading once a result holds too many series', async () => {
   ).rejects.toThrow(`more than ${MAX_SERIES} series`);
   expect(readRows.count).toBeLessThanOrEqual(MAX_SERIES + CHUNK_ROWS);
   expect(close).toHaveBeenCalledTimes(1);
+});
+
+test('tells series apart by every breakdown when it stops early', async () => {
+  const readRows = { count: 0 };
+  const rows = uniqueSeriesRows(MAX_SERIES * 2).map((row) => ({
+    ...row,
+    label_1: 'SE',
+    label_2: 'Chrome',
+    label_3: 'Mac',
+    label_4: row.label_1,
+  }));
+
+  await expect(
+    fetchRows(rows, {
+      readRows,
+      breakdowns: ['country', 'browser', 'os', 'path'],
+    })
+  ).rejects.toThrow(`more than ${MAX_SERIES} series`);
+  expect(readRows.count).toBeLessThanOrEqual(MAX_SERIES + CHUNK_ROWS);
+});
+
+test('counts labels that differ only in padding as one series', async () => {
+  const rows = uniqueSeriesRows(MAX_SERIES);
+  const padded = { ...rows[0]!, label_1: `${rows[0]!.label_1}\u0000` };
+
+  await expect(fetchRows([...rows, padded])).resolves.toHaveLength(MAX_SERIES);
 });

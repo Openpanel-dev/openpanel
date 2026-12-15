@@ -7,6 +7,7 @@ import {
   type SqlFragment,
   toStatement,
 } from '@openpanel/db/src/clickhouse/sql';
+import { CANCEL_ON_CLIENT_CLOSE_SETTINGS } from '../../../ch-abortable';
 import type { ServiceDeps } from '../../../services';
 
 /** `timezone` travels as ClickHouse's `session_timezone` setting. */
@@ -68,6 +69,7 @@ export async function runStreamedQuery<T extends object>(
     query,
     query_params: paramNames.length > 0 ? query_params : undefined,
     clickhouse_settings: {
+      ...CANCEL_ON_CLIENT_CLOSE_SETTINGS,
       // This format carries no column types to parse quoted integers by.
       output_format_json_quote_64bit_integers: 0,
       ...(timezone ? { session_timezone: timezone } : {}),

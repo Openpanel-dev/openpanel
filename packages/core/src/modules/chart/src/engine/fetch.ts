@@ -53,11 +53,26 @@ function runChartQuery(
   return runQuery<ISerieDataItem>(deps, statement, timezone);
 }
 
-function seriesKey({ label_1, label_2, label_3 }: ISerieDataItem): string {
-  const isSingleBreakdown = label_2 === undefined;
-  return isSingleBreakdown
-    ? (label_1 ?? '')
-    : `${label_1 ?? ''}:::${label_2 ?? ''}:::${label_3 ?? ''}`;
+type LabelKey = `label_${number}`;
+type LabelledRow = ISerieDataItem & Record<LabelKey, unknown>;
+
+/** The columns a chart's breakdowns come back in; `label_0` is the event name. */
+function breakdownLabelKeys(breakdowns: IChartBreakdown[]): LabelKey[] {
+  return breakdowns.map((_, index): LabelKey => `label_${index + 1}`);
+}
+
+function readableLabel(value: unknown): string {
+  return typeof value === 'string' ? stripFixedStringPadding(value) : '';
+}
+
+/** Tells series apart as `groupByLabels` will, once their labels are readable. */
+function seriesKey(row: ISerieDataItem, labelKeys: LabelKey[]): string {
+  const [firstKey, ...otherKeys] = labelKeys;
+  let key = firstKey ? readableLabel((row as LabelledRow)[firstKey]) : '';
+  for (const labelKey of otherKeys) {
+    key += `:::${readableLabel((row as LabelledRow)[labelKey])}`;
+  }
+  return key;
 }
 
 /**
@@ -67,7 +82,8 @@ function seriesKey({ label_1, label_2, label_3 }: ISerieDataItem): string {
 async function runBreakdownQuery(
   deps: ServiceDeps,
   statement: Awaited<ReturnType<typeof getChartSql>>,
-  timezone: string
+  timezone: string,
+  labelKeys: LabelKey[]
 ): Promise<ISerieDataItem[]> {
   const rows: ISerieDataItem[] = [];
   const series = new Set<string>();
@@ -84,7 +100,7 @@ async function runBreakdownQuery(
       const row = rows[countedRows]!;
       const isFillRow = !row.label_0;
       if (!isFillRow) {
-        series.add(seriesKey(row));
+        series.add(seriesKey(row, labelKeys));
       }
     }
     assertSeriesCount(series.size);
@@ -125,8 +141,6 @@ function breakdownValues(
   return values;
 }
 
-const BREAKDOWN_LABEL_KEYS = ['label_1', 'label_2', 'label_3'] as const;
-
 /**
  * A `WITH FILL` row carries each label column's type default: `\0\0` for the
  * `FixedString(2)` country, the epoch for a date. Grouped as-is those became a
@@ -135,7 +149,10 @@ const BREAKDOWN_LABEL_KEYS = ['label_1', 'label_2', 'label_3'] as const;
  * pads every series to the full range. A real row without geo also comes back
  * NUL-padded; it reads as an empty value, like any other unset breakdown.
  */
-function readableLabels(row: ISerieDataItem): ISerieDataItem {
+function readableLabels(
+  row: ISerieDataItem,
+  labelKeys: LabelKey[]
+): ISerieDataItem {
   if (!row.label_0) {
     return {
       label_0: '',
@@ -146,8 +163,8 @@ function readableLabels(row: ISerieDataItem): ISerieDataItem {
   }
   // Most rows have nothing to strip, and a copy of each would double a large result.
   let readable = row;
-  for (const key of BREAKDOWN_LABEL_KEYS) {
-    const value = row[key];
+  for (const key of labelKeys) {
+    const value = (row as LabelledRow)[key];
     if (typeof value !== 'string') {
       continue;
     }
@@ -178,7 +195,9 @@ function expandGroupedRows({
   definitionIndex: number;
   seriesId: (nameParts: string[]) => string;
 }): ConcreteSeries[] {
-  return groupByLabels(rows.map(readableLabels)).map((grouped) => {
+  const labelKeys = breakdownLabelKeys(breakdowns);
+  const readableRows = rows.map((row) => readableLabels(row, labelKeys));
+  return groupByLabels(readableRows).map((grouped) => {
     const hasBreakdownParts = breakdowns.length > 0 && grouped.name.length > 1;
     const breakdownValue = hasBreakdownParts
       ? grouped.name.slice(1).join(' - ')
@@ -341,7 +360,12 @@ export async function fetch(
         plan.input.chartType !== 'distribution';
       const statement = await getChartSql(deps, queryInput);
       let rows = isCapped
-        ? await runBreakdownQuery(deps, statement, plan.timezone)
+        ? await runBreakdownQuery(
+            deps,
+            statement,
+            plan.timezone,
+            breakdownLabelKeys(plan.input.breakdowns)
+          )
         : await runChartQuery(deps, statement, plan.timezone);
       if (isCapped) {
         assertCompleteSeriesRows(rows.length, seriesRowLimit(queryInput));
