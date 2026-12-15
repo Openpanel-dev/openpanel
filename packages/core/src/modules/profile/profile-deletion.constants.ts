@@ -1,11 +1,17 @@
 import { z } from 'zod';
 
-// Ids travel to ClickHouse as a URL parameter, which it caps at 128 KB.
-const MAX_PROFILE_ID_LENGTH = 1000;
+// Postgres refuses an index entry over about 2700 bytes, project id included.
+const MAX_PROFILE_ID_BYTES = 2000;
+const utf8 = new TextEncoder();
 
 export const zProfileDeletionParams = z.object({
   id: z.string(),
-  profileId: z.string().min(1).max(MAX_PROFILE_ID_LENGTH),
+  profileId: z
+    .string()
+    .min(1)
+    .refine((id) => utf8.encode(id).length <= MAX_PROFILE_ID_BYTES, {
+      error: `must be at most ${MAX_PROFILE_ID_BYTES} bytes`,
+    }),
 });
 
 export const zProfileDeletionStatusParams = z.object({

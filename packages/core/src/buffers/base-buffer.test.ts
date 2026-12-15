@@ -146,6 +146,32 @@ describe('BaseBuffer.whileFlushPaused', () => {
     expect(await redis.get('lock:lock-test')).toBeNull();
   });
 
+  it('flushes what was queued when it started, over several runs', async () => {
+    await redis.del('lock-test:queue');
+    await redis.rpush('lock-test:queue', 'a', 'b', 'c');
+    const buffer = new TestBuffer(async () => {
+      await redis.ltrim('lock-test:queue', 1, -1);
+      await redis.rpush('lock-test:queue', 'later');
+    });
+
+    await buffer.flushQueued();
+
+    expect(await redis.lrange('lock-test:queue', 0, -1)).toEqual([
+      'later',
+      'later',
+      'later',
+    ]);
+    await redis.del('lock-test:queue');
+  });
+
+  it('reports a queue that could not be flushed', async () => {
+    await redis.rpush('lock-test:queue', 'a');
+    const buffer = new TestBuffer(() => Promise.reject(new Error('no insert')));
+
+    await expect(buffer.flushQueued()).rejects.toThrow('no insert');
+    await redis.del('lock-test:queue');
+  });
+
   it('drops only the matching rows from the queue, and keeps the order', async () => {
     const buffer = new TestBuffer(() => Promise.resolve());
     const queued = Array.from({ length: 2500 }, (_, index) => `row-${index}`);

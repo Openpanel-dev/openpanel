@@ -32,7 +32,6 @@ const PROJECT_PREFIX = 'profile-deletion-';
 const HOUR_MS = 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const TEST_TIMEOUT_MS = 120_000;
-const IS_CLUSTERED = process.env.CLICKHOUSE_CLUSTER === 'true';
 
 const GONE = 'person-gone';
 const GONE_EMAIL = 'gone@example.test';
@@ -44,6 +43,8 @@ const DEVICE = 'device-shared';
 let deps: ServiceDeps;
 let buffers: Buffers;
 let logger: CapturedLogger;
+let isClustered: boolean;
+let isInsertFailing = false;
 let projectId: string;
 let now: Date;
 
@@ -57,8 +58,25 @@ beforeAll(async () => {
   await bootstrapTestDatabases();
   const { ch } = await import('@openpanel/db/src/clickhouse/client');
   const { createBuffers } = await import('../../buffers/create-buffers');
-  const config = testCoreConfig({ clickhouseClustered: IS_CLUSTERED });
-  buffers = createBuffers(bufferDepsWithCh(ch, config));
+  const distributed = await ch.query({
+    query: `SELECT name FROM system.tables WHERE database = currentDatabase() AND name = 'events' AND engine = 'Distributed'`,
+    format: 'JSONEachRow',
+  });
+  isClustered = (await distributed.json()).length > 0;
+  const config = testCoreConfig({ clickhouseClustered: isClustered });
+  buffers = createBuffers(
+    bufferDepsWithCh(
+      {
+        query: ch.query,
+        command: ch.command,
+        insert: (params: Parameters<typeof ch.insert>[0]) =>
+          isInsertFailing
+            ? Promise.reject(new Error('insert failed'))
+            : ch.insert(params),
+      },
+      config
+    )
+  );
   logger = capturingLogger();
   deps = await testServiceDeps({ buffers, config, logger });
   await deps.db.organization.upsert({
@@ -69,6 +87,14 @@ beforeAll(async () => {
 }, TEST_TIMEOUT_MS);
 
 beforeEach(async () => {
+  // A test that failed leaves rows queued, and the session ids are the same in
+  // every test.
+  for (const pattern of ['session*', '*buffer*', 'lock:*']) {
+    const keys = await deps.redis.keys(pattern);
+    if (keys.length > 0) {
+      await deps.redis.del(...keys);
+    }
+  }
   now = new Date();
   projectId = `${PROJECT_PREFIX}${crypto.randomUUID()}`;
   await deps.db.project.create({
@@ -94,7 +120,7 @@ afterAll(async () => {
     'profile_aliases',
   ]) {
     await deps.ch.command({
-      query: `DELETE FROM ${table}${IS_CLUSTERED ? "_replicated ON CLUSTER '{cluster}'" : ''} WHERE startsWith(project_id, '${PROJECT_PREFIX}')`,
+      query: `DELETE FROM ${table}${isClustered ? "_replicated ON CLUSTER '{cluster}'" : ''} WHERE startsWith(project_id, '${PROJECT_PREFIX}')`,
     });
   }
   await deps.db.organization.deleteMany({ where: { id: ORGANIZATION_ID } });
@@ -198,7 +224,7 @@ async function flush() {
     await buffer.tryFlush();
   }
   // An insert into a Distributed table reaches its shard a moment later.
-  for (const table of IS_CLUSTERED ? ['events', 'sessions', 'profiles'] : []) {
+  for (const table of isClustered ? ['events', 'sessions', 'profiles'] : []) {
     await deps.ch.command({ query: `SYSTEM FLUSH DISTRIBUTED ${table}` });
   }
 }
@@ -227,7 +253,7 @@ async function storageTables(): Promise<string[]> {
 async function tablesHolding(needle: string): Promise<string[]> {
   const holding: string[] = [];
   for (const name of await storageTables()) {
-    const source = IS_CLUSTERED
+    const source = isClustered
       ? sql`clusterAllReplicas('{cluster}', currentDatabase(), ${sql.identifier(name)})`
       : sql`${sql.identifier(name)}`;
     const [row] = await select<{ rows: string }>(sql`
@@ -641,6 +667,7 @@ describe('profile deletion', () => {
       const browsing = (async () => {
         while (isDeleting) {
           await browse(new Date());
+          await new Promise((resolve) => setTimeout(resolve, 20));
         }
       })();
       await service().runDue();
@@ -671,9 +698,74 @@ describe('profile deletion', () => {
     TEST_TIMEOUT_MS
   );
 
+  it(
+    'leaves a session to someone who logged in after a pass failed',
+    async () => {
+      const at = ago(HOUR_MS);
+      await visit({ sessionId: 'session-handover', profileId: GONE, at });
+      await flush();
+      const { id } = await service().request(projectId, GONE);
+      await createProfileDeletionService(
+        await testServiceDeps({
+          buffers,
+          config: deps.config,
+          logger,
+          ch: {
+            query: deps.ch.query,
+            command: () => Promise.reject(new Error('died')),
+          } as unknown as ServiceDeps['ch'],
+        }),
+        testServices()
+      ).runDue();
+      const saved = await deps.db.profileDeletion.findUniqueOrThrow({
+        where: { id },
+      });
+      expect(saved.sessionIds).toEqual(['session-handover']);
+
+      await insert('sessions', {
+        id: 'session-handover',
+        device_id: DEVICE,
+        profile_id: KEPT,
+        created_at: formatClickhouseDate(at),
+        ended_at: formatClickhouseDate(now),
+        sign: 1,
+        version: 2,
+      });
+      await replay('session-handover', at);
+      await service().runDue();
+
+      expect(await statusOf(id)).toBe('hidden');
+      expect(await tablesHolding(KEPT)).not.toEqual([]);
+      expect(
+        (await tablesHolding('session-handover')).some((name) =>
+          name.startsWith('session_replay_chunks')
+        )
+      ).toBe(true);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'does not call a person deleted while their rows cannot leave a queue',
+    async () => {
+      await seedSharedDevice();
+      const { id } = await service().request(projectId, GONE);
+
+      isInsertFailing = true;
+      await service().runDue();
+      isInsertFailing = false;
+      expect(await statusOf(id)).toBe('pending');
+
+      await service().runDue();
+      expect(await statusOf(id)).toBe('hidden');
+      expect(await traces()).toEqual(NO_TRACES);
+    },
+    TEST_TIMEOUT_MS
+  );
+
   it('keeps the request when ClickHouse has none of the tables', async () => {
     const { id } = await service().request(projectId, GONE);
-    const config = testCoreConfig({ clickhouseClustered: IS_CLUSTERED });
+    const config = testCoreConfig({ clickhouseClustered: isClustered });
     const query = (params: { query: string }) =>
       params.query.includes('system.tables')
         ? Promise.resolve({ json: async () => ({ data: [], meta: [] }) })

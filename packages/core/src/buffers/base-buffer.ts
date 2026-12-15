@@ -610,9 +610,13 @@ export class BaseBuffer {
   /**
    * Runs `fn` while no worker flushes this buffer. Ingest keeps appending.
    * Throws when the lock cannot be had, or was lost while `fn` ran: a flush may
-   * then have overlapped, so the caller has to run again.
+   * then have overlapped, so the caller has to run again. With `flushFirst`,
+   * what is queued now is in ClickHouse before `fn` starts.
    */
-  async whileFlushPaused<T>(fn: () => Promise<T>): Promise<T> {
+  async whileFlushPaused<T>(
+    fn: () => Promise<T>,
+    { flushFirst = false }: { flushFirst?: boolean } = {}
+  ): Promise<T> {
     const lockId = generateSecureId('lock');
     const deadline = performance.now() + PAUSE_FLUSH_WAIT_MS;
     while (!(await this.acquirePauseLock(lockId))) {
@@ -625,6 +629,9 @@ export class BaseBuffer {
     this.lockLost = false;
     const stopKeepAlive = this.keepLockAlive(lockId);
     try {
+      if (flushFirst) {
+        await this.flushPastLastRow();
+      }
       const result = await fn();
       if (this.lockLost) {
         throw new Error(`${this.name}: flush lock was lost while paused`);
@@ -635,6 +642,29 @@ export class BaseBuffer {
       this.flushInFlight = false;
       await this.releaseLock(lockId);
     }
+  }
+
+  /** Unlike `tryFlush`, throws unless everything queued now was inserted. */
+  async flushQueued(): Promise<void> {
+    await this.whileFlushPaused(() => Promise.resolve(), { flushFirst: true });
+  }
+
+  /** Ingest keeps appending, so done is when the row that was last has left. */
+  private async flushPastLastRow(): Promise<void> {
+    const redis = getRedisCache();
+    const key = this.getRedisListKey();
+    const lastRow = await redis.lindex(key, -1);
+    if (lastRow === null) {
+      return;
+    }
+    const deadline = performance.now() + PAUSE_FLUSH_WAIT_MS;
+    while (performance.now() < deadline && !this.lockLost) {
+      await this.onFlush();
+      if ((await redis.lpos(key, lastRow)) === null) {
+        return;
+      }
+    }
+    throw new Error(`${this.name}: queued rows were not flushed in time`);
   }
 
   private async acquirePauseLock(lockId: string): Promise<boolean> {

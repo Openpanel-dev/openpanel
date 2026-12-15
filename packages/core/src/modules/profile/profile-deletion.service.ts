@@ -59,6 +59,12 @@ const PAUSED_DELETE_TIMEOUT_MS = 2 * 60 * 1000;
 const LIVE_SESSION_SETTLE_MS = 1000;
 const LIVE_SESSION_MAX_ROUNDS = 5;
 
+/**
+ * On a cluster an insert returns before its shard and the other replicas have
+ * the rows. The second pass takes what needs longer than this.
+ */
+const CLUSTER_SETTLE_MS = 5000;
+
 type DeletionRequest = Pick<
   ProfileDeletion,
   'id' | 'projectId' | 'requestedAt' | 'sessionIds'
@@ -71,6 +77,9 @@ export interface ProfileDeletionView {
   hiddenAt: Date | null;
   completedAt: Date | null;
 }
+
+/** A pass only moves a request on from here, so a stale run cannot undo one. */
+const STATUS_BEFORE = { first: 'pending', second: 'hidden' } as const;
 
 const VIEW_FIELDS = {
   id: true,
@@ -91,6 +100,15 @@ export function createProfileDeletionService(
   deps: ServiceDeps,
   _services: () => Services
 ) {
+  let isLeaseLost = false;
+
+  /** Another worker may have taken over, so this one must not delete on. */
+  function assertLease(): void {
+    if (isLeaseLost) {
+      throw new Error('Profile deletion lock was lost');
+    }
+  }
+
   /** Asking again while a request waits for its first pass returns that one. */
   async function request(
     projectId: string,
@@ -132,14 +150,18 @@ export function createProfileDeletionService(
     if (acquired !== 'OK') {
       return;
     }
-    const renewal = setInterval(() => {
-      extendLockScript(
-        deps.redis,
-        [LOCK_KEY],
-        [lockId, String(LOCK_TTL_SECONDS)]
-      ).catch((error) =>
-        deps.logger.warn({ err: error }, 'Profile deletion lock not renewed')
-      );
+    isLeaseLost = false;
+    const renewal = setInterval(async () => {
+      try {
+        const extended = await extendLockScript(
+          deps.redis,
+          [LOCK_KEY],
+          [lockId, String(LOCK_TTL_SECONDS)]
+        );
+        isLeaseLost ||= extended !== 1;
+      } catch (error) {
+        deps.logger.warn({ err: error }, 'Profile deletion lock not renewed');
+      }
     }, LOCK_RENEW_MS);
     try {
       await runPass('first');
@@ -197,23 +219,21 @@ export function createProfileDeletionService(
   ): Promise<void> {
     const profiles = latestCutoffs(requests);
 
-    // What is queued now is then found and deleted like everything else.
-    await flushBuffers();
-
-    const sessions = await findSessions(projectId, profiles, requests);
     const tables = await findStorageTables(
       deps,
       PROJECT_TABLES.map((table) => table.name)
     );
-    const batch: DeletionBatch = {
-      projectId,
-      pass,
-      profiles,
-      notReturned: await findNotReturned(projectId, profiles),
-    };
 
-    const cutoffs = await deleteSessions(batch, sessions, requests, tables);
-    await deleteProfiles(batch, tables);
+    // What is queued now is then found and deleted like everything else.
+    const { event, aiEvent, replay, profileBackfill } = deps.buffers;
+    await event.flush();
+    for (const buffer of [event, aiEvent, replay, profileBackfill]) {
+      await buffer.flushQueued();
+    }
+
+    const unsampled = { projectId, pass, profiles, notReturned: [] };
+    const cutoffs = await deleteSessions(unsampled, requests, tables);
+    const batch = await deleteProfiles(unsampled, tables);
     // Before the view it is looked up in, or a crash would lose the values.
     await deletePropertyValues(batch, cutoffs, tables);
     for (const { name } of PROJECT_TABLES) {
@@ -226,60 +246,49 @@ export function createProfileDeletionService(
     await finish(pass, requests);
   }
 
-  async function flushBuffers(): Promise<void> {
-    const { event, session, aiEvent, replay, profileBackfill } = deps.buffers;
-    for (const buffer of [session, event, aiEvent, replay, profileBackfill]) {
-      await buffer.tryFlush();
-    }
-  }
-
   /**
    * The sessions that are the person's own. A shared device can log a second
-   * person in during one session; it then belongs to whoever came last.
+   * person in during one session; it then belongs to whoever came last, also
+   * when an earlier run already saved it as the first person's.
    */
   async function findSessions(
     projectId: string,
     profiles: CutoffById,
     requests: DeletionRequest[]
   ): Promise<Sessions> {
-    const owners = new Map<string, string>();
-    for (const { profileId, sessionIds } of requests) {
-      for (const id of sessionIds) {
-        owners.set(id, profileId);
-      }
-    }
-
     const candidates = await chQuery<{
       session_id: string;
       profile_id: string;
     }>(deps, candidateSessionsQuery(projectId, profiles));
-    const personBySession = new Map(
-      candidates.map((row) => [row.session_id, row.profile_id])
-    );
+    const owners = new Map([
+      ...requests.flatMap(({ profileId, sessionIds }) =>
+        sessionIds.map((id) => [id, profileId] as const)
+      ),
+      ...candidates.map((row) => [row.session_id, row.profile_id] as const),
+    ]);
     const devices = new Set(profiles.keys());
-    const knownSessions = new Set<string>();
-    for (const ids of chunkIds([...personBySession.keys()])) {
+    for (const ids of chunkIds([...owners.keys()])) {
       const rows = await chQuery<{
         id: string;
         owner: string;
         device: string;
       }>(deps, sessionOwnersQuery(projectId, ids));
       for (const { id, owner, device } of rows) {
-        knownSessions.add(id);
         devices.add(device);
-        const isAnonymous = owner === device;
-        const person = profiles.has(owner) ? owner : personBySession.get(id);
-        if (person && (profiles.has(owner) || isAnonymous)) {
-          owners.set(id, person);
+        if (profiles.has(owner)) {
+          owners.set(id, owner);
+        } else if (owner !== device) {
+          owners.delete(id);
         }
       }
     }
-    for (const [id, person] of personBySession) {
-      if (!knownSessions.has(id)) {
-        owners.set(id, person);
-      }
-    }
     return { owners, devices };
+  }
+
+  async function settleInserts(): Promise<void> {
+    if (deps.config.clickhouseClustered) {
+      await new Promise((resolve) => setTimeout(resolve, CLUSTER_SETTLE_MS));
+    }
   }
 
   async function findNotReturned(
@@ -301,24 +310,30 @@ export function createProfileDeletionService(
    */
   async function deleteSessions(
     batch: DeletionBatch,
-    sessions: Sessions,
     requests: DeletionRequest[],
     tables: Map<string, StorageTable>
   ): Promise<CutoffById> {
-    return deps.buffers.session.whileFlushPaused(async () => {
-      await endLiveSessions(batch, sessions);
-      await saveSessionIds(sessions, requests);
-      const cutoffs = sessionCutoffs(sessions, batch.profiles);
-      await deps.buffers.session.removeQueuedSessions(batch.projectId, cutoffs);
-      await deleteFromTable(
-        TABLE_NAMES.sessions,
-        batch,
-        cutoffs,
-        tables,
-        PAUSED_DELETE_TIMEOUT_MS
-      );
-      return cutoffs;
-    });
+    const { projectId, pass, profiles } = batch;
+    const buffer = deps.buffers.session;
+    return buffer.whileFlushPaused(
+      async () => {
+        await settleInserts();
+        const sessions = await findSessions(projectId, profiles, requests);
+        await endLiveSessions(batch, sessions);
+        await saveSessionIds(pass, sessions, requests);
+        const cutoffs = sessionCutoffs(sessions, profiles);
+        await buffer.removeQueuedSessions(projectId, cutoffs);
+        await deleteFromTable(
+          TABLE_NAMES.sessions,
+          batch,
+          cutoffs,
+          tables,
+          PAUSED_DELETE_TIMEOUT_MS
+        );
+        return cutoffs;
+      },
+      { flushFirst: true }
+    );
   }
 
   /**
@@ -329,10 +344,27 @@ export function createProfileDeletionService(
     { projectId, profiles }: DeletionBatch,
     sessions: Sessions
   ): Promise<void> {
+    const { owners } = sessions;
     for (let round = 0; round < LIVE_SESSION_MAX_ROUNDS; round++) {
-      const live = await findLiveSessions(projectId, profiles, sessions);
-      for (const session of live) {
-        sessions.owners.set(session.id, session.profile_id);
+      let ended = 0;
+      for (const session of await findLiveSessions(
+        projectId,
+        profiles,
+        sessions
+      )) {
+        const { id, profile_id, device_id } = session;
+        const isAnonymous = profile_id === device_id;
+        const person = isAnonymous ? owners.get(id) : profile_id;
+        const cutoff = person && profiles.get(person);
+        if (!(person && cutoff)) {
+          // Someone else logged in since the session was read.
+          owners.delete(id);
+          continue;
+        }
+        if (convertClickhouseDateToJs(session.created_at) > cutoff) {
+          continue;
+        }
+        owners.set(id, person);
         await suppressSessionEnd(
           deps.redis,
           session,
@@ -340,12 +372,13 @@ export function createProfileDeletionService(
         );
         await deps.buffers.session.cleanup({
           projectId,
-          deviceId: session.device_id,
-          sessionId: session.id,
-          profileId: session.profile_id,
+          deviceId: device_id,
+          sessionId: id,
+          profileId: profile_id,
         });
+        ended += 1;
       }
-      if (live.length === 0 && round > 0) {
+      if (ended === 0 && round > 0) {
         return;
       }
       await new Promise((resolve) =>
@@ -369,18 +402,16 @@ export function createProfileDeletionService(
       ),
     ]);
     const live = new Map(
-      found.flat().flatMap((session) => {
-        const cutoff = session && profiles.get(session.profile_id);
-        const isDeleted =
-          cutoff && convertClickhouseDateToJs(session.created_at) <= cutoff;
-        return isDeleted ? [[session.id, session] as const] : [];
-      })
+      found
+        .flat()
+        .flatMap((session) => (session ? [[session.id, session] as const] : []))
     );
     return [...live.values()];
   }
 
   /** Before the first delete: the rows that lead to the sessions go with it. */
   async function saveSessionIds(
+    pass: DeletionPass,
     { owners }: Sessions,
     requests: DeletionRequest[]
   ): Promise<void> {
@@ -391,27 +422,39 @@ export function createProfileDeletionService(
       sessionsByPerson.set(person, ids);
     }
     for (const { id, profileId } of requests) {
-      await deps.db.profileDeletion.update({
-        where: { id },
+      await deps.db.profileDeletion.updateMany({
+        where: { id, status: STATUS_BEFORE[pass] },
         data: { sessionIds: sessionsByPerson.get(profileId) ?? [] },
       });
     }
   }
 
-  /** A flush merges a profile with its stored version, so none may run now. */
+  /**
+   * A flush merges a profile with its stored version, so none may run now. Who
+   * came back is looked up in here too: their new profile cannot land between
+   * the lookup and the delete.
+   */
   async function deleteProfiles(
     batch: DeletionBatch,
     tables: Map<string, StorageTable>
-  ): Promise<void> {
-    await deps.buffers.profile.whileFlushPaused(async () => {
-      await deps.buffers.profile.forget(batch.projectId, batch.profiles);
+  ): Promise<DeletionBatch> {
+    const { projectId, profiles } = batch;
+    return deps.buffers.profile.whileFlushPaused(async () => {
+      await deps.buffers.event.flushQueued();
+      await settleInserts();
+      const sampled = {
+        ...batch,
+        notReturned: await findNotReturned(projectId, profiles),
+      };
+      await deps.buffers.profile.forget(projectId, profiles);
       await deleteFromTable(
         TABLE_NAMES.profiles,
-        batch,
+        sampled,
         new Map(),
         tables,
         PAUSED_DELETE_TIMEOUT_MS
       );
+      return sampled;
     });
   }
 
@@ -446,6 +489,7 @@ export function createProfileDeletionService(
     tables: Map<string, StorageTable>,
     timeoutMs?: number
   ): Promise<void> {
+    assertLease();
     const storage = tables.get(name);
     const table = PROJECT_TABLES.find((candidate) => candidate.name === name);
     if (!(storage && table)) {
@@ -506,8 +550,12 @@ export function createProfileDeletionService(
     pass: DeletionPass,
     requests: DeletionRequest[]
   ): Promise<void> {
+    assertLease();
     await deps.db.profileDeletion.updateMany({
-      where: { id: { in: requests.map((row) => row.id) } },
+      where: {
+        id: { in: requests.map((row) => row.id) },
+        status: STATUS_BEFORE[pass],
+      },
       data:
         pass === 'first'
           ? { status: 'hidden', hiddenAt: new Date() }

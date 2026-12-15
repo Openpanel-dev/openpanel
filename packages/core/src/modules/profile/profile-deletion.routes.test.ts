@@ -118,3 +118,16 @@ test('GET returns the status, or 404 for a request that does not exist', async (
   expect(await found.json()).toMatchObject({ data: { status: 'pending' } });
   expect(missing.status).toBe(404);
 });
+
+test('an id the request table cannot index is refused', async () => {
+  const path = `/manage/projects/${PROJECT_ID}/profiles/`;
+  const longest = await call('DELETE', `${path}${'a'.repeat(2000)}`);
+  const tooManyBytes = await call(
+    'DELETE',
+    `${path}${encodeURIComponent('€'.repeat(700))}`
+  );
+
+  expect(longest.status).toBe(202);
+  expect(tooManyBytes.status).toBeGreaterThanOrEqual(400);
+  expect(requestDeletion).toHaveBeenCalledTimes(1);
+});
