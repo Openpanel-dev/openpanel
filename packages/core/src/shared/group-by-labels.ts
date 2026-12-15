@@ -1,3 +1,27 @@
+import { BadRequestError } from './errors';
+
+// Every group is padded to every date, so groups x dates is what a chart
+// allocates. A 12-month chart with three breakdowns needs about 1.7 M.
+export const MAX_SERIES_POINTS = 2_000_000;
+
+// A series costs far more than its points: names, filters and metrics are
+// built for each one.
+export const MAX_SERIES = 10_000;
+
+const NARROW_BREAKDOWN_HINT = 'Add a filter or use fewer breakdowns.';
+
+/** A result that reached its query's LIMIT may be cut short, so it is never charted. */
+export function assertCompleteSeriesRows(
+  rowCount: number,
+  rowLimit: number
+): void {
+  if (rowCount >= rowLimit) {
+    throw new BadRequestError(
+      `The breakdown has too many series to chart. ${NARROW_BREAKDOWN_HINT}`
+    );
+  }
+}
+
 export interface ISerieDataItem {
   label_0: string | null | undefined;
   label_1?: string | null | undefined;
@@ -40,8 +64,11 @@ function rowLabels(row: ISerieDataItem): string[] {
 }
 
 export function groupByLabels(data: ISerieDataItem[]): GroupedResult[] {
+  assertCompleteSeriesRows(data.length, MAX_SERIES_POINTS + 1);
+
   const groupedMap = new Map<string, GroupedResult>();
   const timestamps = new Set<string>();
+  let seriesCount = 0;
   data.forEach((row) => {
     timestamps.add(row.date);
     const labels = rowLabels(row);
@@ -49,6 +76,13 @@ export function groupByLabels(data: ISerieDataItem[]): GroupedResult[] {
     const labelKey = labels.join(':::');
 
     if (!groupedMap.has(labelKey)) {
+      // The fill rows' unnamed group is dropped below, so it isn't counted.
+      seriesCount += labels.length > 0 ? 1 : 0;
+      if (seriesCount > MAX_SERIES) {
+        throw new BadRequestError(
+          `The breakdown splits into more than ${MAX_SERIES} series, too many to chart. ${NARROW_BREAKDOWN_HINT}`
+        );
+      }
       groupedMap.set(labelKey, {
         name: labels,
         data: [],
@@ -62,6 +96,12 @@ export function groupByLabels(data: ISerieDataItem[]): GroupedResult[] {
       total_count: row.total_count,
     });
   });
+
+  if (seriesCount * timestamps.size > MAX_SERIES_POINTS) {
+    throw new BadRequestError(
+      `The breakdown splits into ${seriesCount} series over ${timestamps.size} intervals, too many to chart. ${NARROW_BREAKDOWN_HINT}`
+    );
+  }
 
   const result = Array.from(groupedMap.values()).map((group) => ({
     ...group,

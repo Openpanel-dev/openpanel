@@ -13,7 +13,11 @@
 // clauses by key keeps a stable clause order.
 
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
-import { assertTimeBucketBudget } from '../../../shared/time-buckets';
+import { MAX_SERIES, MAX_SERIES_POINTS } from '../../../shared/group-by-labels';
+import {
+  assertTimeBucketBudget,
+  countTimeBuckets,
+} from '../../../shared/time-buckets';
 import type {
   IChartBreakdown,
   IChartEvent,
@@ -585,6 +589,37 @@ function intervalBucket(
   }
 }
 
+// When clocks go back an hour repeats, which a count of the local range misses.
+const REPEATED_HOUR_BUCKETS: Record<IInterval, number> = {
+  minute: 60,
+  hour: 1,
+  day: 0,
+  week: 0,
+  month: 0,
+};
+
+/**
+ * LIMIT of a breakdown series: one row past the most a chartable result can
+ * have, so a result that reaches it is too large (`assertCompleteSeriesRows`).
+ */
+export function seriesRowLimit({
+  startDate,
+  endDate,
+  interval,
+}: Pick<ChartSeriesQueryInput, 'startDate' | 'endDate' | 'interval'>): number {
+  if (!(startDate && endDate)) {
+    return MAX_SERIES_POINTS + 1;
+  }
+  // A range can straddle one bucket more than its length: a week can touch
+  // two months.
+  const buckets =
+    countTimeBuckets({ startDate, endDate, interval }) +
+    1 +
+    REPEATED_HOUR_BUCKETS[interval];
+  // Fill rows add at most one row per bucket, like one more series.
+  return Math.min(MAX_SERIES_POINTS, (MAX_SERIES + 1) * buckets) + 1;
+}
+
 /** One series, bucketed by interval, with a windowed unique total. */
 export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
   const { event, interval, startDate, endDate, timezone } = input;
@@ -612,11 +647,16 @@ export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
   addBreakdownLabels(input, body, groupBy);
   body.select.count = countExpression(event, body, undefined);
 
+  const limit =
+    input.breakdowns.length > 0
+      ? sql`LIMIT ${sql.uint64(seriesRowLimit(input))}`
+      : sql.empty;
+
   if (event.segment === 'one_event_per_user') {
     // Filters were applied inside the subquery, so neither joins nor WHERE
     // are re-emitted; the subquery carries the `e` alias outward.
     const from = oneEventPerUserFrom(body);
-    return sql`${withClause(body.ctes)}${selectClause(body.select)} FROM ${from}   ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${fill}`;
+    return sql`${withClause(body.ctes)}${selectClause(body.select)} FROM ${from}   ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${fill} ${limit}`;
   }
 
   // Single-pass total_count: aggregate uniqState(profile_id) alongside the
@@ -632,7 +672,7 @@ export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
       ? sql`uniqMerge(_uc_state) OVER (PARTITION BY ${sql.join(partition, ', ')}) as total_count`
       : sql`uniqMerge(_uc_state) OVER () as total_count`;
 
-  return sql`${withClause(body.ctes)}SELECT * EXCEPT (_uc_state), ${totalCount} FROM (${selectClause(body.select)} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)}) ${orderByClause(orderBy)} ${fill}`;
+  return sql`${withClause(body.ctes)}SELECT * EXCEPT (_uc_state), ${totalCount} FROM (${selectClause(body.select)} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)}) ${orderByClause(orderBy)} ${fill} ${limit}`;
 }
 
 /** The per-user value a distribution buckets by: one aggregate over each user's events. */

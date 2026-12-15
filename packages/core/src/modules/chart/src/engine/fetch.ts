@@ -1,7 +1,10 @@
 import type { ServiceDeps } from '../../../../services';
 import { stripFixedStringPadding } from '../../../../shared/ch-fixed-string';
 import type { ISerieDataItem } from '../../../../shared/group-by-labels';
-import { groupByLabels } from '../../../../shared/group-by-labels';
+import {
+  assertCompleteSeriesRows,
+  groupByLabels,
+} from '../../../../shared/group-by-labels';
 import type {
   IChartBreakdown,
   IChartEventFilter,
@@ -14,7 +17,7 @@ import {
 } from '../../../report/report.constants';
 import { mapWithConcurrency } from '../concurrency';
 import { runQuery } from '../run-query';
-import type { DistributionBinRange } from '../sql';
+import { type DistributionBinRange, seriesRowLimit } from '../sql';
 import {
   getAggregateChartSql,
   getChartSql,
@@ -288,6 +291,12 @@ export async function fetch(
         await getChartSql(deps, queryInput),
         plan.timezone
       );
+      const isLimited =
+        plan.input.breakdowns.length > 0 &&
+        plan.input.chartType !== 'distribution';
+      if (isLimited) {
+        assertCompleteSeriesRows(rows.length, seriesRowLimit(queryInput));
+      }
       // Nothing matched the breakdown: fall back to the plain series.
       if (rows.length === 0 && plan.input.breakdowns.length > 0) {
         rows = await runChartQuery(
