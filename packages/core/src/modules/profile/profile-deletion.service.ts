@@ -147,7 +147,8 @@ export function createProfileDeletionService(
       data: { requestedAt },
     });
     const pending = await deps.db.profileDeletion.findFirst({
-      where: waiting,
+      // An older one was created just now, by a request at the same moment.
+      where: { ...waiting, requestedAt: { gte: requestedAt } },
       select: VIEW_FIELDS,
     });
     if (pending) {

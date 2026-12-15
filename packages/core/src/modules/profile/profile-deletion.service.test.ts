@@ -872,6 +872,19 @@ describe('profile deletion', () => {
     expect(await service().get('another-project', first.id)).toBeNull();
   });
 
+  it('covers each of two first requests that arrive together', async () => {
+    const asked = [GONE, GONE, GONE].map(async (id, index) => {
+      await new Promise((resolve) => setTimeout(resolve, index));
+      const askedAt = new Date();
+      const { requestedAt } = await service().request(projectId, id);
+      return requestedAt.getTime() - askedAt.getTime();
+    });
+
+    for (const lead of await Promise.all(asked)) {
+      expect(lead).toBeGreaterThanOrEqual(0);
+    }
+  });
+
   it('never moves the cut-off of a waiting request back', async () => {
     const newer = await service().request(projectId, GONE);
     setSystemTime(new Date(Date.now() - HOUR_MS));
