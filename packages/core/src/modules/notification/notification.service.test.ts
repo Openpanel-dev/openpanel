@@ -341,6 +341,86 @@ test.each([
   ).toEqual(expected as never);
 });
 
+const matchesNull = (payload: unknown, name: string) =>
+  (['isNull', 'isNotNull'] as const).filter((operator) =>
+    subject.matchEventFilters(payload as never, [{ name, operator, value: [] }])
+  );
+
+test.each([
+  ['null', null, 'isNull'],
+  ['missing', undefined, 'isNull'],
+  ['empty text', '', 'isNull'],
+  ['blank text', '  ', 'isNull'],
+  ['0', 0, 'isNotNull'],
+  ['false', false, 'isNotNull'],
+  ['text', 'SAVE10', 'isNotNull'],
+  ['an object', { code: 'X' }, 'isNull'],
+  ['an array', ['X'], 'isNull'],
+  ['an object sent as JSON text', '{"code":"X"}', 'isNull'],
+])('matchEventFilters: a property that is %s matches only its null operator', (_label, property, expected) => {
+  expect(
+    matchesNull({ properties: { key: property } }, 'properties.key')
+  ).toEqual([expected as 'isNull']);
+});
+
+test('matchEventFilters: null operators read nested properties, nested or already flattened', () => {
+  const nested = { properties: { cart: { coupon: 'X', note: null } } };
+  const flattened = { properties: { 'cart.coupon': 'X' } };
+  expect(matchesNull(nested, 'properties.cart.coupon')).toEqual(['isNotNull']);
+  expect(matchesNull(flattened, 'properties.cart.coupon')).toEqual([
+    'isNotNull',
+  ]);
+  expect(matchesNull(nested, 'properties.cart.note')).toEqual(['isNull']);
+  expect(matchesNull(nested, 'properties.missing.coupon')).toEqual(['isNull']);
+});
+
+test('matchEventFilters: null operators read event fields by column or payload name', () => {
+  const payload = {
+    country: undefined,
+    city: '',
+    os: 'iOS',
+    referrerName: 'Google',
+    duration: 0,
+    createdAt: new Date(),
+  };
+  for (const name of ['country', 'city', 'region', 'revenue', 'os_version']) {
+    expect(matchesNull(payload, name)).toEqual(['isNull']);
+  }
+  for (const name of [
+    'os',
+    'referrer_name',
+    'referrerName',
+    'duration',
+    'created_at',
+  ]) {
+    expect(matchesNull(payload, name)).toEqual(['isNotNull']);
+  }
+});
+
+test.each([
+  'profile.email',
+  'profile.properties.plan',
+  'group.name',
+  'session.duration',
+  'properties.items.*.id',
+  'unknown_field',
+])('matchEventFilters: neither null operator matches %s, which the event cannot answer', (name) => {
+  expect(matchesNull({ properties: {} }, name)).toEqual([]);
+});
+
+test('matchEventFilters: a null filter still combines with the other filters', () => {
+  const filters = [
+    { name: 'country', operator: 'isNull', value: [] },
+    { name: 'path', operator: 'is', value: ['/a'] },
+  ] as never;
+  expect(subject.matchEventFilters({ path: '/a' } as never, filters)).toBe(
+    true
+  );
+  expect(subject.matchEventFilters({ path: '/b' } as never, filters)).toBe(
+    false
+  );
+});
+
 test('matchEventFilters: numbers compare as numbers whichever side is text', () => {
   expect(matches(3, 'is', 3)).toBe(true);
   expect(matches('3', 'is', 3)).toBe(true);
