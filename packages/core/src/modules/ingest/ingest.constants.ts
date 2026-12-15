@@ -1,13 +1,11 @@
 import { z } from 'zod';
 import { type IAiPayload, zAiPayload } from '../ai/ai.constants';
-import {
+import { zEventGroupId, zEventGroupIds } from '../group/group.constants';
+
+export {
   MAX_GROUP_ID_LENGTH,
   MAX_GROUPS_PER_EVENT,
-  zEventGroupId,
-  zEventGroupIds,
 } from '../group/group.constants';
-
-export { MAX_GROUP_ID_LENGTH, MAX_GROUPS_PER_EVENT };
 
 /** Event names the ingestion pipeline mints itself; a caller may not send them. */
 export const RESERVED_EVENT_NAMES = ['session_start', 'session_end'] as const;
@@ -317,7 +315,7 @@ export const zAliasPayload = z.object({
 
 export const zReplayPayload = z.object({
   chunk_index: z.number().int().min(0).max(65_535),
-  events_count: z.number().int().min(1),
+  events_count: z.number().int().min(1).max(65_535),
   is_full_snapshot: z.boolean(),
   started_at: z.string().datetime(),
   ended_at: z.string().datetime(),
