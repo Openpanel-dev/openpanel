@@ -7,12 +7,14 @@ import {
 } from '@openpanel/core/modules/report/report.constants';
 import { FilterIcon, X } from 'lucide-react';
 import type { Options as NuqsOptions } from 'nuqs';
+import { toast } from 'sonner';
 import { FilterOperatorSelect } from '@/components/report/sidebar/filters/FilterOperatorSelect';
 import {
   formatFilterValues,
   getNumericFilterField,
+  INVALID_NUMBER_MESSAGE,
   NUMERIC_FILTER_OPERATORS,
-  parseNumericFilterInput,
+  parseNumericFilterInputs,
   toNumericFilterInput,
 } from '@/components/report/sidebar/filters/numeric-filter';
 import { Button } from '@/components/ui/button';
@@ -170,14 +172,16 @@ function FilterPill({
     numericField
       ? toNumericFilterInput(value, numericField.unit)
       : String(value ?? '');
-  const changeValue = (inputs: string[]) =>
-    onChangeValue(
-      numericField
-        ? inputs
-            .map((input) => parseNumericFilterInput(input, numericField.unit))
-            .filter((value) => value !== null)
-        : inputs
-    );
+  const changeValue = (inputs: string[]) => {
+    const value = numericField
+      ? parseNumericFilterInputs(inputs, numericField.unit)
+      : inputs;
+    if (!value) {
+      toast.error(INVALID_NUMBER_MESSAGE);
+      return;
+    }
+    onChangeValue(value);
+  };
 
   return (
     <div className="flex h-8 items-stretch overflow-hidden rounded-md border text-sm">

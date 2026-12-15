@@ -56,7 +56,14 @@ describe('duration input', () => {
     expect(parseNumericFilterInput(input, secondsUnit)).toBe(stored);
   });
 
-  it.each(['', ' ', 'abc', '1,5', 'Infinity'])('rejects %j', (input) => {
+  it.each([
+    '',
+    ' ',
+    'abc',
+    '1,5',
+    'Infinity',
+    '1e306',
+  ])('rejects %j', (input) => {
     expect(parseNumericFilterInput(input, secondsUnit)).toBeNull();
   });
 

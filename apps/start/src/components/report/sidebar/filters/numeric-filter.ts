@@ -31,6 +31,8 @@ const CENTS: NumericFilterUnit = {
   storedPerUnit: 1,
 };
 
+export const INVALID_NUMBER_MESSAGE = 'Not a valid number';
+
 /** Filter fields backed by a numeric ClickHouse column, not a text property. */
 const NUMERIC_FILTER_FIELDS = new Map<string, NumericFilterField>([
   ['duration', { unit: SECONDS }],
@@ -85,7 +87,20 @@ export function parseNumericFilterInput(
   if (!unit || unit.storedPerUnit === 1) {
     return String(entered);
   }
-  return String(Math.round(entered * unit.storedPerUnit));
+  const stored = Math.round(entered * unit.storedPerUnit);
+  return Number.isFinite(stored) ? String(stored) : null;
+}
+
+/** What to store for a whole edit, or null when any entry is not a number. */
+export function parseNumericFilterInputs(
+  inputs: string[],
+  unit?: NumericFilterUnit
+): string[] | null {
+  const entered = inputs.filter((input) => input.trim() !== '');
+  const stored = entered
+    .map((input) => parseNumericFilterInput(input, unit))
+    .filter((value) => value !== null);
+  return stored.length === entered.length ? stored : null;
 }
 
 /** A filter's values as a pill shows them. */

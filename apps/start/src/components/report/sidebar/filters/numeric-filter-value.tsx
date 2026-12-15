@@ -5,7 +5,8 @@ import type {
 import { useState } from 'react';
 import {
   getNumericFilterField,
-  parseNumericFilterInput,
+  INVALID_NUMBER_MESSAGE,
+  parseNumericFilterInputs,
   toNumericFilterInput,
 } from './numeric-filter';
 import { ComboboxAdvanced } from '@/components/ui/combobox-advanced';
@@ -31,17 +32,15 @@ export function NumericFilterValue({
   const isMultiValue = filter.operator === 'is' || filter.operator === 'isNot';
 
   const commit = (inputs: string[]) => {
-    const entered = inputs.filter((input) => input.trim() !== '');
-    const stored = entered.map((input) => parseNumericFilterInput(input, unit));
-    const valid = stored.filter((value) => value !== null);
-    if (valid.length !== entered.length) {
-      setError('Not a valid number');
+    const stored = parseNumericFilterInputs(inputs, unit);
+    if (!stored) {
+      setError(INVALID_NUMBER_MESSAGE);
       return;
     }
     setError(undefined);
     // The overview drops a filter whose empty value is set to empty again.
-    if (valid.length > 0 || filter.value.length > 0) {
-      onChange(valid);
+    if (stored.length > 0 || filter.value.length > 0) {
+      onChange(stored);
     }
   };
 

@@ -14,10 +14,11 @@ vi.mock('@/hooks/use-property-values', () => ({
   usePropertyValues: () => [],
 }));
 
-function renderFilter(filter: Partial<IChartEventFilter>) {
-  const onChangeValue = vi.fn();
-  const onChangeType = vi.fn();
-  render(
+function filterItem(
+  filter: Partial<IChartEventFilter>,
+  onChangeValue = vi.fn()
+) {
+  return (
     <TooltipProvider>
       <PureFilterItem
         eventName="*"
@@ -29,12 +30,17 @@ function renderFilter(filter: Partial<IChartEventFilter>) {
           ...filter,
         }}
         onChangeOperator={vi.fn()}
-        onChangeType={onChangeType}
+        onChangeType={vi.fn()}
         onChangeValue={onChangeValue}
         onRemove={vi.fn()}
       />
     </TooltipProvider>
   );
+}
+
+function renderFilter(filter: Partial<IChartEventFilter>) {
+  const onChangeValue = vi.fn();
+  render(filterItem(filter, onChangeValue));
   return onChangeValue;
 }
 
@@ -66,6 +72,14 @@ describe('PureFilterItem on a numeric field', () => {
     enter('abc');
     expect(screen.getByText('Not a valid number')).toBeTruthy();
     expect(onChangeValue).not.toHaveBeenCalled();
+  });
+
+  test('drops the error when the operator changes', () => {
+    const { rerender } = render(filterItem({ value: ['2000'] }));
+    enter('abc');
+    expect(screen.getByText('Not a valid number')).toBeTruthy();
+    rerender(filterItem({ value: ['2000'], operator: 'is' }));
+    expect(screen.queryByText('Not a valid number')).toBeNull();
   });
 
   test('clears the value when the input is emptied', () => {
