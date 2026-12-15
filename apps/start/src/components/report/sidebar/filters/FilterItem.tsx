@@ -81,6 +81,8 @@ interface PureFilterProps {
   ) => void;
   className?: string;
   immediateInput?: boolean;
+  /** What the caller's form has against this filter. */
+  error?: string;
 }
 
 export function FilterItem({ filter, event }: FilterProps) {
@@ -208,6 +210,7 @@ export function PureFilterItem({
   onChangeType,
   className,
   immediateInput,
+  error,
 }: PureFilterProps) {
   const { projectId } = useAppParams();
 
@@ -369,6 +372,11 @@ export function PureFilterItem({
         <div className="min-w-40 flex-1">{renderValueControl()}</div>
       </div>
       {valueError && <p className="text-destructive text-xs">{valueError}</p>}
+      {error && (
+        <p className="text-destructive text-xs" role="alert">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

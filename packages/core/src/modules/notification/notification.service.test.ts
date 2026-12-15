@@ -263,16 +263,100 @@ test('matchEventFilters: a backtracking-prone regex stays fast', () => {
   expect(performance.now() - startedAt).toBeLessThan(250);
 });
 
-test('matchEventFilters: has_profile compares profileId against deviceId', () => {
-  const identified = { profileId: 'p1', deviceId: 'd1' } as never;
-  const anonymous = { profileId: 'd1', deviceId: 'd1' } as never;
-  const filter = {
-    name: 'has_profile',
-    operator: 'is',
-    value: ['true'],
-  } as never;
-  expect(subject.matchEventFilters(identified, [filter])).toBe(true);
-  expect(subject.matchEventFilters(anonymous, [filter])).toBe(false);
+const FILTERS_FOR_A_PROFILE = [
+  ['is', 'true'],
+  ['isNot', 'false'],
+  ['isNotNull'],
+];
+const FILTERS_FOR_NO_PROFILE = [['is', 'false'], ['isNot', 'true'], ['isNull']];
+
+test.each([
+  ['a profile id', 'p1', 'd1', FILTERS_FOR_A_PROFILE],
+  ['a profile id and no device id', 'p1', '', FILTERS_FOR_A_PROFILE],
+  ['the device id as profile id', 'd1', 'd1', FILTERS_FOR_NO_PROFILE],
+  ['an empty profile id', '', 'd1', FILTERS_FOR_NO_PROFILE],
+  ['neither id', '', '', FILTERS_FOR_NO_PROFILE],
+])('matchEventFilters: has_profile on an event with %s', (_label, profileId, deviceId, expected) => {
+  const matching = [...FILTERS_FOR_A_PROFILE, ...FILTERS_FOR_NO_PROFILE].filter(
+    ([operator, ...value]) =>
+      subject.matchEventFilters({ profileId, deviceId } as never, [
+        { name: 'has_profile', operator, value } as never,
+      ])
+  );
+  expect(matching).toEqual(expected);
+});
+
+const UNFILLED_VALUES = [[], [''], ['  '], [null], ['/a', '']];
+
+test.each(
+  UNFILLED_VALUES
+)('matchEvent: an exclude rule with the unfilled filter value %p excludes nothing', (...value) => {
+  const payload = { name: 'click', path: '/a', country: 'SE' } as never;
+  const filled = { name: 'country', operator: 'is', value: ['SE'] };
+  const unfilled = { name: 'path', operator: 'contains', value };
+  const excludeRule = (filters: unknown[]) =>
+    ({ type: 'event', name: 'click', segment: 'event', filters }) as never;
+
+  expect(subject.matchEvent(payload, excludeRule([unfilled]))).toBe(false);
+  expect(subject.matchEvent(payload, excludeRule([filled, unfilled]))).toBe(
+    false
+  );
+  expect(subject.matchEvent(payload, excludeRule([filled]))).toBe(true);
+});
+
+test('matchEvent: an exclude rule without filters or with a null operator still excludes', () => {
+  const payload = { name: 'click' } as never;
+  const isNull = { name: 'country', operator: 'isNull', value: [] };
+  for (const filters of [[], [isNull]]) {
+    const rule = { type: 'event', name: 'click', segment: 'event', filters };
+    expect(subject.matchEvent(payload, rule as never)).toBe(true);
+  }
+});
+
+test('matchEvent: a notification rule ignores an unfilled filter and checks the others', () => {
+  const payload = { name: 'click', country: 'SE' } as never;
+  const rule = (country: string) =>
+    ({
+      name: 'click',
+      segment: 'event',
+      filters: [
+        { name: 'path', operator: 'is', value: [] },
+        { name: 'country', operator: 'is', value: [country] },
+      ],
+    }) as never;
+  expect(subject.matchEvent(payload, rule('SE'))).toBe(true);
+  expect(subject.matchEvent(payload, rule('US'))).toBe(false);
+});
+
+test.each([
+  ['referrer_name', 'referrerName'],
+  ['referrer_type', 'referrerType'],
+  ['os_version', 'osVersion'],
+  ['browser_version', 'browserVersion'],
+  ['sdk_name', 'sdkName'],
+  ['sdk_version', 'sdkVersion'],
+  ['device_id', 'deviceId'],
+  ['profile_id', 'profileId'],
+  ['session_id', 'sessionId'],
+])('matchEventFilters: every operator reads %s off the event', (column, field) => {
+  const matchingOperators = (name: string) =>
+    OPERATORS.filter((operator) =>
+      subject.matchEventFilters({ [field]: '3' } as never, [
+        { name, operator, value: ['3'] } as never,
+      ])
+    );
+  const expected = [
+    'is',
+    'contains',
+    'startsWith',
+    'endsWith',
+    'regex',
+    'isNotNull',
+    'gte',
+    'lte',
+  ];
+  expect(matchingOperators(column)).toEqual(expected as never);
+  expect(matchingOperators(field)).toEqual(expected as never);
 });
 
 const matches = (property: unknown, operator: string, ...value: unknown[]) =>
