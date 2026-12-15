@@ -60,10 +60,11 @@ const LIVE_SESSION_SETTLE_MS = 1000;
 const LIVE_SESSION_MAX_ROUNDS = 5;
 
 /**
- * On a cluster an insert returns before its shard and the other replicas have
- * the rows. The second pass takes what needs longer than this.
+ * An async insert returns before its rows can be queried, and on a cluster any
+ * insert returns before its shard and the other replicas have them. The second
+ * pass takes what needs longer than this.
  */
-const CLUSTER_SETTLE_MS = 5000;
+const INSERT_SETTLE_MS = 5000;
 
 type DeletionRequest = Pick<
   ProfileDeletion,
@@ -286,8 +287,9 @@ export function createProfileDeletionService(
   }
 
   async function settleInserts(): Promise<void> {
-    if (deps.config.clickhouseClustered) {
-      await new Promise((resolve) => setTimeout(resolve, CLUSTER_SETTLE_MS));
+    const { clickhouseClustered, buffers } = deps.config;
+    if (clickhouseClustered || buffers.asyncInserts) {
+      await new Promise((resolve) => setTimeout(resolve, INSERT_SETTLE_MS));
     }
   }
 

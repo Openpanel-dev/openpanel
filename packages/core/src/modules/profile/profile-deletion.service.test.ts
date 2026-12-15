@@ -782,6 +782,55 @@ describe('profile deletion', () => {
     TEST_TIMEOUT_MS
   );
 
+  it(
+    'finds rows ClickHouse accepted but has not stored yet',
+    async () => {
+      const { id } = await service().request(projectId, GONE);
+      await deps.ch.insert({
+        table: 'ai_events',
+        values: [
+          {
+            id: crypto.randomUUID(),
+            project_id: projectId,
+            profile_id: GONE,
+            created_at: formatClickhouseDate(ago(HOUR_MS)),
+          },
+        ],
+        format: 'JSONEachRow',
+        clickhouse_settings: {
+          async_insert: 1,
+          wait_for_async_insert: 0,
+          async_insert_use_adaptive_busy_timeout: 0,
+          async_insert_busy_timeout_max_ms: 2000,
+        },
+      });
+      expect(await tablesHolding(GONE)).toEqual([]);
+
+      const { config } = deps;
+      await createProfileDeletionService(
+        await testServiceDeps({
+          buffers,
+          logger,
+          config: {
+            ...config,
+            buffers: { ...config.buffers, asyncInserts: true },
+          },
+        }),
+        testServices()
+      ).runDue();
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+
+      expect(await statusOf(id)).toBe('hidden');
+      expect(await tablesHolding(GONE)).toEqual([]);
+      expect(
+        logger.lines.filter(
+          ({ message }) => message === 'Profile deletion started a delete'
+        )
+      ).toHaveLength(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+
   it('keeps the request when ClickHouse has none of the tables', async () => {
     const { id } = await service().request(projectId, GONE);
     const config = testCoreConfig({ clickhouseClustered: isClustered });
