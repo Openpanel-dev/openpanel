@@ -140,9 +140,14 @@ export function createProfileDeletionService(
     profileId: string
   ): Promise<ProfileDeletionView> {
     const requestedAt = new Date();
-    const [pending] = await deps.db.profileDeletion.updateManyAndReturn({
-      where: { projectId, profileId, status: 'pending' },
+    const waiting = { projectId, profileId, status: 'pending' as const };
+    // Never back: two repeats at once can arrive here in either order.
+    await deps.db.profileDeletion.updateMany({
+      where: { ...waiting, requestedAt: { lt: requestedAt } },
       data: { requestedAt },
+    });
+    const pending = await deps.db.profileDeletion.findFirst({
+      where: waiting,
       select: VIEW_FIELDS,
     });
     if (pending) {
@@ -210,7 +215,7 @@ export function createProfileDeletionService(
       const { projectId } = first;
       const details = { projectId, pass, count: requests.length };
       try {
-        await deletePeople(projectId, pass, requests, run);
+        await deletePeople(projectId, pass, requests);
         deps.logger.info(details, 'Profile deletion pass complete');
       } catch (error) {
         deps.logger.error(
@@ -278,8 +283,7 @@ export function createProfileDeletionService(
   async function deletePeople(
     projectId: string,
     pass: DeletionPass,
-    requests: DeletionRequest[],
-    run: Run
+    requests: DeletionRequest[]
   ): Promise<void> {
     const profiles = latestCutoffs(requests);
 
@@ -307,7 +311,7 @@ export function createProfileDeletionService(
     }
     await deleteNotifications(projectId, profiles, cutoffs);
 
-    await finish(pass, requests, run);
+    await finish(pass, requests);
   }
 
   /**
@@ -632,16 +636,14 @@ export function createProfileDeletionService(
 
   async function finish(
     pass: DeletionPass,
-    requests: DeletionRequest[],
-    { startedAt }: Run
+    requests: DeletionRequest[]
   ): Promise<void> {
     assertLease();
     await deps.db.profileDeletion.updateMany({
       where: {
-        id: { in: requests.map((row) => row.id) },
         status: STATUS_BEFORE[pass],
-        // Asked for again meanwhile: the new cut-off needs a run of its own.
-        requestedAt: { lte: startedAt },
+        // Asked for again meanwhile: the new cut-off needs a pass of its own.
+        OR: requests.map(({ id, requestedAt }) => ({ id, requestedAt })),
       },
       data:
         pass === 'first'

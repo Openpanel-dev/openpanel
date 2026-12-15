@@ -33,9 +33,28 @@ interface LogParams {
 type ErrorLogParams = LogParams & { err: Error };
 type WarnLogParams = LogParams & { err?: Error };
 
+const PERSONAL_DATA_QUERY_ID_PREFIX = 'personal-data-';
+
+/**
+ * Marks the query by its id: an error that arrives while the result streams is
+ * logged with the id and without the settings.
+ */
+export function markPersonalData<
+  T extends { query_id?: string; clickhouse_settings?: ClickHouseSettings },
+>(params: T): T & { query_id?: string } {
+  const isPersonal =
+    params.clickhouse_settings?.log_comment ===
+    PERSONAL_DATA_QUERY_SETTINGS.log_comment;
+  return isPersonal
+    ? {
+        ...params,
+        query_id: `${PERSONAL_DATA_QUERY_ID_PREFIX}${crypto.randomUUID()}`,
+      }
+    : params;
+}
+
 function hasPersonalData(args: LogParams['args']): boolean {
-  const settings = args?.clickhouse_settings as ClickHouseSettings | undefined;
-  return settings?.log_comment === PERSONAL_DATA_QUERY_SETTINGS.log_comment;
+  return String(args?.query_id).startsWith(PERSONAL_DATA_QUERY_ID_PREFIX);
 }
 
 export class CustomLogger implements Logger {
@@ -290,8 +309,10 @@ const chTarget = {
       };
       return client.insert(params);
     }),
-  command: (params: any) => withRetry((client) => client.command(params)),
-  query: (params: any) => withRetry((client) => client.query(params)),
+  command: (params: any) =>
+    withRetry((client) => client.command(markPersonalData(params))),
+  query: (params: any) =>
+    withRetry((client) => client.query(markPersonalData(params))),
 };
 
 export const ch = new Proxy(chTarget as unknown as ClickHouseClient, {

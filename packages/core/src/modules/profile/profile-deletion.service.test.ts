@@ -872,6 +872,50 @@ describe('profile deletion', () => {
     expect(await service().get('another-project', first.id)).toBeNull();
   });
 
+  it('never moves the cut-off of a waiting request back', async () => {
+    const newer = await service().request(projectId, GONE);
+    setSystemTime(new Date(Date.now() - HOUR_MS));
+    const older = await service().request(projectId, GONE);
+
+    expect(older).toEqual(newer);
+  });
+
+  it(
+    'does another pass for a request whose cut-off moved during the first',
+    async () => {
+      const { id } = await service().request(projectId, GONE);
+      const movedTo = new Date(Date.now() + 1);
+      let passes = 0;
+      const query = async (params: Parameters<typeof deps.ch.query>[0]) => {
+        if (params.query.includes('system.tables')) {
+          passes += 1;
+          await deps.db.profileDeletion.update({
+            where: { id },
+            data: { requestedAt: movedTo },
+          });
+        }
+        return deps.ch.query(params);
+      };
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await createProfileDeletionService(
+        await testServiceDeps({
+          buffers,
+          config: deps.config,
+          logger,
+          ch: {
+            query,
+            command: deps.ch.command,
+          } as unknown as ServiceDeps['ch'],
+        }),
+        testServices()
+      ).runDue();
+
+      expect(passes).toBe(2);
+      expect(await statusOf(id)).toBe('hidden');
+    },
+    TEST_TIMEOUT_MS
+  );
+
   it(
     'leaves anonymous events of a session id that a backend shares',
     async () => {
