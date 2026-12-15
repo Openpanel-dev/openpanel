@@ -2,11 +2,19 @@ import {
   getCohortIds,
   type IChartEventFilter,
   type IChartEventFilterOperator,
-  operators,
+  type IChartEventFilterValue,
+  operatorsShort,
 } from '@openpanel/core/modules/report/report.constants';
 import { FilterIcon, X } from 'lucide-react';
 import type { Options as NuqsOptions } from 'nuqs';
 import { FilterOperatorSelect } from '@/components/report/sidebar/filters/FilterOperatorSelect';
+import {
+  formatFilterValues,
+  getNumericFilterField,
+  NUMERIC_FILTER_OPERATORS,
+  parseNumericFilterInput,
+  toNumericFilterInput,
+} from '@/components/report/sidebar/filters/numeric-filter';
 import { Button } from '@/components/ui/button';
 import { ComboboxAdvanced } from '@/components/ui/combobox-advanced';
 import { DropdownMenuComposed } from '@/components/ui/dropdown-menu';
@@ -157,6 +165,20 @@ function FilterPill({
   const noValueNeeded =
     filter.operator === 'isNull' || filter.operator === 'isNotNull';
 
+  const numericField = getNumericFilterField(filter);
+  const toInput = (value: IChartEventFilterValue) =>
+    numericField
+      ? toNumericFilterInput(value, numericField.unit)
+      : String(value ?? '');
+  const changeValue = (inputs: string[]) =>
+    onChangeValue(
+      numericField
+        ? inputs
+            .map((input) => parseNumericFilterInput(input, numericField.unit))
+            .filter((value) => value !== null)
+        : inputs
+    );
+
   return (
     <div className="flex h-8 items-stretch overflow-hidden rounded-md border text-sm">
       {/* Key — opens modal to change the property */}
@@ -170,28 +192,35 @@ function FilterPill({
         {getPropertyLabel(filter.name)}
       </button>
 
-      <FilterOperatorSelect onChange={onChangeOperator} value={filter.operator}>
+      <FilterOperatorSelect
+        allowedOperators={numericField ? NUMERIC_FILTER_OPERATORS : undefined}
+        onChange={onChangeOperator}
+        value={filter.operator}
+      >
         <button
           className="cursor-pointer border-l px-2 lowercase opacity-50 transition-colors hover:bg-accent hover:opacity-100"
           type="button"
         >
-          {operators[filter.operator]}
+          {operatorsShort[filter.operator]}
         </button>
       </FilterOperatorSelect>
 
       {/* Value picker — only when operator needs a value */}
       {!noValueNeeded && (
         <ComboboxAdvanced
-          items={potentialValues.map((v) => ({ value: v, label: v }))}
-          onChange={onChangeValue}
-          value={filter.value}
+          items={potentialValues.map((value) => ({
+            value: toInput(value),
+            label: toInput(value),
+          }))}
+          onChange={changeValue}
+          value={filter.value.map(toInput)}
         >
           <button
             className="max-w-40 cursor-pointer truncate border-l px-2 font-semibold transition-colors hover:bg-accent"
             type="button"
           >
             {filter.value.length > 0 ? (
-              filter.value.join(', ')
+              formatFilterValues(filter)
             ) : (
               <span className="font-normal italic opacity-40">pick value</span>
             )}

@@ -147,6 +147,44 @@ test.describe('sessions', () => {
     expect(problems).toEqual([]);
   });
 
+  test('duration filter takes seconds and shows them on the pill', async ({
+    page,
+  }) => {
+    const problems = watch(page);
+    await open(page, `${SHOP}/sessions`);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    const sheet = page.getByRole('dialog');
+    await sheet.getByRole('button', { name: 'Add filter' }).click();
+    await page.getByText('Session metrics', { exact: true }).click();
+    await page.getByRole('menu').getByText('Duration', { exact: true }).click();
+    await sheet.getByRole('button', { name: 'Is', exact: true }).click();
+    await expect(page.getByRole('menuitem')).toHaveCount(6);
+    await page.screenshot({
+      path: `${SHOTS}/sessions-filter-duration-operators.png`,
+    });
+    await page.getByRole('menuitem', { name: /^≤/ }).click();
+    await sheet.getByLabel('Value in seconds').fill('90');
+    await sheet.getByLabel('Value in seconds').press('Enter');
+    await expect(page).toHaveURL(/f=session\.duration,lte,90000(&|$)/);
+    await page.screenshot({ path: `${SHOTS}/sessions-filter-duration.png` });
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+
+    await page.reload();
+    await hydrated(page);
+    await expect(page.getByText('90s', { exact: true })).toBeVisible();
+    await expect(rows(page).first().locator('a').first()).toBeVisible();
+    await page.screenshot({
+      path: `${SHOTS}/sessions-filtered-duration.png`,
+    });
+    for (const text of await rows(page).allInnerTexts()) {
+      expect(text).toMatch(
+        /(^|\s)(1m( ([12]?\d|30)s)?|[1-5]?\d(\.\d)?s)(\s|$)/
+      );
+    }
+    expect(problems).toEqual([]);
+  });
+
   test('hiding a column persists across reload', async ({ page }) => {
     await open(page, `${SHOP}/sessions`);
     await page.getByRole('combobox', { name: 'Toggle columns' }).click();

@@ -73,12 +73,12 @@ const SESSION_ACTIONS: PropertiesComboboxAction[] = [
   {
     value: 'session.duration',
     label: 'Duration',
-    description: 'Session length in milliseconds',
+    description: 'Session length in seconds',
   },
   {
     value: 'session.revenue',
     label: 'Revenue',
-    description: 'Revenue attributed to the session',
+    description: 'Revenue attributed to the session, in cents',
   },
   {
     value: 'session.performed_event',
