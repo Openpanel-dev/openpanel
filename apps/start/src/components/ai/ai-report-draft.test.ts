@@ -33,6 +33,18 @@ describe('metricReportDraft', () => {
     });
   });
 
+  it.each([
+    { groupId: 'team_a' },
+    { search: 'refund' },
+  ])('offers no cached tokens report under %o, which a report cannot filter by', (filters) => {
+    expect(
+      metricReportDraft(
+        { ...scope, filters },
+        { metric: 'cacheReadTokens', name: 'AI cached tokens' }
+      )
+    ).toBeNull();
+  });
+
   it('offers no report for the cache hit rate', () => {
     expect(
       metricReportDraft(scope, {

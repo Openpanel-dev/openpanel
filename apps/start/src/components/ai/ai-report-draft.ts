@@ -75,6 +75,11 @@ export function aiFiltersToChartFilters(
   return out;
 }
 
+/** Filters `aiFiltersToChartFilters` cannot express; a report would total more than the page shows. */
+function hasFilterReportsLack(filters: IAiFilters): boolean {
+  return Boolean(filters.groupId || filters.search || filters.types?.length);
+}
+
 function measureSeries(
   measure: AiMeasure,
   filters: IChartEventFilter[]
@@ -266,6 +271,9 @@ export function metricReportDraft(
         ],
       };
     case 'cacheReadTokens':
+      if (hasFilterReportsLack(scope.filters)) {
+        return null;
+      }
       return {
         ...common,
         series: [

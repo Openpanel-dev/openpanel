@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { ServiceDeps, Services } from '../../services';
 import { createAiService } from './ai.service';
 
@@ -9,12 +9,12 @@ interface TokenRow {
 }
 
 function overviewOf(totals: TokenRow[], series: TokenRow[]) {
-  const query = mock(async (input: { query: string }) => ({
+  const query = async (input: { query: string }) => ({
     json: async () => ({
       data: input.query.includes('GROUP BY date') ? series : totals,
       meta: [],
     }),
-  }));
+  });
   const deps = {
     ch: { query },
     logger: { info: () => undefined },
