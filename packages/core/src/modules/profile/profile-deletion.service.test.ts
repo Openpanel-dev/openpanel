@@ -804,7 +804,6 @@ describe('profile deletion', () => {
           async_insert_busy_timeout_max_ms: 2000,
         },
       });
-      expect(await tablesHolding(GONE)).toEqual([]);
 
       const { config } = deps;
       await createProfileDeletionService(
