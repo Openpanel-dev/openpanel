@@ -48,6 +48,7 @@ import {
   PROFILE_CTE_FIELDS,
   profileIdsInWindow,
   profilePropertiesCteSelect,
+  selectsPropertyArray,
 } from './field-resolution';
 import {
   filterReadsProfileJoin,
@@ -461,6 +462,21 @@ function addBreakdownLabels(
   });
 }
 
+/** `quantile(0.5)` -> `quantileArray(0.5)`: aggregates elements without duplicating rows. */
+function overArrayElements(aggregateFunction: string): SqlFragment {
+  return compiledText(aggregateFunction.replace(/^\w+/, '$&Array'));
+}
+
+function hasNonEmptyElement(propertyArray: SqlFragment): SqlFragment {
+  return sql`arrayExists(x -> notEmpty(x), ${propertyArray})`;
+}
+
+// Stays Nullable, so a group without numeric elements aggregates to NULL like
+// a scalar property does. `toFloat64OrNull` reads "inf" and "nan" as numbers.
+function numericElements(propertyArray: SqlFragment): SqlFragment {
+  return sql`arrayFilter(x -> isFinite(x), arrayMap(x -> toFloat64OrNull(x), ${propertyArray}))`;
+}
+
 function countExpression(
   event: ChartQueryEvent,
   body: ChartBody,
@@ -495,6 +511,10 @@ function countExpression(
     if (isNumericColumn(event.property)) {
       body.where.property = sql`${propertyKey} IS NOT NULL`;
       return sql`${aggregate}(${propertyKey}) as count`;
+    }
+    if (selectsPropertyArray(event.property)) {
+      body.where.property = hasNonEmptyElement(propertyKey);
+      return sql`${overArrayElements(mathFunction)}(${numericElements(propertyKey)}) as count`;
     }
     body.where.property = sql`${propertyKey} IS NOT NULL AND notEmpty(${propertyKey})`;
     return sql`${aggregate}(toFloat64OrNull(${propertyKey})) as count`;
@@ -640,12 +660,24 @@ function perUserValue(
     ),
     body.profileKeys
   );
-  const aggregate = compiledText(PER_USER_AGGREGATE_FUNCTION[aggregation]);
+  const aggregateFunction = PER_USER_AGGREGATE_FUNCTION[aggregation];
+  const aggregate = compiledText(aggregateFunction);
   if (isNumericColumn(property)) {
     body.where.property = sql`${propertyKey} IS NOT NULL`;
     return {
       value: sql`${aggregate}(${propertyKey})`,
       discrete: aggregation === 'distinct_count',
+    };
+  }
+  if (selectsPropertyArray(property)) {
+    body.where.property = hasNonEmptyElement(propertyKey);
+    const isDistinctCount = aggregation === 'distinct_count';
+    const elements = isDistinctCount
+      ? sql`arrayFilter(x -> notEmpty(x), ${propertyKey})`
+      : numericElements(propertyKey);
+    return {
+      value: sql`${overArrayElements(aggregateFunction)}(${elements})`,
+      discrete: isDistinctCount,
     };
   }
   body.where.property = sql`${propertyKey} IS NOT NULL AND notEmpty(${propertyKey})`;
