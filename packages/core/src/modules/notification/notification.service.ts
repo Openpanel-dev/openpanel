@@ -2,6 +2,7 @@
 // out of the eager barrel chain (jobs.registry.ts, services.ts) that pulls this module in.
 
 import type { Integration, Prisma } from '@openpanel/db/src/prisma-client';
+import { toDots } from '@openpanel/shared';
 import { path, pathOr } from 'ramda';
 import { cacheablePerDb, type DbScope } from '../../cacheable-per-deps';
 import { sendEmail } from '../../clients/email';
@@ -142,6 +143,74 @@ function isSameValue(
   );
 }
 
+const PROPERTIES_PREFIX = 'properties.';
+
+const EVENT_FIELDS: ReadonlySet<string> = new Set([
+  'name',
+  'path',
+  'origin',
+  'referrer',
+  'referrerName',
+  'referrerType',
+  'country',
+  'city',
+  'region',
+  'longitude',
+  'latitude',
+  'os',
+  'osVersion',
+  'browser',
+  'browserVersion',
+  'device',
+  'brand',
+  'model',
+  'duration',
+  'revenue',
+  'createdAt',
+  'sdkName',
+  'sdkVersion',
+  'deviceId',
+  'profileId',
+  'projectId',
+  'sessionId',
+] satisfies (keyof IServiceCreateEventPayload)[]);
+
+/** Saved filters name the ClickHouse column (`referrer_name`), the payload its field (`referrerName`). */
+function toEventField(column: string): string {
+  return column.replace(/_([a-z])/g, (_match, letter: string) =>
+    letter.toUpperCase()
+  );
+}
+
+/**
+ * Reads the value as ClickHouse stores it, so a null filter here agrees with
+ * one in a report. A name the event cannot answer (`profile.*`, `group.*`, a
+ * wildcard) matches neither operator: an exclude rule must not drop events on
+ * a value it never saw.
+ */
+function matchesNullOperator(
+  payload: IServiceCreateEventPayload,
+  name: string,
+  operator: 'isNull' | 'isNotNull'
+): boolean {
+  let isNull: boolean;
+  if (name.startsWith(PROPERTIES_PREFIX)) {
+    if (name.includes('*')) {
+      return false;
+    }
+    const key = name.slice(PROPERTIES_PREFIX.length);
+    isNull = toPropertyText(toDots(payload.properties)[key]) === '';
+  } else {
+    const field = toEventField(name);
+    if (!EVENT_FIELDS.has(field)) {
+      return false;
+    }
+    const value: unknown = path([field], payload);
+    isNull = !(value instanceof Date) && toPropertyText(value) === '';
+  }
+  return operator === 'isNull' ? isNull : !isNull;
+}
+
 export function matchEventFilters(
   payload: IServiceCreateEventPayload,
   filters: IChartEventFilter[],
@@ -149,6 +218,11 @@ export function matchEventFilters(
 ): boolean {
   return filters.every((filter) => {
     const { name, value, operator } = filter;
+
+    const isNullOperator = operator === 'isNull' || operator === 'isNotNull';
+    if (isNullOperator && name !== 'has_profile') {
+      return matchesNullOperator(payload, name, operator);
+    }
 
     if (value.length === 0) {
       return true;
@@ -184,10 +258,6 @@ export function matchEventFilters(
         return value.some((val) =>
           testFilterPattern(toFilterPattern(val), propertyValue, logger)
         );
-      case 'isNull':
-        return propertyValue === '';
-      case 'isNotNull':
-        return propertyValue !== '';
       case 'gt':
         return value.some((val) =>
           compareAsNumbers(rawValue, val, (a, b) => a > b)
