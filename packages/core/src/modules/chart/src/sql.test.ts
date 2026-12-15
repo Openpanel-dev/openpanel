@@ -15,7 +15,7 @@
 
 import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test';
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
-import { MAX_SERIES_POINTS } from '../../../shared/group-by-labels';
+import { MAX_SERIES, MAX_SERIES_POINTS } from '../../../shared/group-by-labels';
 import type {
   IChartBreakdown,
   IChartEvent,
@@ -236,21 +236,43 @@ describe('getChartSql', () => {
     await explain(rendered);
   });
 
-  it('caps a breakdown series one row past the point budget', async () => {
-    const rendered = await getChartSql({
-      event: event(),
-      breakdowns: [breakdown('path')],
-      ...base,
-    });
-    expect(rendered.text).toContain(`LIMIT ${MAX_SERIES_POINTS + 1}`);
-    await explain(rendered);
+  describe('row limit of a breakdown series', () => {
+    const limitOf = async (overrides: Partial<LooseChartInput>) => {
+      const rendered = await getChartSql({
+        event: event(),
+        breakdowns: [breakdown('path')],
+        ...base,
+        ...overrides,
+      });
+      await explain(rendered);
+      return Number(/LIMIT (\d+)$/.exec(rendered.text.trim())?.[1]);
+    };
 
-    const plain = await getChartSql({
-      event: event(),
-      breakdowns: [],
-      ...base,
+    it.each([
+      'event',
+      'one_event_per_user',
+    ] as const)('leaves room for every series, a straddled bucket and the fill rows (%s)', async (segment) => {
+      const limit = await limitOf({
+        event: event({ segment }),
+        interval: 'month',
+        startDate: '2026-04-28 00:00:00',
+        endDate: '2026-05-04 23:59:59',
+      });
+      const touchedMonths = 2;
+      expect(limit).toBe((MAX_SERIES + 1) * touchedMonths + 1);
     });
-    expect(plain.sql).not.toContain('LIMIT');
+
+    it('never exceeds the point budget', async () => {
+      expect(await limitOf({ interval: 'hour' })).toBe(MAX_SERIES_POINTS + 1);
+    });
+
+    it('falls back to the point budget without a full range', async () => {
+      expect(await limitOf({ startDate: '' })).toBe(MAX_SERIES_POINTS + 1);
+    });
+
+    it('is absent without a breakdown', async () => {
+      expect(await limitOf({ breakdowns: [] })).toBeNaN();
+    });
   });
 
   it('property metric (property_sum) with group join is unambiguous', async () => {

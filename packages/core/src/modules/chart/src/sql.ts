@@ -13,8 +13,11 @@
 // clauses by key keeps a stable clause order.
 
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
-import { MAX_SERIES_POINTS } from '../../../shared/group-by-labels';
-import { assertTimeBucketBudget } from '../../../shared/time-buckets';
+import { MAX_SERIES, MAX_SERIES_POINTS } from '../../../shared/group-by-labels';
+import {
+  assertTimeBucketBudget,
+  countTimeBuckets,
+} from '../../../shared/time-buckets';
 import type {
   IChartBreakdown,
   IChartEvent,
@@ -561,6 +564,25 @@ function intervalBucket(
   }
 }
 
+/**
+ * LIMIT of a breakdown series: one row past the most a chartable result can
+ * have, so a result that reaches it is too large (`assertCompleteSeriesRows`).
+ */
+export function seriesRowLimit({
+  startDate,
+  endDate,
+  interval,
+}: Pick<ChartSeriesQueryInput, 'startDate' | 'endDate' | 'interval'>): number {
+  if (!(startDate && endDate)) {
+    return MAX_SERIES_POINTS + 1;
+  }
+  // A range can straddle one bucket more than its length: a week can touch
+  // two months.
+  const buckets = countTimeBuckets({ startDate, endDate, interval }) + 1;
+  // Fill rows add at most one row per bucket, like one more series.
+  return Math.min(MAX_SERIES_POINTS, (MAX_SERIES + 1) * buckets) + 1;
+}
+
 /** One series, bucketed by interval, with a windowed unique total. */
 export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
   const { event, interval, startDate, endDate, timezone } = input;
@@ -588,11 +610,9 @@ export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
   addBreakdownLabels(input, body, groupBy);
   body.select.count = countExpression(event, body, undefined);
 
-  // Each row is one point, so one past the budget is enough for
-  // groupByLabels to reject the chart without reading every row.
   const limit =
     input.breakdowns.length > 0
-      ? sql`LIMIT ${sql.uint64(MAX_SERIES_POINTS + 1)}`
+      ? sql`LIMIT ${sql.uint64(seriesRowLimit(input))}`
       : sql.empty;
 
   if (event.segment === 'one_event_per_user') {
