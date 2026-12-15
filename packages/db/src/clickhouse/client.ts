@@ -12,11 +12,16 @@ import {
   RoundRobinPicker,
   withRoundRobinRetry,
 } from './round-robin';
-import { type SqlFragment, toStatement } from './sql';
+import {
+  PERSONAL_DATA_QUERY_SETTINGS,
+  type SqlFragment,
+  toStatement,
+} from './sql';
 
 export { createClient } from '@clickhouse/client';
 
-const logger = createLogger({ name: 'clickhouse' });
+export const clickhouseLogger = createLogger({ name: 'clickhouse' });
+const logger = clickhouseLogger;
 
 import type { Logger } from '@clickhouse/client';
 
@@ -28,7 +33,12 @@ interface LogParams {
 type ErrorLogParams = LogParams & { err: Error };
 type WarnLogParams = LogParams & { err?: Error };
 
-class CustomLogger implements Logger {
+function hasPersonalData(args: LogParams['args']): boolean {
+  const settings = args?.clickhouse_settings as ClickHouseSettings | undefined;
+  return settings?.log_comment === PERSONAL_DATA_QUERY_SETTINGS.log_comment;
+}
+
+export class CustomLogger implements Logger {
   trace({ message, args }: LogParams) {
     logger.debug({ args }, message);
   }
@@ -45,6 +55,11 @@ class CustomLogger implements Logger {
     logger.warn({ args }, message);
   }
   error({ message, args, err }: ErrorLogParams) {
+    if (hasPersonalData(args)) {
+      const { code, type } = err as { code?: string; type?: string };
+      logger.error({ errorCode: code, errorType: type, args }, message);
+      return;
+    }
     logger.error({ err, args }, message);
   }
 }

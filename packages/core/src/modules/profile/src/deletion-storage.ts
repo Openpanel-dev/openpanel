@@ -1,6 +1,10 @@
 // Deletes rows on every node of ClickHouse and waits until they are gone.
 
-import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import {
+  PERSONAL_DATA_QUERY_SETTINGS,
+  type SqlFragment,
+  sql,
+} from '@openpanel/db/src/clickhouse/sql';
 import { chQuery } from '../../../ch-query';
 import type { ServiceDeps } from '../../../services';
 import { TABLE_NAMES } from '../../../shared/ch-tables';
@@ -12,9 +16,17 @@ const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 
 /** Keeps the connection open while a large table is scanned. */
 const LONG_QUERY_SETTINGS = {
+  ...PERSONAL_DATA_QUERY_SETTINGS,
   send_progress_in_http_headers: 1,
   http_headers_progress_interval_ms: '10000',
 } as const;
+
+/** A moment on the `performance.now()` clock. */
+export type Deadline = number;
+
+export function deadlineIn(ms: number): Deadline {
+  return performance.now() + ms;
+}
 
 type StorageDeps = Pick<ServiceDeps, 'ch' | 'logger' | 'config'>;
 
@@ -25,6 +37,22 @@ export interface StorageTable {
   storage: string;
   /** Projections block the light delete, which only marks rows. */
   hasProjection: boolean;
+}
+
+/** A read that may scan a whole project. ClickHouse stops it at the deadline. */
+export async function readRows<T extends object>(
+  deps: StorageDeps,
+  query: SqlFragment,
+  deadline: Deadline = deadlineIn(DEFAULT_TIMEOUT_MS)
+): Promise<T[]> {
+  const secondsLeft = Math.ceil((deadline - performance.now()) / 1000);
+  if (secondsLeft <= 0) {
+    throw new Error('Profile deletion ran out of time');
+  }
+  return chQuery<T>(deps, query, {
+    ...LONG_QUERY_SETTINGS,
+    max_execution_time: secondsLeft,
+  });
 }
 
 /**
@@ -82,15 +110,14 @@ export async function deleteRows(
   table: StorageTable,
   where: SqlFragment,
   {
-    timeoutMs = DEFAULT_TIMEOUT_MS,
+    deadline = deadlineIn(DEFAULT_TIMEOUT_MS),
     beforeDelete,
-  }: { timeoutMs?: number; beforeDelete: () => void }
+  }: { deadline?: Deadline; beforeDelete: () => void }
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
   let pollMs = FIRST_POLL_MS;
-  while (Date.now() < deadline) {
+  while (performance.now() < deadline) {
     if (!(await hasUnfinishedMutation(deps, table))) {
-      if (!(await hasRows(deps, table, where))) {
+      if (!(await hasRows(deps, table, where, deadline))) {
         return;
       }
       beforeDelete();
@@ -117,6 +144,7 @@ async function issueDelete(
   await deps.ch.command({
     ...statement.toStatement(),
     clickhouse_settings: {
+      ...PERSONAL_DATA_QUERY_SETTINGS,
       lightweight_deletes_sync: '0',
       mutations_sync: '0',
     },
@@ -146,15 +174,16 @@ async function hasUnfinishedMutation(
 async function hasRows(
   deps: StorageDeps,
   { storage }: StorageTable,
-  where: SqlFragment
+  where: SqlFragment,
+  deadline: Deadline
 ): Promise<boolean> {
   const source = deps.config.clickhouseClustered
     ? sql`clusterAllReplicas('{cluster}', currentDatabase(), ${sql.identifier(storage)})`
     : sql`${sql.identifier(storage)}`;
-  const rows = await chQuery<{ found: number }>(
+  const rows = await readRows<{ found: number }>(
     deps,
     sql`SELECT 1 AS found FROM ${source} WHERE ${where} LIMIT 1`,
-    LONG_QUERY_SETTINGS
+    deadline
   );
   return rows.length > 0;
 }

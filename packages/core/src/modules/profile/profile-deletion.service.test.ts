@@ -316,6 +316,13 @@ async function runSecondPass() {
   setSystemTime();
 }
 
+async function skipRetryDelay(id: string) {
+  await deps.db.profileDeletion.update({
+    where: { id },
+    data: { nextAttemptAt: null },
+  });
+}
+
 async function statusOf(id: string) {
   return (await service().get(projectId, id))?.status;
 }
@@ -585,6 +592,7 @@ describe('profile deletion', () => {
           testServices()
         ).runDue();
         expect(await statusOf(id)).toBe('pending');
+        await skipRetryDelay(id);
       }
 
       await service().runDue();
@@ -752,6 +760,7 @@ describe('profile deletion', () => {
         return row?.owner === KEPT && (await hasReplay('session-handover'));
       };
       expect(await eventually(isHandedOver)).toBe(true);
+      await skipRetryDelay(id);
       await service().runDue();
 
       expect(await statusOf(id)).toBe('hidden');
@@ -775,6 +784,7 @@ describe('profile deletion', () => {
       }
       expect(await statusOf(id)).toBe('pending');
 
+      await skipRetryDelay(id);
       await service().runDue();
       expect(await statusOf(id)).toBe('hidden');
       expect(await traces()).toEqual(NO_TRACES);
@@ -850,9 +860,105 @@ describe('profile deletion', () => {
     expect(await statusOf(id)).toBe('pending');
   });
 
-  it('answers a repeated request with the one that waits', async () => {
+  it('moves the cut-off of a request that waits when it is repeated', async () => {
     const first = await service().request(projectId, GONE);
-    expect((await service().request(projectId, GONE)).id).toBe(first.id);
+    setSystemTime(new Date(Date.now() + HOUR_MS));
+    const second = await service().request(projectId, GONE);
+
+    expect(second.id).toBe(first.id);
+    expect(second.requestedAt.getTime()).toBeGreaterThanOrEqual(
+      first.requestedAt.getTime() + HOUR_MS
+    );
     expect(await service().get('another-project', first.id)).toBeNull();
   });
+
+  it(
+    'leaves anonymous events of a session id that a backend shares',
+    async () => {
+      for (const profileId of ['', GONE, KEPT]) {
+        await createEvent(deps, {
+          name: 'server_event',
+          projectId,
+          deviceId: 'device-backend',
+          sessionId: 'session-backend',
+          profileId,
+          properties: {},
+          createdAt: ago(HOUR_MS),
+        } as unknown as Parameters<typeof createEvent>[1]);
+      }
+      await flush();
+      const { id } = await service().request(projectId, GONE);
+
+      await service().runDue();
+      await runSecondPass();
+
+      expect(await statusOf(id)).toBe('done');
+      expect(await tablesHolding(GONE)).toEqual([]);
+      expect(await eventCount(sql`session_id = 'session-backend'`)).toBe(2);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'empties a queue longer than one batch in one run',
+    async () => {
+      const requestedAt = ago(HOUR_MS);
+      await deps.db.profileDeletion.createMany({
+        data: Array.from({ length: 101 }, (_, index) => ({
+          projectId,
+          profileId: `nobody-${index}`,
+          requestedAt,
+        })),
+      });
+
+      await service().runDue();
+
+      const hidden = await deps.db.profileDeletion.count({
+        where: { projectId, status: 'hidden' },
+      });
+      expect(hidden).toBe(101);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'postpones a batch that fails and does newer requests before it',
+    async () => {
+      const failing = {
+        query: () => Promise.reject(new Error(`cannot read ${GONE}`)),
+      } as unknown as ServiceDeps['ch'];
+      const { id } = await service().request(projectId, GONE);
+      await createProfileDeletionService(
+        await testServiceDeps({
+          buffers,
+          config: deps.config,
+          ch: failing,
+          logger,
+        }),
+        testServices()
+      ).runDue();
+
+      const postponed = await deps.db.profileDeletion.findUniqueOrThrow({
+        where: { id },
+      });
+      expect(postponed).toMatchObject({ status: 'pending', attempts: 1 });
+      const delay = Number(postponed.nextAttemptAt) - Date.now();
+      expect(delay).toBeGreaterThan(4 * HOUR_MS);
+      expect(delay).toBeLessThan(6 * HOUR_MS);
+      expect(JSON.stringify(logger.lines)).not.toContain(GONE);
+
+      const newer = await service().request(projectId, GONE_AGAIN);
+      await service().runDue();
+      expect(await statusOf(newer.id)).toBe('hidden');
+      expect(await statusOf(id)).toBe('pending');
+
+      setSystemTime(new Date(Date.now() + 6 * HOUR_MS));
+      await service().runDue();
+      setSystemTime();
+      expect(
+        await deps.db.profileDeletion.findUniqueOrThrow({ where: { id } })
+      ).toMatchObject({ status: 'hidden', attempts: 0, nextAttemptAt: null });
+    },
+    TEST_TIMEOUT_MS
+  );
 });

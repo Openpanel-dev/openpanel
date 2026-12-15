@@ -26,6 +26,14 @@
  * path and not the barrel.
  */
 
+/**
+ * Settings for a query whose values are personal data. ClickHouse can quote a
+ * value in its error, so the client logs only the error's code for these.
+ */
+export const PERSONAL_DATA_QUERY_SETTINGS = {
+  log_comment: 'personal-data',
+} as const;
+
 /** Auto-generated placeholders are `{p1:Type}`, `{p2:Type}`, … */
 const PARAM_NAME_PREFIX = 'p';
 const FIRST_PARAM_INDEX = 1;

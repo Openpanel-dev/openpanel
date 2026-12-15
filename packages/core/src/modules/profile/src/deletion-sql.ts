@@ -243,19 +243,18 @@ export function uniquePropertyValuesQuery(
   `;
 }
 
-/** Every session a person of the batch appears in, whoever owns it now. */
+/**
+ * Every session a person of the batch had, whoever owns it now. Not looked up
+ * in `events`: a backend's events carry a session id without having a session,
+ * and share it between everyone that backend serves.
+ */
 export function candidateSessionsQuery(
   projectId: string,
   profiles: CutoffById
 ): SqlFragment {
   return sql`
-    SELECT DISTINCT session_id, profile_id FROM (
-      SELECT session_id, profile_id FROM ${sql.id(TABLE_NAMES.events)}
-      WHERE ${inProject(projectId)} AND session_id != '' AND ${withinCutoff('profile_id', sql`created_at`, profiles)}
-      UNION ALL
-      SELECT id AS session_id, profile_id FROM ${sql.id(TABLE_NAMES.sessions)}
-      WHERE ${inProject(projectId)} AND ${withinCutoff('profile_id', sql`created_at`, profiles)}
-    )
+    SELECT DISTINCT id AS session_id, profile_id FROM ${sql.id(TABLE_NAMES.sessions)}
+    WHERE ${inProject(projectId)} AND ${withinCutoff('profile_id', sql`created_at`, profiles)}
   `;
 }
 
@@ -275,9 +274,14 @@ export function returnedProfilesQuery(
   projectId: string,
   profiles: CutoffById
 ): SqlFragment {
+  // Lets ClickHouse skip the days before anyone in the batch could return.
+  const earliestCutoff = Math.min(
+    ...[...profiles.values()].map((cutoff) => cutoff.getTime())
+  );
   return sql`
     SELECT DISTINCT profile_id FROM ${sql.id(TABLE_NAMES.events)}
     WHERE ${inProject(projectId)}
+      AND created_at >= fromUnixTimestamp64Milli(${sql.param('Int64', earliestCutoff)})
       AND profile_id IN ${sql.array('String', [...profiles.keys()])}
       AND NOT ${withinCutoff('profile_id', sql`created_at`, profiles)}
   `;

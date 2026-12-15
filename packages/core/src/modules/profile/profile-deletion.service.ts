@@ -1,7 +1,7 @@
 // Deletes people on request: everything stored up to the moment of the request
 // goes, what arrives from someone who comes back later stays.
 //
-// Each request gets two passes. The first hides the data within minutes. The
+// Each request gets two passes. The first hides the data on the next run. The
 // second, a day later, catches what was still in Kafka, in a buffer or in a
 // session that closed late. The row is the state machine: a pass that dies is
 // run again from the start, and looks before it deletes.
@@ -13,7 +13,6 @@ import {
   releaseLockScript,
 } from '../../buffers/redis-script';
 import { resolveSessionTimeoutMs } from '../../buffers/session-buffer';
-import { chQuery } from '../../ch-query';
 import type { ServiceDeps, Services } from '../../services';
 import { TABLE_NAMES } from '../../shared/ch-tables';
 import { PROJECT_TABLES } from '../../shared/project-tables';
@@ -33,8 +32,11 @@ import {
   uniquePropertyValuesQuery,
 } from './src/deletion-sql';
 import {
+  type Deadline,
+  deadlineIn,
   deleteRows,
   findStorageTables,
+  readRows,
   type StorageTable,
 } from './src/deletion-storage';
 
@@ -49,11 +51,22 @@ const MAX_BATCH_SIZE = 100;
 // ClickHouse caps one URL parameter at 128 KB as sent, and a list is one.
 const MAX_LIST_BYTES = 100_000;
 
+/**
+ * A failed batch waits for a later run and comes back half the size, so one
+ * request that cannot be done ends up alone. Just under the 6 hours between
+ * runs, or a retry would miss the run it is meant for.
+ */
+const RETRY_BASE_DELAY_MS = 5 * 60 * 60 * 1000;
+const RETRY_MAX_DELAY_MS = 23 * 60 * 60 * 1000;
+/** Then the cause is ClickHouse or Redis, and more tries add to its load. */
+const MAX_FAILED_PROJECTS_PER_RUN = 3;
+
 const STACK_FRAME = /^\s+at .+:\d+:\d+\)?$/gm;
 
-// Rows pile up in Redis while a flush is paused, so a slow delete gives up; it
-// runs on in ClickHouse and the next run finds it done.
-const PAUSED_DELETE_TIMEOUT_MS = 2 * 60 * 1000;
+// Rows of every project pile up in Redis while a flush is paused, so all that
+// happens in one pause shares this. A delete that takes longer runs on in
+// ClickHouse, and the next attempt finds it done.
+const MAX_PAUSE_MS = 2 * 60 * 1000;
 
 /** Longer than an ingest takes between reading a live session and writing it. */
 const LIVE_SESSION_SETTLE_MS = 1000;
@@ -68,7 +81,7 @@ const INSERT_SETTLE_MS = 5000;
 
 type DeletionRequest = Pick<
   ProfileDeletion,
-  'id' | 'projectId' | 'requestedAt' | 'sessionIds'
+  'id' | 'projectId' | 'requestedAt' | 'sessionIds' | 'attempts'
 > & { profileId: string };
 
 export interface ProfileDeletionView {
@@ -77,6 +90,14 @@ export interface ProfileDeletionView {
   requestedAt: Date;
   hiddenAt: Date | null;
   completedAt: Date | null;
+}
+
+/** One run of the job. */
+interface Run {
+  /** What is asked for later waits for the next run, or a run never ends. */
+  startedAt: Date;
+  /** Left alone for the rest of the run. */
+  failedProjects: Set<string>;
 }
 
 /** A pass only moves a request on from here, so a stale run cannot undo one. */
@@ -110,20 +131,25 @@ export function createProfileDeletionService(
     }
   }
 
-  /** Asking again while a request waits for its first pass returns that one. */
+  /**
+   * Asking again while a request waits for its first pass moves that request's
+   * cut-off to now, so what came in since is deleted too.
+   */
   async function request(
     projectId: string,
     profileId: string
   ): Promise<ProfileDeletionView> {
-    const pending = await deps.db.profileDeletion.findFirst({
+    const requestedAt = new Date();
+    const [pending] = await deps.db.profileDeletion.updateManyAndReturn({
       where: { projectId, profileId, status: 'pending' },
+      data: { requestedAt },
       select: VIEW_FIELDS,
     });
     if (pending) {
       return pending;
     }
     return deps.db.profileDeletion.create({
-      data: { projectId, profileId, requestedAt: new Date() },
+      data: { projectId, profileId, requestedAt },
       select: VIEW_FIELDS,
     });
   }
@@ -165,58 +191,95 @@ export function createProfileDeletionService(
       }
     }, LOCK_RENEW_MS);
     try {
-      await runPass('first');
-      await runPass('second');
+      const run = { startedAt: new Date(), failedProjects: new Set<string>() };
+      await runPass('first', run);
+      await runPass('second', run);
     } finally {
       clearInterval(renewal);
       await releaseLockScript(deps.redis, [LOCK_KEY], [lockId]);
     }
   }
 
-  async function runPass(pass: DeletionPass): Promise<void> {
-    const due =
-      pass === 'first'
-        ? { status: 'pending' as const }
-        : {
-            status: 'hidden' as const,
-            requestedAt: { lte: new Date(Date.now() - SECOND_PASS_DELAY_MS) },
-          };
-    const projects = await deps.db.profileDeletion.findMany({
-      where: due,
-      distinct: ['projectId'],
-      select: { projectId: true },
-    });
-    for (const { projectId } of projects) {
-      const rows = await deps.db.profileDeletion.findMany({
-        where: { ...due, projectId },
-        orderBy: { requestedAt: 'asc' },
-        take: MAX_BATCH_SIZE,
-      });
-      const requests = limitToOneList(
-        rows.filter((row): row is typeof row & { profileId: string } =>
-          Boolean(row.profileId)
-        )
-      );
+  async function runPass(pass: DeletionPass, run: Run): Promise<void> {
+    while (run.failedProjects.size < MAX_FAILED_PROJECTS_PER_RUN) {
+      const requests = await nextBatch(pass, run);
+      const [first] = requests;
+      if (!first) {
+        return;
+      }
+      const { projectId } = first;
+      const details = { projectId, pass, count: requests.length };
       try {
-        await deletePeople(projectId, pass, requests);
-        deps.logger.info(
-          { projectId, pass, count: requests.length },
-          'Profile deletion pass complete'
-        );
+        await deletePeople(projectId, pass, requests, run);
+        deps.logger.info(details, 'Profile deletion pass complete');
       } catch (error) {
-        // The requests stay due, so the next run picks them up.
         deps.logger.error(
-          { ...describeError(error), projectId, pass, count: requests.length },
+          { ...describeError(error), ...details, attempts: first.attempts + 1 },
           'Profile deletion pass failed'
         );
+        // Another worker has the requests now.
+        assertLease();
+        run.failedProjects.add(projectId);
+        await postpone(requests);
       }
     }
+  }
+
+  /** Requests of one project that failed equally often, untried ones first. */
+  async function nextBatch(
+    pass: DeletionPass,
+    { startedAt, failedProjects }: Run
+  ): Promise<DeletionRequest[]> {
+    const latestRequest =
+      pass === 'first'
+        ? startedAt
+        : new Date(startedAt.getTime() - SECOND_PASS_DELAY_MS);
+    const due = {
+      status: STATUS_BEFORE[pass],
+      requestedAt: { lte: latestRequest },
+      profileId: { not: null },
+      OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: startedAt } }],
+    };
+    const first = await deps.db.profileDeletion.findFirst({
+      where: { ...due, projectId: { notIn: [...failedProjects] } },
+      orderBy: [{ attempts: 'asc' }, { requestedAt: 'asc' }],
+      select: { projectId: true, attempts: true },
+    });
+    if (!first) {
+      return [];
+    }
+    const rows = await deps.db.profileDeletion.findMany({
+      where: { ...due, ...first },
+      orderBy: { requestedAt: 'asc' },
+      take: Math.max(1, Math.floor(MAX_BATCH_SIZE / 2 ** first.attempts)),
+    });
+    return limitToOneList(
+      rows.filter((row): row is typeof row & { profileId: string } =>
+        Boolean(row.profileId)
+      )
+    );
+  }
+
+  async function postpone(requests: DeletionRequest[]): Promise<void> {
+    const attempts = requests[0]?.attempts ?? 0;
+    const delay = Math.min(
+      RETRY_BASE_DELAY_MS * 2 ** attempts,
+      RETRY_MAX_DELAY_MS
+    );
+    await deps.db.profileDeletion.updateMany({
+      where: { id: { in: requests.map((row) => row.id) } },
+      data: {
+        attempts: { increment: 1 },
+        nextAttemptAt: new Date(Date.now() + delay),
+      },
+    });
   }
 
   async function deletePeople(
     projectId: string,
     pass: DeletionPass,
-    requests: DeletionRequest[]
+    requests: DeletionRequest[],
+    run: Run
   ): Promise<void> {
     const profiles = latestCutoffs(requests);
 
@@ -244,7 +307,7 @@ export function createProfileDeletionService(
     }
     await deleteNotifications(projectId, profiles, cutoffs);
 
-    await finish(pass, requests);
+    await finish(pass, requests, run);
   }
 
   /**
@@ -255,12 +318,13 @@ export function createProfileDeletionService(
   async function findSessions(
     projectId: string,
     profiles: CutoffById,
-    requests: DeletionRequest[]
+    requests: DeletionRequest[],
+    deadline: Deadline
   ): Promise<Sessions> {
-    const candidates = await chQuery<{
+    const candidates = await readRows<{
       session_id: string;
       profile_id: string;
-    }>(deps, candidateSessionsQuery(projectId, profiles));
+    }>(deps, candidateSessionsQuery(projectId, profiles), deadline);
     const owners = new Map([
       ...requests.flatMap(({ profileId, sessionIds }) =>
         sessionIds.map((id) => [id, profileId] as const)
@@ -269,11 +333,11 @@ export function createProfileDeletionService(
     ]);
     const devices = new Set(profiles.keys());
     for (const ids of chunkIds([...owners.keys()])) {
-      const rows = await chQuery<{
+      const rows = await readRows<{
         id: string;
         owner: string;
         device: string;
-      }>(deps, sessionOwnersQuery(projectId, ids));
+      }>(deps, sessionOwnersQuery(projectId, ids), deadline);
       for (const { id, owner, device } of rows) {
         devices.add(device);
         if (profiles.has(owner)) {
@@ -295,11 +359,13 @@ export function createProfileDeletionService(
 
   async function findNotReturned(
     projectId: string,
-    profiles: CutoffById
+    profiles: CutoffById,
+    deadline: Deadline
   ): Promise<string[]> {
-    const rows = await chQuery<{ profile_id: string }>(
+    const rows = await readRows<{ profile_id: string }>(
       deps,
-      returnedProfilesQuery(projectId, profiles)
+      returnedProfilesQuery(projectId, profiles),
+      deadline
     );
     const returned = new Set(rows.map((row) => row.profile_id));
     return [...profiles.keys()].filter((id) => !returned.has(id));
@@ -319,8 +385,14 @@ export function createProfileDeletionService(
     const buffer = deps.buffers.session;
     return buffer.whileFlushPaused(
       async () => {
+        const deadline = deadlineIn(MAX_PAUSE_MS);
         await settleInserts();
-        const sessions = await findSessions(projectId, profiles, requests);
+        const sessions = await findSessions(
+          projectId,
+          profiles,
+          requests,
+          deadline
+        );
         await endLiveSessions(batch, sessions);
         await saveSessionIds(pass, sessions, requests);
         const cutoffs = sessionCutoffs(sessions, profiles);
@@ -330,7 +402,7 @@ export function createProfileDeletionService(
           batch,
           cutoffs,
           tables,
-          PAUSED_DELETE_TIMEOUT_MS
+          deadline
         );
         return cutoffs;
       },
@@ -442,12 +514,13 @@ export function createProfileDeletionService(
   ): Promise<DeletionBatch> {
     const { projectId, profiles } = batch;
     return deps.buffers.profile.whileFlushPaused(async () => {
+      const deadline = deadlineIn(MAX_PAUSE_MS);
       await deps.buffers.event.flushPendingOrThrow();
       await deps.buffers.event.flushQueued();
       await settleInserts();
       const sampled = {
         ...batch,
-        notReturned: await findNotReturned(projectId, profiles),
+        notReturned: await findNotReturned(projectId, profiles, deadline),
       };
       await deps.buffers.profile.forget(projectId, profiles);
       await deleteFromTable(
@@ -455,7 +528,7 @@ export function createProfileDeletionService(
         sampled,
         new Map(),
         tables,
-        PAUSED_DELETE_TIMEOUT_MS
+        deadline
       );
       return sampled;
     });
@@ -472,7 +545,7 @@ export function createProfileDeletionService(
     }
     const hashes = new Set<string>();
     for (const sessions of chunkSessions(cutoffs)) {
-      const rows = await chQuery<{ hash: string }>(
+      const rows = await readRows<{ hash: string }>(
         deps,
         uniquePropertyValuesQuery(projectId, profiles, sessions)
       );
@@ -492,7 +565,7 @@ export function createProfileDeletionService(
     batch: DeletionBatch,
     cutoffs: CutoffById,
     tables: Map<string, StorageTable>,
-    timeoutMs?: number
+    deadline?: Deadline
   ): Promise<void> {
     assertLease();
     const storage = tables.get(name);
@@ -506,7 +579,7 @@ export function createProfileDeletionService(
     ]) {
       if (rows) {
         await deleteRows(deps, storage, rows, {
-          timeoutMs,
+          deadline,
           beforeDelete: assertLease,
         });
       }
@@ -515,7 +588,7 @@ export function createProfileDeletionService(
       const bySession = sessionRows(table, batch.projectId, sessions);
       if (bySession) {
         await deleteRows(deps, storage, bySession, {
-          timeoutMs,
+          deadline,
           beforeDelete: assertLease,
         });
       }
@@ -559,17 +632,25 @@ export function createProfileDeletionService(
 
   async function finish(
     pass: DeletionPass,
-    requests: DeletionRequest[]
+    requests: DeletionRequest[],
+    { startedAt }: Run
   ): Promise<void> {
     assertLease();
     await deps.db.profileDeletion.updateMany({
       where: {
         id: { in: requests.map((row) => row.id) },
         status: STATUS_BEFORE[pass],
+        // Asked for again meanwhile: the new cut-off needs a run of its own.
+        requestedAt: { lte: startedAt },
       },
       data:
         pass === 'first'
-          ? { status: 'hidden', hiddenAt: new Date() }
+          ? {
+              status: 'hidden',
+              hiddenAt: new Date(),
+              attempts: 0,
+              nextAttemptAt: null,
+            }
           : {
               status: 'done',
               completedAt: new Date(),
