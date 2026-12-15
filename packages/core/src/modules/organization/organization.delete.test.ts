@@ -39,8 +39,9 @@ async function tablesWithRows(projectId: string): Promise<string[]> {
   const found: string[] = [];
   for (const { name } of tables) {
     const result = await ch.query({
-      query: `SELECT 1 FROM ${name} WHERE project_id = {projectId:String} LIMIT 1`,
-      query_params: { projectId },
+      query:
+        'SELECT 1 FROM {name:Identifier} WHERE project_id = {projectId:String} LIMIT 1',
+      query_params: { name, projectId },
       format: 'JSONEachRow',
     });
     if ((await result.json()).length > 0) {

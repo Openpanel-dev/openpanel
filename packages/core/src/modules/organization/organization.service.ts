@@ -687,14 +687,21 @@ export async function deleteProjects(deps: ServiceDeps, projectIds: string[]) {
   return projects;
 }
 
-/** The api serves before ClickHouse migrations finish, so a table may be missing. */
+/**
+ * The api serves before ClickHouse migrations finish, so a table may be missing.
+ * Asks every node: a table only some have must fail its delete and be retried,
+ * not be skipped with rows left on the others.
+ */
 async function findExistingTables(
   deps: ServiceDeps,
   names: string[]
 ): Promise<Set<string>> {
+  const source = deps.config.clickhouseClustered
+    ? sql`clusterAllReplicas('{cluster}', system.tables)`
+    : sql`system.tables`;
   const rows = await chQuery<{ name: string }>(
     deps,
-    sql`SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ${sql.array('String', names)}`
+    sql`SELECT DISTINCT name FROM ${source} WHERE database = currentDatabase() AND name IN ${sql.array('String', names)}`
   );
   return new Set(rows.map((row) => row.name));
 }
