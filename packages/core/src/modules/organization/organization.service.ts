@@ -31,6 +31,7 @@ import {
 } from '../../shared/access-lookups';
 import { formatClickhouseDate } from '../../shared/ch-dates';
 import { replicatedTarget, TABLE_NAMES } from '../../shared/ch-tables';
+import { PROJECT_TABLES } from '../../shared/project-tables';
 import {
   DEFAULT_TIMEZONE,
   type InvitableRole,
@@ -686,31 +687,53 @@ export async function deleteProjects(deps: ServiceDeps, projectIds: string[]) {
   return projects;
 }
 
+/**
+ * The api serves before ClickHouse migrations finish, so a table may be missing.
+ * Asks every node: a table only some have must fail its delete and be retried,
+ * not be skipped with rows left on the others.
+ */
+async function findExistingTables(
+  deps: ServiceDeps,
+  names: string[]
+): Promise<Set<string>> {
+  const source = deps.config.clickhouseClustered
+    ? sql`clusterAllReplicas('{cluster}', system.tables)`
+    : sql`system.tables`;
+  const rows = await chQuery<{ name: string }>(
+    deps,
+    sql`SELECT DISTINCT name FROM ${source} WHERE database = currentDatabase() AND name IN ${sql.array('String', names)}`
+  );
+  return new Set(rows.map((row) => row.name));
+}
+
 export async function deleteFromClickhouse(
   deps: ServiceDeps,
   projectIds: string[]
 ) {
   const ch = deps.ch;
+  const { clickhouseClustered } = deps.config;
   const where = sql`project_id IN ${sql.array('String', projectIds)}`;
-  const tables = [
-    TABLE_NAMES.events,
-    TABLE_NAMES.profiles,
-    TABLE_NAMES.events_bots,
-    TABLE_NAMES.sessions,
-    TABLE_NAMES.cohort_events_mv,
-    TABLE_NAMES.dau_mv,
-    TABLE_NAMES.event_names_mv,
-    TABLE_NAMES.event_property_values_mv,
-    TABLE_NAMES.cohort_members,
-    TABLE_NAMES.cohort_metadata,
-    TABLE_NAMES.event_profile_summary_mv,
-    TABLE_NAMES.event_property_profile_summary_mv,
-  ];
+  const storageName = (name: string) =>
+    clickhouseClustered ? `${name}_replicated` : name;
+  const existing = await findExistingTables(
+    deps,
+    PROJECT_TABLES.map((table) => storageName(table.name))
+  );
+  if (existing.size === 0) {
+    // Going on would remove the project from Postgres and strand its rows.
+    throw new Error(
+      'No project tables found in ClickHouse: check CLICKHOUSE_CLUSTER and the database in CLICKHOUSE_URL'
+    );
+  }
 
-  for (const table of tables) {
-    const target = replicatedTarget(deps.config.clickhouseClustered, table);
+  for (const { name, isMaterializedView } of PROJECT_TABLES) {
+    if (!existing.has(storageName(name))) {
+      deps.logger.info({ table: name }, 'Project deletion skips missing table');
+      continue;
+    }
+    const target = replicatedTarget(clickhouseClustered, name);
     // If materialized view, use ALTER TABLE since DELETE is not supported
-    const statement = table.endsWith('_mv')
+    const statement = isMaterializedView
       ? sql`ALTER TABLE ${target} DELETE WHERE ${where};`
       : sql`DELETE FROM ${target} WHERE ${where};`;
 
