@@ -256,6 +256,18 @@ describe('pickers of a saved custom event', () => {
     expect(properties).not.toContain('name');
   });
 
+  it('lists custom properties before the built-in fields', async () => {
+    const properties = await service.listChartProperties(reference());
+    const isCustom = properties.map((property) =>
+      property.startsWith('properties.')
+    );
+
+    expect(isCustom.lastIndexOf(true)).toBeLessThan(isCustom.indexOf(false));
+    expect(properties.indexOf('properties.disk_free')).toBeLessThan(
+      properties.indexOf('os')
+    );
+  });
+
   it('lists the values of a property and of a top-level column', async () => {
     const diskFree = await service.getChartPropertyValues({
       ...reference(),

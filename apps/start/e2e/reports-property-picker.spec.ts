@@ -112,3 +112,25 @@ test('the property picker reopens without the previous search', async ({
   await openEventProperties(page, 'Select property');
   await expect(propertySearch(page)).toHaveValue('');
 });
+
+for (const { picker, chip } of [
+  { picker: 'aggregation', chip: 'Select property' },
+  { picker: 'filter', chip: 'Add filter' },
+]) {
+  test(`the ${picker} picker opens on the custom properties`, async ({
+    page,
+  }) => {
+    await openReportEditor(page);
+    await addEvent(page, 'signup_completed');
+    await pickAverageOfProperty(page);
+    await openEventProperties(page, chip);
+
+    const menu = page.getByRole('menu');
+    await expect(
+      menu.getByText(UNDERLYING_PROPERTY, { exact: true })
+    ).toBeInViewport();
+
+    await propertySearch(page).fill('os_version');
+    await expect(menu.getByText('os_version', { exact: true })).toBeVisible();
+  });
+}
