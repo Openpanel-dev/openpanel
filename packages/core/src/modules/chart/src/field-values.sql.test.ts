@@ -22,12 +22,12 @@ async function explain(fragment: SqlFragment): Promise<string> {
   return sql;
 }
 
-function query(event: string, column: string, lookbackDays?: number) {
+function query(eventName: string, column: string, lookbackDays?: number) {
   return eventFieldValuesQuery({
     projectId: PROJECT_ID,
     column,
     selectExpression: getSelectPropertyKey(column),
-    event,
+    eventNames: [eventName],
     lookbackDays,
   });
 }
@@ -46,13 +46,13 @@ describe('eventFieldValuesQuery', () => {
   it('reads a session-level column for all events from `sessions`', async () => {
     const sql = await explain(query('*', 'country'));
     expect(sql).toContain('FROM sessions');
-    expect(sql).not.toContain('name =');
+    expect(sql).not.toContain('name IN');
   });
 
   it('stays on `events` for a specific event: `sessions` has no name column', async () => {
     const sql = await explain(query('screen_view', 'country'));
     expect(sql).toContain('FROM events');
-    expect(sql).toContain('AND name = {');
+    expect(sql).toContain('AND name IN {');
   });
 
   it('stays on `events` for a per-pageview column', async () => {

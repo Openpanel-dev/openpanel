@@ -7,6 +7,7 @@
 // `events`; so does a specific-event query, since `sessions` has no `name`.
 
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import { matchesEveryEvent } from './event-match';
 import { CHART_TABLE } from './field-resolution';
 import { PROPERTY_VALUES_LIMIT } from './sql';
 
@@ -33,27 +34,29 @@ export const SESSION_LEVEL_VALUE_COLUMNS: ReadonlySet<string> = new Set([
 export const EVENT_FIELD_VALUES_LOOKBACK_DAYS = 30;
 
 export function readsEventFieldValuesFromSessions(
-  event: string,
+  eventNames: string[],
   column: string
 ): boolean {
-  return event === '*' && SESSION_LEVEL_VALUE_COLUMNS.has(column);
+  return (
+    matchesEveryEvent(eventNames) && SESSION_LEVEL_VALUE_COLUMNS.has(column)
+  );
 }
 
 export function eventFieldValuesQuery(input: {
   projectId: string;
   column: string;
   selectExpression: SqlFragment;
-  event: string;
+  eventNames: string[];
   lookbackDays?: number;
 }): SqlFragment {
-  const { projectId, column, selectExpression, event } = input;
+  const { projectId, column, selectExpression, eventNames } = input;
   const lookbackDays = input.lookbackDays ?? EVENT_FIELD_VALUES_LOOKBACK_DAYS;
-  const fromSessions = readsEventFieldValuesFromSessions(event, column);
+  const fromSessions = readsEventFieldValuesFromSessions(eventNames, column);
   const table = fromSessions ? CHART_TABLE.sessions : CHART_TABLE.events;
   // Only `*` skips the name clause — an empty event name still filters on ''.
   const eventName =
-    fromSessions || event === '*'
+    fromSessions || matchesEveryEvent(eventNames)
       ? sql.empty
-      : sql` AND name = ${sql.string(event)}`;
+      : sql` AND name IN ${sql.array('String', eventNames)}`;
   return sql`SELECT distinct ${selectExpression} as values FROM ${sql.id(table)} WHERE project_id = ${sql.string(projectId)} AND created_at > (now() - toIntervalDay(${sql.param('UInt32', lookbackDays)}))${eventName} ORDER BY created_at DESC LIMIT ${sql.uint64(PROPERTY_VALUES_LIMIT)}`;
 }

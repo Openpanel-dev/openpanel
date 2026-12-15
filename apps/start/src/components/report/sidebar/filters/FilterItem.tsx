@@ -56,6 +56,8 @@ interface FilterProps {
 
 interface PureFilterProps {
   eventName: string;
+  /** Set when the filter belongs to a saved custom event; `eventName` is then only its label. */
+  customEventId?: string;
   filter: IChartEventFilter;
   onRemove: (filter: IChartEventFilter) => void;
   onChangeValue: (
@@ -175,6 +177,7 @@ export function FilterItem({ filter, event }: FilterProps) {
   return (
     <PureFilterItem
       className={FILTER_CARD_CLASS}
+      customEventId={event.customEventId}
       eventName={event.name}
       filter={filter}
       onChangeOperator={onChangeOperator}
@@ -193,6 +196,7 @@ const BOOLEAN_VALUE_ITEMS = [
 export function PureFilterItem({
   filter,
   eventName,
+  customEventId,
   onRemove,
   onChangeValue,
   onChangeOperator,
@@ -222,6 +226,7 @@ export function PureFilterItem({
 
   const potentialValues = usePropertyValues({
     event: eventName,
+    customEventId,
     property: filter.name,
     projectId,
     // session.* filters live on the sessions row, not on event properties.

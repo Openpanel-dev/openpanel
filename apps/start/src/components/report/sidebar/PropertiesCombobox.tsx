@@ -133,6 +133,7 @@ export function PropertiesCombobox({
   const [open, setOpen] = useState(false);
   const properties = useEventProperties({
     event: event?.name,
+    customEventId: event?.customEventId,
     projectId,
   });
   const groupPropertiesQuery = useQuery(
@@ -159,6 +160,7 @@ export function PropertiesCombobox({
   useEffect(() => {
     if (!open) {
       setState(initialState);
+      setSearch('');
     }
   }, [open, initialState]);
 

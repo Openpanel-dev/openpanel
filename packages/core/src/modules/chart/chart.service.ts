@@ -42,6 +42,7 @@ import {
 import { mapWithConcurrency } from './src/concurrency';
 import { formatClickhouseDate } from './src/dates';
 import { executeAggregateChart, executeChart } from './src/engine/execute';
+import { eventNamesOf, matchesEveryEvent } from './src/event-match';
 import {
   getGroupPropertySelect,
   getProfilePropertySelect,
@@ -325,19 +326,40 @@ function toWildcardPropertyKey(key: string): string {
   return key.replace(/\.([0-9]+)\./g, '.*.').replace(/\.([0-9]+)/g, '[*]');
 }
 
+interface EventReference {
+  projectId: string;
+  event?: string;
+  customEventId?: string;
+}
+
+/** The stored event names behind a picker's event; a custom event stands for several. */
+async function storedEventNames(
+  deps: ServiceDeps,
+  { projectId, event = '*', customEventId }: EventReference
+): Promise<string[]> {
+  const series = await expandCustomEvents(deps, projectId, [
+    {
+      type: 'event',
+      name: event,
+      customEventId,
+      segment: 'event',
+      filters: [],
+    },
+  ]);
+  return onlyReportEvents(series).flatMap(eventNamesOf);
+}
+
 export async function listChartProperties(
   deps: ServiceDeps,
-  input: {
-    projectId: string;
-    event?: string;
-  }
+  input: EventReference
 ): Promise<string[]> {
   const { projectId, event } = input;
+  const eventNames = await storedEventNames(deps, input);
   const [profileKeys, eventKeys] = await Promise.all([
     getProfilePropertyKeysCached(deps, projectId),
     runQuery<{ property_key: string; created_at: string }>(
       deps,
-      eventPropertyKeysQuery(projectId, event, EVENT_PROPERTY_KEY_LIMIT)
+      eventPropertyKeysQuery(projectId, eventNames, EVENT_PROPERTY_KEY_LIMIT)
     ),
   ]);
 
@@ -345,7 +367,7 @@ export async function listChartProperties(
     ...eventKeys.map(
       (item) => `properties.${toWildcardPropertyKey(item.property_key)}`
     ),
-    ...(event === '*' || !event ? ['name'] : []),
+    ...(!event || matchesEveryEvent(eventNames) ? ['name'] : []),
     ...FIXED_FILTER_PROPERTIES,
     ...profileKeys.map((key) => `profile.properties.${key}`),
   ];
@@ -362,13 +384,9 @@ function nonEmptyValues(rows: { values: string }[]): string[] {
 
 export async function getChartPropertyValues(
   deps: ServiceDeps,
-  input: {
-    projectId: string;
-    event: string;
-    property: string;
-  }
+  input: EventReference & { event: string; property: string }
 ): Promise<{ values: string[] }> {
-  const { projectId, event, property } = input;
+  const { projectId, property } = input;
 
   if (property === 'has_profile') {
     return { values: ['true', 'false'] };
@@ -379,8 +397,8 @@ export async function getChartPropertyValues(
       deps,
       eventPropertyValuesQuery(
         projectId,
-        property.replace(/^properties\./, ''),
-        event,
+        property,
+        await storedEventNames(deps, input),
         deps.config.query.eventPropertyValueAutocompleteLimit ??
           DEFAULT_EVENT_PROPERTY_VALUE_AUTOCOMPLETE_LIMIT
       )
@@ -422,7 +440,7 @@ export async function getChartPropertyValues(
       projectId,
       column: resolvedProperty,
       selectExpression: getSelectPropertyKey(resolvedProperty),
-      event,
+      eventNames: await storedEventNames(deps, input),
     })
   );
   return {
