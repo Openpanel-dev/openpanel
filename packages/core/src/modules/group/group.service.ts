@@ -6,6 +6,10 @@ import { chQuery } from '../../ch-query';
 import { TRPCBadRequestError } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
 import { getProfiles, type IServiceProfile } from '../profile/profile.service';
+import type {
+  GroupMemberSortColumn,
+  GroupMemberSortOrder,
+} from './group.constants';
 import { formatClickhouseDate, toNullIfDefaultMinDate } from './src/dates';
 import {
   GROUPS_TABLE,
@@ -322,11 +326,21 @@ export interface GetGroupMemberProfilesOptions {
   cursor?: number;
   take: number;
   search?: string;
+  sortBy?: GroupMemberSortColumn;
+  sortOrder?: GroupMemberSortOrder;
 }
 
 export async function getGroupMemberProfiles(
   deps: ServiceDeps,
-  { projectId, groupId, cursor, take, search }: GetGroupMemberProfilesOptions
+  {
+    projectId,
+    groupId,
+    cursor,
+    take,
+    search,
+    sortBy,
+    sortOrder,
+  }: GetGroupMemberProfilesOptions
 ): Promise<{
   data: IServiceProfile[];
   count: number;
@@ -339,6 +353,8 @@ export async function getGroupMemberProfiles(
       take,
       offset: pageOffset(cursor, take),
       search: search?.trim() || undefined,
+      sortBy,
+      sortOrder,
     })
   );
 

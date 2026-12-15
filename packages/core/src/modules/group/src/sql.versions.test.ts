@@ -3,13 +3,14 @@
 // several unmerged versions (test/profile-versions).
 
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { sql } from '@openpanel/db/src/clickhouse/sql';
+import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
 import {
   setupProfileVersions,
   teardownProfileVersions,
   VERSIONED,
 } from '../../../../../../test/profile-versions';
 import { expectSameRows, fetchRows } from '../../../../test/clickhouse-rows';
+import { GROUP_MEMBER_SORT_COLUMNS } from '../group.constants';
 import {
   groupMemberGrowthQuery,
   groupMemberProfilesQuery,
@@ -34,6 +35,17 @@ afterAll(() => teardownProfileVersions(PROJECT_ID));
 
 const parsed = async (fragment: Parameters<typeof fetchRows>[1]) =>
   (await fetchRows(ch, fragment)).map((row) => JSON.parse(row));
+
+/** Ids in the order ClickHouse returned them; `fetchRows` sorts its rows. */
+async function orderedIds(fragment: SqlFragment): Promise<string[]> {
+  const { query, query_params } = fragment.toStatement();
+  const result = await ch.query({
+    query,
+    query_params,
+    format: 'JSONEachRow',
+  });
+  return (await result.json<{ id: string }>()).map((row) => row.id);
+}
 
 describe('group members', () => {
   it('counts profiles whose newest version is in the group, like FINAL did', async () => {
@@ -72,6 +84,75 @@ describe('group members', () => {
       VERSIONED.staleMatch,
     ]);
     expect((await parsed(page('Old'))).map((row) => row.id)).toEqual([]);
+  });
+
+  it('sorts by the first and last seen of the newest version, like FINAL would', async () => {
+    const rawColumn = {
+      createdAt: sql`created_at`,
+      lastSeenAt: sql`last_seen_at`,
+    };
+    for (const [sortBy, sortOrder, expected] of [
+      ['createdAt', 'asc', [VERSIONED.multi, VERSIONED.staleMatch]],
+      ['createdAt', 'desc', [VERSIONED.staleMatch, VERSIONED.multi]],
+      ['lastSeenAt', 'asc', [VERSIONED.staleMatch, VERSIONED.multi]],
+      ['lastSeenAt', 'desc', [VERSIONED.multi, VERSIONED.staleMatch]],
+    ] as const) {
+      const direction = sortOrder === 'asc' ? sql`ASC` : sql`DESC`;
+      const reference = sql`SELECT id FROM profiles FINAL WHERE project_id = ${sql.string(PROJECT_ID)} AND has(groups, ${sql.string(g1)}) ORDER BY ${rawColumn[sortBy]} ${direction}, id`;
+      const ids = await orderedIds(
+        groupMemberProfilesQuery({
+          projectId: PROJECT_ID,
+          groupId: g1,
+          take: 10,
+          offset: 0,
+          sortBy,
+          sortOrder,
+        })
+      );
+      expect(ids).toEqual([...expected]);
+      expect(ids).toEqual(await orderedIds(reference));
+    }
+  });
+
+  it('pages members that share a timestamp without repeating or skipping one', async () => {
+    const tiedIds = Array.from({ length: 7 }, (_, i) => `pv-tied-${i}`);
+    const tiedGroup = 'pv-group-tied';
+    const seenAt = '2026-01-01 00:00:00.000';
+    await ch.insert({
+      table: 'profiles',
+      values: tiedIds.map((id) => ({
+        id,
+        project_id: PROJECT_ID,
+        is_external: true,
+        first_name: '',
+        last_name: '',
+        email: '',
+        avatar: '',
+        properties: {},
+        groups: [tiedGroup],
+        created_at: seenAt,
+        last_seen_at: seenAt,
+      })),
+      format: 'JSONEachRow',
+    });
+    const take = 2;
+    for (const sortBy of GROUP_MEMBER_SORT_COLUMNS) {
+      const paged: string[] = [];
+      for (let offset = 0; offset < tiedIds.length; offset += take) {
+        const ids = await orderedIds(
+          groupMemberProfilesQuery({
+            projectId: PROJECT_ID,
+            groupId: tiedGroup,
+            take,
+            offset,
+            sortBy,
+            sortOrder: 'desc',
+          })
+        );
+        paged.push(...ids);
+      }
+      expect(paged).toEqual(tiedIds);
+    }
   });
 
   it('member growth counts first-seen days of the newest version, like FINAL did', async () => {
