@@ -22,7 +22,11 @@ import type {
 } from '../../report/report.constants';
 import { compiledText, fragmentWithProfileRefs } from './compiled';
 import { formatClickhouseDate } from './dates';
-import { eventMatchCondition, eventNamesOf } from './event-match';
+import {
+  eventMatchCondition,
+  eventNamesOf,
+  matchesEveryEvent,
+} from './event-match';
 import {
   buildAllCohortsLabelExpr,
   buildAllCohortsMembershipQuery,
@@ -802,27 +806,29 @@ export function eventNamesWithCountQuery(projectId: string): SqlFragment {
   return sql`SELECT name, sum(event_count) as count FROM ${sql.id(CHART_TABLE.eventNamesMv)} WHERE project_id = ${sql.string(projectId)} GROUP BY name ORDER BY count DESC, name ASC`;
 }
 
-function optionalEventName(event: string | undefined): SqlFragment {
-  return event && event !== '*'
-    ? sql` AND name = ${sql.string(event)}`
-    : sql.empty;
+/** A picker without a chosen event sends an empty name, which means every event. */
+function optionalEventNames(eventNames: string[]): SqlFragment {
+  const chosenNames = eventNames.filter(Boolean);
+  return chosenNames.length === 0 || matchesEveryEvent(chosenNames)
+    ? sql.empty
+    : sql` AND name IN ${sql.array('String', chosenNames)}`;
 }
 
 export function eventPropertyKeysQuery(
   projectId: string,
-  event: string | undefined,
+  eventNames: string[],
   limit: number
 ): SqlFragment {
-  return sql`SELECT distinct property_key, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)}${optionalEventName(event)} GROUP BY property_key ORDER BY created_at DESC, property_key ASC LIMIT ${sql.uint64(limit)}`;
+  return sql`SELECT distinct property_key, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)}${optionalEventNames(eventNames)} GROUP BY property_key ORDER BY created_at DESC, property_key ASC LIMIT ${sql.uint64(limit)}`;
 }
 
 export function eventPropertyValuesQuery(
   projectId: string,
   propertyKey: string,
-  event: string | undefined,
+  eventNames: string[],
   limit: number
 ): SqlFragment {
-  return sql`SELECT distinct property_value, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)} AND property_key = ${sql.string(propertyKey)}${optionalEventName(event)} GROUP BY property_value ORDER BY created_at DESC, property_value ASC LIMIT ${sql.uint64(limit)}`;
+  return sql`SELECT distinct property_value, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)} AND property_key = ${sql.string(propertyKey)}${optionalEventNames(eventNames)} GROUP BY property_value ORDER BY created_at DESC, property_value ASC LIMIT ${sql.uint64(limit)}`;
 }
 
 /** Distinct values of a `profile.*` field straight off the profiles table. */
