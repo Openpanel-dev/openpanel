@@ -11,6 +11,7 @@ import {
   describe,
   expect,
   it,
+  mock,
   setSystemTime,
 } from 'bun:test';
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
@@ -213,7 +214,7 @@ async function insert(table: string, row: Record<string, unknown>) {
 }
 
 async function flush() {
-  await buffers.event.flush();
+  await buffers.event.flushPendingOrThrow();
   for (const buffer of [
     buffers.event,
     buffers.session,
@@ -274,6 +275,11 @@ async function eventCount(where: SqlFragment): Promise<number> {
     WHERE project_id = ${sql.string(projectId)} AND ${where}
   `);
   return Number(row?.count);
+}
+
+async function hasReplay(sessionId: string): Promise<boolean> {
+  const tables = await tablesHolding(sessionId);
+  return tables.some((name) => name.startsWith('session_replay_chunks'));
 }
 
 /** `sum(sign)` is negative once a cancelling row has lost its partner. */
@@ -705,6 +711,7 @@ describe('profile deletion', () => {
       await visit({ sessionId: 'session-handover', profileId: GONE, at });
       await flush();
       const { id } = await service().request(projectId, GONE);
+      const command = mock(() => Promise.reject(new Error('died')));
       await createProfileDeletionService(
         await testServiceDeps({
           buffers,
@@ -712,7 +719,7 @@ describe('profile deletion', () => {
           logger,
           ch: {
             query: deps.ch.query,
-            command: () => Promise.reject(new Error('died')),
+            command,
           } as unknown as ServiceDeps['ch'],
         }),
         testServices()
@@ -720,7 +727,11 @@ describe('profile deletion', () => {
       const saved = await deps.db.profileDeletion.findUniqueOrThrow({
         where: { id },
       });
-      expect(saved.sessionIds).toEqual(['session-handover']);
+      expect(command).toHaveBeenCalled();
+      expect(saved).toMatchObject({
+        status: 'pending',
+        sessionIds: ['session-handover'],
+      });
 
       await insert('sessions', {
         id: 'session-handover',
@@ -732,15 +743,20 @@ describe('profile deletion', () => {
         version: 2,
       });
       await replay('session-handover', at);
+      await flush();
+      const isHandedOver = async () => {
+        const [row] = await select<{ owner: string }>(sql`
+          SELECT argMax(profile_id, version) AS owner FROM sessions
+          WHERE project_id = ${sql.string(projectId)}
+        `);
+        return row?.owner === KEPT && (await hasReplay('session-handover'));
+      };
+      expect(await eventually(isHandedOver)).toBe(true);
       await service().runDue();
 
       expect(await statusOf(id)).toBe('hidden');
       expect(await tablesHolding(KEPT)).not.toEqual([]);
-      expect(
-        (await tablesHolding('session-handover')).some((name) =>
-          name.startsWith('session_replay_chunks')
-        )
-      ).toBe(true);
+      expect(await hasReplay('session-handover')).toBe(true);
     },
     TEST_TIMEOUT_MS
   );
@@ -752,8 +768,11 @@ describe('profile deletion', () => {
       const { id } = await service().request(projectId, GONE);
 
       isInsertFailing = true;
-      await service().runDue();
-      isInsertFailing = false;
+      try {
+        await service().runDue();
+      } finally {
+        isInsertFailing = false;
+      }
       expect(await statusOf(id)).toBe('pending');
 
       await service().runDue();

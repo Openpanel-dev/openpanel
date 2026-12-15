@@ -75,12 +75,16 @@ export async function findStorageTables(
 /**
  * Returns once no node has a matching row left. Looks before it deletes, so
  * running it again costs one read, and never queues a delete behind another.
+ * `beforeDelete` throws when this worker may no longer delete.
  */
 export async function deleteRows(
   deps: StorageDeps,
   table: StorageTable,
   where: SqlFragment,
-  timeoutMs = DEFAULT_TIMEOUT_MS
+  {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    beforeDelete,
+  }: { timeoutMs?: number; beforeDelete: () => void }
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let pollMs = FIRST_POLL_MS;
@@ -89,6 +93,7 @@ export async function deleteRows(
       if (!(await hasRows(deps, table, where))) {
         return;
       }
+      beforeDelete();
       await issueDelete(deps, table, where);
     }
     const delay = pollMs;

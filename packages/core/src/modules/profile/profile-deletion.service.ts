@@ -226,7 +226,7 @@ export function createProfileDeletionService(
 
     // What is queued now is then found and deleted like everything else.
     const { event, aiEvent, replay, profileBackfill } = deps.buffers;
-    await event.flush();
+    await event.flushPendingOrThrow();
     for (const buffer of [event, aiEvent, replay, profileBackfill]) {
       await buffer.flushQueued();
     }
@@ -440,6 +440,7 @@ export function createProfileDeletionService(
   ): Promise<DeletionBatch> {
     const { projectId, profiles } = batch;
     return deps.buffers.profile.whileFlushPaused(async () => {
+      await deps.buffers.event.flushPendingOrThrow();
       await deps.buffers.event.flushQueued();
       await settleInserts();
       const sampled = {
@@ -478,7 +479,9 @@ export function createProfileDeletionService(
       }
     }
     for (const part of chunkIds([...hashes])) {
-      await deleteRows(deps, table, propertyValueRows(projectId, part));
+      await deleteRows(deps, table, propertyValueRows(projectId, part), {
+        beforeDelete: assertLease,
+      });
     }
   }
 
@@ -500,13 +503,19 @@ export function createProfileDeletionService(
       profileListRows(table, batch),
     ]) {
       if (rows) {
-        await deleteRows(deps, storage, rows, timeoutMs);
+        await deleteRows(deps, storage, rows, {
+          timeoutMs,
+          beforeDelete: assertLease,
+        });
       }
     }
     for (const sessions of chunkSessions(cutoffs)) {
       const bySession = sessionRows(table, batch.projectId, sessions);
       if (bySession) {
-        await deleteRows(deps, storage, bySession, timeoutMs);
+        await deleteRows(deps, storage, bySession, {
+          timeoutMs,
+          beforeDelete: assertLease,
+        });
       }
     }
   }

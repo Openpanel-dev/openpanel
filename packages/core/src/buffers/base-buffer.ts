@@ -168,11 +168,14 @@ export class BaseBuffer {
     return chQuery<T>(scope, query);
   }
 
+  /** Set while a caller needs the rows to be stored, not only accepted. */
+  private mustConfirmInserts = false;
+
   protected getClickhouseSettings(): ClickHouseSettings {
     if (this.deps.config.buffers.asyncInserts) {
       return {
         async_insert: 1,
-        wait_for_async_insert: 0,
+        wait_for_async_insert: this.mustConfirmInserts ? 1 : 0,
         parallel_view_processing: 1,
       };
     }
@@ -658,11 +661,17 @@ export class BaseBuffer {
       return;
     }
     const deadline = performance.now() + PAUSE_FLUSH_WAIT_MS;
-    while (performance.now() < deadline && !this.lockLost) {
-      await this.onFlush();
-      if ((await redis.lpos(key, lastRow)) === null) {
-        return;
+    this.mustConfirmInserts = true;
+    try {
+      while (performance.now() < deadline && !this.lockLost) {
+        await this.onFlush();
+        const hasLeft = (await redis.lpos(key, lastRow)) === null;
+        if (hasLeft && !this.lockLost) {
+          return;
+        }
       }
+    } finally {
+      this.mustConfirmInserts = false;
     }
     throw new Error(`${this.name}: queued rows were not flushed in time`);
   }

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
 import { getRedisCache } from '@openpanel/redis';
 import { stubBufferDeps } from '../../test/buffer-fixtures';
+import { testCoreConfig } from '../../test/config-fixture';
 import { BaseBuffer, type FlushObservation } from './base-buffer';
 
 const redis = getRedisCache();
@@ -162,6 +163,59 @@ describe('BaseBuffer.whileFlushPaused', () => {
       'later',
     ]);
     await redis.del('lock-test:queue');
+  });
+
+  it('does not start the work when the lock went to someone else', async () => {
+    await redis.rpush('lock-test:queue', 'a');
+    const buffer = new TestBuffer(async () => {
+      await redis.del('lock-test:queue');
+      await redis.set('lock:lock-test', 'another-worker');
+      await sleep(LOCK_TTL_SECONDS * 1000);
+    });
+    let hasStarted = false;
+
+    await expect(
+      buffer.whileFlushPaused(
+        () => {
+          hasStarted = true;
+          return Promise.resolve();
+        },
+        { flushFirst: true }
+      )
+    ).rejects.toThrow();
+
+    expect(hasStarted).toBe(false);
+  });
+
+  it('waits for async inserts only while it drains the queue', async () => {
+    const config = testCoreConfig();
+    config.buffers.asyncInserts = true;
+    const waits: unknown[] = [];
+    class AsyncBuffer extends BaseBuffer {
+      constructor() {
+        super(
+          { ...stubBufferDeps, config },
+          {
+            name: 'lock-test',
+            onFlush: async () => {
+              waits.push(this.getClickhouseSettings().wait_for_async_insert);
+              await redis.del('lock-test:queue');
+            },
+          }
+        );
+      }
+
+      protected getRedisListKey(): string {
+        return 'lock-test:queue';
+      }
+    }
+    const buffer = new AsyncBuffer();
+
+    await redis.rpush('lock-test:queue', 'a');
+    await buffer.flushQueued();
+    await buffer.tryFlush();
+
+    expect(waits).toEqual([1, 0]);
   });
 
   it('reports a queue that could not be flushed', async () => {
