@@ -275,6 +275,136 @@ test('matchEventFilters: has_profile compares profileId against deviceId', () =>
   expect(subject.matchEventFilters(anonymous, [filter])).toBe(false);
 });
 
+const matches = (property: unknown, operator: string, ...value: unknown[]) =>
+  subject.matchEventFilters({ properties: { key: property } } as never, [
+    { name: 'properties.key', operator, value } as never,
+  ]);
+
+const OPERATORS = [
+  'is',
+  'isNot',
+  'contains',
+  'doesNotContain',
+  'startsWith',
+  'endsWith',
+  'regex',
+  'isNull',
+  'isNotNull',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+] as const;
+
+// Operators that match when the filter value is '3'.
+test.each([
+  [
+    '3',
+    [
+      'is',
+      'contains',
+      'startsWith',
+      'endsWith',
+      'regex',
+      'isNotNull',
+      'gte',
+      'lte',
+    ],
+  ],
+  [
+    3,
+    [
+      'is',
+      'contains',
+      'startsWith',
+      'endsWith',
+      'regex',
+      'isNotNull',
+      'gte',
+      'lte',
+    ],
+  ],
+  [4, ['isNot', 'doesNotContain', 'isNotNull', 'gt', 'gte']],
+  [0, ['isNot', 'doesNotContain', 'isNotNull', 'lt', 'lte']],
+  [-2.5, ['isNot', 'doesNotContain', 'isNotNull', 'lt', 'lte']],
+  ['abc', ['isNot', 'doesNotContain', 'isNotNull']],
+  [true, ['isNot', 'doesNotContain', 'isNotNull']],
+  [false, ['isNot', 'doesNotContain', 'isNotNull']],
+  ['', ['isNot', 'doesNotContain', 'isNull']],
+  [null, ['isNot', 'doesNotContain', 'isNull']],
+  [undefined, ['isNot', 'doesNotContain', 'isNull']],
+  [[3], ['isNot', 'doesNotContain', 'isNull']],
+  [{ nested: 3 }, ['isNot', 'doesNotContain', 'isNull']],
+])('matchEventFilters: property %p against "3"', (property, expected) => {
+  expect(
+    OPERATORS.filter((operator) => matches(property, operator, '3'))
+  ).toEqual(expected as never);
+});
+
+test('matchEventFilters: numbers compare as numbers whichever side is text', () => {
+  expect(matches(3, 'is', 3)).toBe(true);
+  expect(matches('3', 'is', 3)).toBe(true);
+  expect(matches(3, 'is', '3.0')).toBe(true);
+  expect(matches(3, 'isNot', '3.0')).toBe(false);
+  expect(matches(3, 'is', '1', '3')).toBe(true);
+  expect(matches(3, 'isNot', '1', '3')).toBe(false);
+  expect(matches(10, 'gt', '9')).toBe(true);
+  expect(matches('10', 'gt', 9)).toBe(true);
+});
+
+test('matchEventFilters: two texts are compared as text', () => {
+  expect(matches('3.0', 'is', '3')).toBe(false);
+  expect(matches(' SE ', 'is', 'SE')).toBe(true);
+  expect(matches('SE', 'is', 'se')).toBe(false);
+});
+
+test('matchEventFilters: a missing or non-numeric side never becomes 0', () => {
+  for (const property of [undefined, null, '', 'abc', true, [], {}]) {
+    expect(matches(property, 'lt', '10')).toBe(false);
+    expect(matches(property, 'gte', '0')).toBe(false);
+    expect(matches(property, 'gt', '-1')).toBe(false);
+    expect(matches(property, 'is', 0)).toBe(false);
+  }
+  for (const filterValue of ['', 'abc', null, false]) {
+    expect(matches(1, 'gt', filterValue)).toBe(false);
+    expect(matches(-1, 'lt', filterValue)).toBe(false);
+  }
+});
+
+test('matchEventFilters: booleans match their text', () => {
+  expect(matches(true, 'is', 'true')).toBe(true);
+  expect(matches(true, 'is', true)).toBe(true);
+  expect(matches(false, 'isNot', 'true')).toBe(true);
+});
+
+test('matchEventFilters: reads revenue and duration off the event itself', () => {
+  const payload = { revenue: 99.5, duration: 0 } as never;
+  const filter = (name: string, operator: string, value: string) =>
+    [{ name, operator, value: [value] }] as never;
+  expect(
+    subject.matchEventFilters(payload, filter('revenue', 'gt', '99'))
+  ).toBe(true);
+  expect(
+    subject.matchEventFilters(payload, filter('duration', 'gt', '30'))
+  ).toBe(false);
+  expect(
+    subject.matchEventFilters(payload, filter('duration', 'is', '0'))
+  ).toBe(true);
+});
+
+test('matchEvent: a filter that throws does not match and is logged', () => {
+  const error = mock(() => undefined);
+  const payload = { name: 'click', projectId: 'proj_1' } as never;
+  const broken = {
+    name: '*',
+    filters: [{ name: 'path', operator: 'is', value: null }],
+  } as never;
+
+  expect(subject.matchEvent(payload, broken, { error } as never)).toBe(false);
+  expect(subject.matchEvent(payload, broken)).toBe(false);
+  expect(error).toHaveBeenCalledTimes(1);
+});
+
 test('getHasFunnelRules / getFunnelRules split on config.type', () => {
   const rules = [
     makeRule({ id: 'r1', config: { type: 'events', events: [] } }),

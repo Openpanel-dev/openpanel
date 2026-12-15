@@ -2,7 +2,7 @@
 // out of the eager barrel chain (jobs.registry.ts, services.ts) that pulls this module in.
 
 import type { Integration, Prisma } from '@openpanel/db/src/prisma-client';
-import { pathOr } from 'ramda';
+import { path, pathOr } from 'ramda';
 import { cacheablePerDb, type DbScope } from '../../cacheable-per-deps';
 import { sendEmail } from '../../clients/email';
 import type { Logger } from '../../logger';
@@ -24,6 +24,7 @@ import {
 import type {
   IChartEvent,
   IChartEventFilter,
+  IChartEventFilterValue,
 } from '../report/report.constants';
 import type { ICreateNotificationRule } from './notification.constants';
 import {
@@ -90,6 +91,57 @@ export const getNotificationRulesByProjectId = cacheablePerDb(
   { cacheEmptyArray: true }
 );
 
+/** ClickHouse flattens an object or array into `<name>.<key>`, so `<name>` itself is empty there. */
+function toPropertyText(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.trim();
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  return '';
+}
+
+/** `Number('')` and `Number(null)` are 0, which would make a missing value match. */
+function toNumberOrNull(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return value;
+  }
+  if (typeof value !== 'string' || value.trim() === '') {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function compareAsNumbers(
+  left: unknown,
+  right: unknown,
+  compare: (left: number, right: number) => boolean
+): boolean {
+  const leftNumber = toNumberOrNull(left);
+  const rightNumber = toNumberOrNull(right);
+  return (
+    leftNumber !== null &&
+    rightNumber !== null &&
+    compare(leftNumber, rightNumber)
+  );
+}
+
+function isSameValue(
+  propertyValue: unknown,
+  filterValue: IChartEventFilterValue
+): boolean {
+  if (toPropertyText(propertyValue) === String(filterValue)) {
+    return true;
+  }
+  const hasNumber =
+    typeof propertyValue === 'number' || typeof filterValue === 'number';
+  return (
+    hasNumber && compareAsNumbers(propertyValue, filterValue, (a, b) => a === b)
+  );
+}
+
 export function matchEventFilters(
   payload: IServiceCreateEventPayload,
   filters: IChartEventFilter[],
@@ -109,17 +161,17 @@ export function matchEventFilters(
       return payload.profileId === payload.deviceId;
     }
 
-    const propertyValue = (
-      name.startsWith('properties.')
-        ? pathOr('', name.split('.'), payload)
-        : pathOr('', [name], payload)
-    ).trim();
+    const rawValue: unknown = path(
+      name.startsWith('properties.') ? name.split('.') : [name],
+      payload
+    );
+    const propertyValue = toPropertyText(rawValue);
 
     switch (operator) {
       case 'is':
-        return value.includes(propertyValue);
+        return value.some((val) => isSameValue(rawValue, val));
       case 'isNot':
-        return !value.includes(propertyValue);
+        return !value.some((val) => isSameValue(rawValue, val));
       case 'contains':
         return value.some((val) => propertyValue.includes(String(val)));
       case 'doesNotContain':
@@ -137,19 +189,31 @@ export function matchEventFilters(
       case 'isNotNull':
         return propertyValue !== '';
       case 'gt':
-        return value.some((val) => Number(propertyValue) > Number(val));
+        return value.some((val) =>
+          compareAsNumbers(rawValue, val, (a, b) => a > b)
+        );
       case 'lt':
-        return value.some((val) => Number(propertyValue) < Number(val));
+        return value.some((val) =>
+          compareAsNumbers(rawValue, val, (a, b) => a < b)
+        );
       case 'gte':
-        return value.some((val) => Number(propertyValue) >= Number(val));
+        return value.some((val) =>
+          compareAsNumbers(rawValue, val, (a, b) => a >= b)
+        );
       case 'lte':
-        return value.some((val) => Number(propertyValue) <= Number(val));
+        return value.some((val) =>
+          compareAsNumbers(rawValue, val, (a, b) => a <= b)
+        );
       default:
         return false;
     }
   });
 }
 
+/**
+ * A filter that throws counts as not matching: ingest runs project filters
+ * through here, and an error would cost the event.
+ */
 export function matchEvent(
   payload: IServiceCreateEventPayload,
   chartEvent: IChartEvent,
@@ -159,11 +223,15 @@ export function matchEvent(
     return false;
   }
 
-  if (chartEvent.filters.length > 0) {
+  try {
     return matchEventFilters(payload, chartEvent.filters, logger);
+  } catch (error) {
+    logger?.error(
+      { err: error, projectId: payload.projectId, event: payload.name },
+      'Event filter failed, treating it as non-matching'
+    );
+    return false;
   }
-
-  return true;
 }
 
 const isFunnelRule = (rule: INotificationRuleCached) =>
