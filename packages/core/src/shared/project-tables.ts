@@ -4,7 +4,12 @@ export interface ProjectTable {
   name: string;
   isMaterializedView: boolean;
   /** Columns that tie a row to one person. Empty when none does. */
-  personColumns: { profileId?: string; sessionId?: string };
+  personColumns: {
+    profileId?: string;
+    sessionId?: string;
+    /** An array that holds the ids of several people. */
+    profileIds?: string;
+  };
 }
 
 /**
@@ -84,7 +89,7 @@ export const PROJECT_TABLES: readonly ProjectTable[] = [
   {
     name: TABLE_NAMES.cohort_metadata,
     isMaterializedView: false,
-    personColumns: {},
+    personColumns: { profileIds: 'sample_profiles' },
   },
   {
     name: TABLE_NAMES.groups,

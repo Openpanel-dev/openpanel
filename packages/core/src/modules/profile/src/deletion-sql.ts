@@ -187,12 +187,18 @@ export function sessionRows(
   return isSessionTable ? rows : sql`${rows} AND ${isAnonymous}`;
 }
 
-/** Cohorts keep a sample of member ids beside the count; both are recomputed. */
-export function cohortSampleRows({
-  projectId,
-  profiles,
-}: DeletionBatch): SqlFragment {
-  return sql`${inProject(projectId)} AND hasAny(sample_profiles, ${sql.array('String', [...profiles.keys()])})`;
+/**
+ * The rows of `table` that list a person of the batch among others. Only cohort
+ * metadata does, and that is recomputed with its count.
+ */
+export function profileListRows(
+  table: ProjectTable,
+  { projectId, profiles }: DeletionBatch
+): SqlFragment | null {
+  const column = table.personColumns.profileIds;
+  return column
+    ? sql`${inProject(projectId)} AND hasAny(${sql.id(column)}, ${sql.array('String', [...profiles.keys()])})`
+    : null;
 }
 
 // As text: a UInt64 does not survive the trip through a JavaScript number.

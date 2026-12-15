@@ -60,14 +60,22 @@ describe('PROJECT_TABLES', () => {
 
   it('names the materialized views and person columns the schema has', () => {
     for (const { name, isMaterializedView, personColumns } of liveTables) {
-      const { profileId, sessionId } = personColumns;
+      const { profileId, sessionId, profileIds } = personColumns;
       const table = schema.get(name);
       const isReadableId = (column: string) =>
         table?.columns.get(column) === 'String';
 
       expect(table?.isMaterializedView, name).toBe(isMaterializedView);
-      for (const column of Object.values(personColumns)) {
-        expect(isReadableId(column), `${name}.${column}`).toBe(true);
+      for (const column of [profileId, sessionId]) {
+        if (column) {
+          expect(isReadableId(column), `${name}.${column}`).toBe(true);
+        }
+      }
+      expect(table?.columns.has('sample_profiles'), name).toBe(
+        profileIds === 'sample_profiles'
+      );
+      if (profileIds) {
+        expect(table?.columns.get(profileIds), name).toBe('Array');
       }
       if (isReadableId('profile_id')) {
         expect(profileId, name).toBe('profile_id');

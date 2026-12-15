@@ -22,9 +22,9 @@ import { suppressSessionEnd } from '../session/src/session-end';
 import {
   type CutoffById,
   candidateSessionsQuery,
-  cohortSampleRows,
   type DeletionBatch,
   type DeletionPass,
+  profileListRows,
   profileRows,
   propertyValueRows,
   returnedProfilesQuery,
@@ -220,10 +220,6 @@ export function createProfileDeletionService(
       if (name !== TABLE_NAMES.sessions && name !== TABLE_NAMES.profiles) {
         await deleteFromTable(name, batch, cutoffs, tables);
       }
-    }
-    const cohortMetadata = tables.get(TABLE_NAMES.cohort_metadata);
-    if (cohortMetadata) {
-      await deleteRows(deps, cohortMetadata, cohortSampleRows(batch));
     }
     await deleteNotifications(projectId, profiles, cutoffs);
 
@@ -455,9 +451,13 @@ export function createProfileDeletionService(
     if (!(storage && table)) {
       return;
     }
-    const byProfile = profileRows(table, batch);
-    if (byProfile) {
-      await deleteRows(deps, storage, byProfile, timeoutMs);
+    for (const rows of [
+      profileRows(table, batch),
+      profileListRows(table, batch),
+    ]) {
+      if (rows) {
+        await deleteRows(deps, storage, rows, timeoutMs);
+      }
     }
     for (const sessions of chunkSessions(cutoffs)) {
       const bySession = sessionRows(table, batch.projectId, sessions);
