@@ -28,6 +28,8 @@ const PREV_LINE_COLOR = 'oklch(from var(--foreground) l c h / 0.4)';
 // Room for sub-cent cost ticks such as "$0.005".
 const Y_AXIS_WIDTH = 52;
 
+const formatPercent = (value: number) => `${value.toFixed(1)}%`;
+
 interface MetricDefinition {
   key: AiMetricKey;
   title: string;
@@ -80,6 +82,20 @@ const METRICS: MetricDefinition[] = [
     format: formatTokens,
   },
   {
+    key: 'cacheReadTokens',
+    title: 'Cached tokens',
+    unit: '',
+    inverted: false,
+    format: formatTokens,
+  },
+  {
+    key: 'cacheHitRate',
+    title: 'Cache hit rate',
+    unit: '%',
+    inverted: false,
+    format: formatPercent,
+  },
+  {
     key: 'p95LatencyMs',
     title: 'Latency p95',
     unit: 'ms',
@@ -91,7 +107,7 @@ const METRICS: MetricDefinition[] = [
     title: 'Error rate',
     unit: '%',
     inverted: true,
-    format: (value) => `${value.toFixed(1)}%`,
+    format: formatPercent,
   },
 ];
 
@@ -133,7 +149,7 @@ export function AiMetrics({ projectId }: { projectId: string }) {
 
   return (
     <div className="col-span-6">
-      <div className="card mb-2 grid grid-cols-2 overflow-hidden rounded-md md:grid-cols-4">
+      <div className="card mb-2 grid grid-cols-2 overflow-hidden rounded-md xl:grid-cols-5">
         {METRICS.map((metric, index) => (
           <OverviewMetricCard
             active={index === activeIndex}
@@ -156,7 +172,7 @@ export function AiMetrics({ projectId }: { projectId: string }) {
         ))}
       </div>
       <div className="card p-4">
-        <div className="row -mt-1 items-center justify-between">
+        <div className="row -mt-1 min-h-8 items-center justify-between">
           <div className="font-medium text-3xs text-muted-foreground uppercase tracking-wider">
             {active.title}
           </div>
