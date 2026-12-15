@@ -1,10 +1,11 @@
 import {
   getCohortIds,
   type IChartEventFilter,
-  operators,
+  operatorsShort,
 } from '@openpanel/core/modules/report/report.constants';
 import { FilterIcon, X } from 'lucide-react';
 import type { Options as NuqsOptions } from 'nuqs';
+import { formatFilterValues } from '@/components/report/sidebar/filters/numeric-filter';
 import type { PropertiesComboboxCategory } from '@/components/report/sidebar/PropertiesCombobox';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -65,10 +66,7 @@ function formatFilterValue(filter: IChartEventFilter): string {
       typeof v === 'boolean' ? v : String(v).toLowerCase() === 'true';
     return truthy ? 'Yes' : 'No';
   }
-  return filter.value
-    .filter((v) => v !== null && v !== undefined && v !== '')
-    .map(String)
-    .join(', ');
+  return formatFilterValues(filter);
 }
 
 export function TableFilterPills({
@@ -140,7 +138,7 @@ export function TableFilterPills({
               onClick={openSheet}
               type="button"
             >
-              {operators[filter.operator] ?? filter.operator}
+              {operatorsShort[filter.operator] ?? filter.operator}
             </button>
             {valueText && (
               <button
@@ -193,7 +191,7 @@ export function ReadOnlyFilterPills({
           >
             <span className="px-2">{humanizeFilterName(filter.name)}</span>
             <span className="px-2 lowercase opacity-50">
-              {operators[filter.operator] ?? filter.operator}
+              {operatorsShort[filter.operator] ?? filter.operator}
             </span>
             {valueText && (
               <span className="max-w-40 truncate px-2 font-semibold">

@@ -311,6 +311,29 @@ describe('buildFilterWhere sibling branches', () => {
     ]);
     expect(where.f0).toBe("((toFloat64(duration) > toFloat64('10')))");
   });
+
+  it.each([
+    'duration',
+    'event_count',
+    'screen_view_count',
+    'revenue',
+  ])('compares session.%s as a number', (column) => {
+    for (const [operator, symbol] of [
+      ['gt', '>'],
+      ['gte', '>='],
+      ['lt', '<'],
+      ['lte', '<='],
+      ['is', '='],
+      ['isNot', '!='],
+    ] as const) {
+      const where = build('sessions', [
+        filter({ name: `session.${column}`, operator, value: ['2000'] }),
+      ]);
+      expect(where.f0).toBe(
+        `((toFloat64(${column}) ${symbol} toFloat64('2000')))`
+      );
+    }
+  });
 });
 
 /** Blank out everything inside parentheses so only top-level text is left. */
