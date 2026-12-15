@@ -262,6 +262,17 @@ describe('getChartSql', () => {
       expect(limit).toBe((MAX_SERIES + 1) * touchedMonths + 1);
     });
 
+    it('leaves room for the hour that repeats when clocks go back', async () => {
+      const limit = await limitOf({
+        interval: 'hour',
+        timezone: 'America/New_York',
+        startDate: '2026-11-01 00:59:00',
+        endDate: '2026-11-01 02:58:59',
+      });
+      const touchedHours = 4; // 00, 01 EDT, 01 EST, 02
+      expect(limit).toBeGreaterThan(MAX_SERIES * touchedHours);
+    });
+
     it('never exceeds the point budget', async () => {
       expect(await limitOf({ interval: 'hour' })).toBe(MAX_SERIES_POINTS + 1);
     });

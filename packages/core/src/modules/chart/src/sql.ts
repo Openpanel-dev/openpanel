@@ -564,6 +564,15 @@ function intervalBucket(
   }
 }
 
+// When clocks go back an hour repeats, which a count of the local range misses.
+const REPEATED_HOUR_BUCKETS: Record<IInterval, number> = {
+  minute: 60,
+  hour: 1,
+  day: 0,
+  week: 0,
+  month: 0,
+};
+
 /**
  * LIMIT of a breakdown series: one row past the most a chartable result can
  * have, so a result that reaches it is too large (`assertCompleteSeriesRows`).
@@ -578,7 +587,10 @@ export function seriesRowLimit({
   }
   // A range can straddle one bucket more than its length: a week can touch
   // two months.
-  const buckets = countTimeBuckets({ startDate, endDate, interval }) + 1;
+  const buckets =
+    countTimeBuckets({ startDate, endDate, interval }) +
+    1 +
+    REPEATED_HOUR_BUCKETS[interval];
   // Fill rows add at most one row per bucket, like one more series.
   return Math.min(MAX_SERIES_POINTS, (MAX_SERIES + 1) * buckets) + 1;
 }
