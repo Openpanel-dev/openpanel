@@ -7,6 +7,7 @@ import type {
 } from '@openpanel/core/modules/report/report.constants';
 import { getOperatorsForType } from '@openpanel/core/modules/report/report.constants';
 import { FilterIcon, XIcon } from 'lucide-react';
+import { useId } from 'react';
 import { changeEvent } from '../../reportSlice';
 import {
   getNumericFilterField,
@@ -213,6 +214,7 @@ export function PureFilterItem({
   error,
 }: PureFilterProps) {
   const { projectId } = useAppParams();
+  const errorId = useId();
 
   const isBooleanSessionFilter = filter.name === 'session.is_bounce';
   const isPerformedEventFilter = filter.name === 'session.performed_event';
@@ -331,6 +333,7 @@ export function PureFilterItem({
 
     return (
       <InputEnter
+        aria-invalid={!!(valueError || error)}
         error={valueError}
         immediate={immediateInput}
         onChangeValue={(value) => changeFilterValue([value])}
@@ -369,11 +372,17 @@ export function PureFilterItem({
           type={filter.type}
           value={filter.operator}
         />
-        <div className="min-w-40 flex-1">{renderValueControl()}</div>
+        <fieldset
+          aria-describedby={error ? errorId : undefined}
+          aria-label={`${filter.name} value`}
+          className="min-w-40 flex-1"
+        >
+          {renderValueControl()}
+        </fieldset>
       </div>
       {valueError && <p className="text-destructive text-xs">{valueError}</p>}
       {error && (
-        <p className="text-destructive text-xs" role="alert">
+        <p className="text-destructive text-xs" id={errorId} role="alert">
           {error}
         </p>
       )}

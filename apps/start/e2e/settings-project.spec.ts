@@ -270,6 +270,12 @@ test.describe('events', () => {
       await saveButton(page).click();
       const error = page.getByText('Enter a value for the "path" filter');
       await expect(error).toBeVisible();
+      await expect(value).toHaveAttribute('aria-invalid', 'true');
+      await expect(
+        page.getByRole('group', { name: 'path value' })
+      ).toHaveAccessibleDescription(
+        'Enter a value for the "path" filter, or remove it'
+      );
       await expect(
         page.getByText('Not saved. Filters without a value: path')
       ).toBeVisible();
