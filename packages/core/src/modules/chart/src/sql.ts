@@ -49,6 +49,7 @@ import {
   profileIdsInWindow,
   profilePropertiesCteSelect,
   selectsPropertyArray,
+  transformPropertyKey,
 } from './field-resolution';
 import {
   filterReadsProfileJoin,
@@ -854,13 +855,19 @@ export function eventPropertyKeysQuery(
   return sql`SELECT distinct property_key, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)}${optionalEventNames(eventNames)} GROUP BY property_key ORDER BY created_at DESC, property_key ASC LIMIT ${sql.uint64(limit)}`;
 }
 
+function propertyKeyMatch(property: string): SqlFragment {
+  return selectsPropertyArray(property)
+    ? sql`property_key LIKE ${sql.string(transformPropertyKey(property))}`
+    : sql`property_key = ${sql.string(property.replace(/^properties\./, ''))}`;
+}
+
 export function eventPropertyValuesQuery(
   projectId: string,
-  propertyKey: string,
+  property: string,
   eventNames: string[],
   limit: number
 ): SqlFragment {
-  return sql`SELECT distinct property_value, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)} AND property_key = ${sql.string(propertyKey)}${optionalEventNames(eventNames)} GROUP BY property_value ORDER BY created_at DESC, property_value ASC LIMIT ${sql.uint64(limit)}`;
+  return sql`SELECT distinct property_value, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)} AND ${propertyKeyMatch(property)}${optionalEventNames(eventNames)} GROUP BY property_value ORDER BY created_at DESC, property_value ASC LIMIT ${sql.uint64(limit)}`;
 }
 
 /** Distinct values of a `profile.*` field straight off the profiles table. */

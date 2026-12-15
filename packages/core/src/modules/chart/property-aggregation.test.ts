@@ -3,7 +3,7 @@
  * pickers of a saved custom event, against seeded events.
  */
 
-import { afterAll, beforeAll, describe, expect, it, mock } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { createClient } from '@openpanel/db/src/clickhouse/client';
 import { TEST_CLICKHOUSE_URL } from '../../../../../test/databases';
 import type {
@@ -26,12 +26,6 @@ const clickhouseDate = (daysAgo: number) =>
     .toISOString()
     .slice(0, 19)
     .replace('T', ' ');
-
-const actualRedis = await import('@openpanel/redis');
-mock.module('@openpanel/redis', () => ({
-  ...actualRedis,
-  getCache: async <T>(_key: string, _ttl: number, fn: () => Promise<T>) => fn(),
-}));
 
 /** Numeric `cores` elements: 10, 20, 30, 40, 100, with events of uneven length. */
 const EVENTS: [
@@ -121,15 +115,20 @@ beforeAll(async () => {
   const deps = await testServiceDeps();
   service = createChartService(deps, testServices());
 
-  const customEvent = await deps.db.customEvent.create({
-    data: {
-      projectId: PROJECT_ID,
-      name: 'All snapshots',
-      items: [
-        { name: SNAPSHOT, filters: [] },
-        { name: DISK_SNAPSHOT, filters: [] },
-      ],
-    },
+  const { createCustomEventService } = await import(
+    '../custom-event/custom-event.service'
+  );
+  // Through the service: it clears the cached list an earlier run left behind.
+  const customEvent = await createCustomEventService(
+    deps,
+    testServices()
+  ).create({
+    projectId: PROJECT_ID,
+    name: 'All snapshots',
+    items: [
+      { name: SNAPSHOT, filters: [] },
+      { name: DISK_SNAPSHOT, filters: [] },
+    ],
   });
   customEventId = customEvent.id;
 
@@ -269,6 +268,17 @@ describe('pickers of a saved custom event', () => {
 
     expect(diskFree.values).toEqual(['77']);
     expect(country.values).toEqual(['SE']);
+  });
+
+  it('lists the values under every index of an array property', async () => {
+    const usage = await service.getChartPropertyValues({
+      ...reference(),
+      property: CORE_USAGE,
+    });
+
+    expect(usage.values.sort()).toEqual(
+      ['10', '100', '20', '30', '40', 'inf', 'n/a', 'nan'].sort()
+    );
   });
 
   it('does not resolve a custom event of another project', async () => {

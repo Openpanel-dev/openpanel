@@ -397,7 +397,7 @@ export async function getChartPropertyValues(
       deps,
       eventPropertyValuesQuery(
         projectId,
-        property.replace(/^properties\./, ''),
+        property,
         await storedEventNames(deps, input),
         deps.config.query.eventPropertyValueAutocompleteLimit ??
           DEFAULT_EVENT_PROPERTY_VALUE_AUTOCOMPLETE_LIMIT
