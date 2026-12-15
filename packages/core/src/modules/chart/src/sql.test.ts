@@ -236,6 +236,35 @@ describe('getChartSql', () => {
     await explain(rendered);
   });
 
+  describe('row limit of an aggregate chart', () => {
+    const limitOf = async (overrides: Partial<LooseAggregateInput>) => {
+      const rendered = await getAggregateChartSql({
+        event: event(),
+        breakdowns: [breakdown('path')],
+        ...base,
+        ...overrides,
+      });
+      await explain(rendered);
+      return Number(/LIMIT (\d+)$/.exec(rendered.text.trim())?.[1]);
+    };
+
+    it.each([
+      'event',
+      'one_event_per_user',
+    ] as const)('is one row past the series cap (%s)', async (segment) => {
+      expect(await limitOf({ event: event({ segment }) })).toBe(MAX_SERIES + 1);
+    });
+
+    it('keeps a smaller requested limit and caps a larger one', async () => {
+      expect(await limitOf({ limit: 10 })).toBe(10);
+      expect(await limitOf({ limit: MAX_SERIES * 2 })).toBe(MAX_SERIES + 1);
+    });
+
+    it('is absent without a breakdown', async () => {
+      expect(await limitOf({ breakdowns: [] })).toBeNaN();
+    });
+  });
+
   describe('row limit of a breakdown series', () => {
     const limitOf = async (overrides: Partial<LooseChartInput>) => {
       const rendered = await getChartSql({

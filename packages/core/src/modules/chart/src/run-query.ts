@@ -51,6 +51,57 @@ export async function runQuery<T extends object>(
   );
 }
 
+/**
+ * `runQuery` for a result that can be too large to hold: rows are read as they
+ * arrive, and an error thrown by `onRows` stops the read and the query.
+ */
+export async function runStreamedQuery<T extends object>(
+  deps: ServiceDeps,
+  statement: SqlFragment,
+  timezone: string | undefined,
+  onRows: (rows: T[]) => void
+): Promise<void> {
+  const start = Date.now();
+  const { query, query_params } = toStatement(statement);
+  const paramNames = Object.keys(query_params);
+  const result = await deps.ch.query({
+    query,
+    query_params: paramNames.length > 0 ? query_params : undefined,
+    clickhouse_settings: {
+      // This format carries no column types to parse quoted integers by.
+      output_format_json_quote_64bit_integers: 0,
+      ...(timezone ? { session_timezone: timezone } : {}),
+    },
+    format: 'JSONEachRow',
+  });
+
+  let rowCount = 0;
+  for await (const lines of result.stream()) {
+    // One parse per chunk is several times faster than one per row.
+    const rows: T[] = JSON.parse(
+      `[${lines.map((line) => line.text).join(',')}]`
+    );
+    rowCount += rows.length;
+    try {
+      onRows(rows);
+    } catch (error) {
+      // Cancels the query; just leaving the loop logs a connection error.
+      result.close();
+      throw error;
+    }
+  }
+
+  deps.logger.info(
+    {
+      query: cleanQuery(query),
+      queryParams: paramNames.length > 0 ? paramNames : undefined,
+      rows: rowCount,
+      elapsed: Date.now() - start,
+    },
+    'query info'
+  );
+}
+
 const NEWLINES = /\n/g;
 const WHITESPACE_RUNS = /\s+/g;
 

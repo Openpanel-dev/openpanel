@@ -22,6 +22,14 @@ export function assertCompleteSeriesRows(
   }
 }
 
+export function assertSeriesCount(seriesCount: number): void {
+  if (seriesCount > MAX_SERIES) {
+    throw new BadRequestError(
+      `The breakdown splits into more than ${MAX_SERIES} series, too many to chart. ${NARROW_BREAKDOWN_HINT}`
+    );
+  }
+}
+
 export interface ISerieDataItem {
   label_0: string | null | undefined;
   label_1?: string | null | undefined;
@@ -50,13 +58,25 @@ function labelIndex(key: string): number {
   return Number.parseInt(key.slice(LABEL_PREFIX.length), DECIMAL_RADIX);
 }
 
+/** The label columns, in order. A fill row carries fewer, so a real row is asked. */
+function labelKeysOf(data: ISerieDataItem[]): (keyof ISerieDataItem)[] {
+  const row = data.find((item) => item.label_0) ?? data[0] ?? {};
+  return Object.keys(row)
+    .filter((key) => key.startsWith(LABEL_PREFIX))
+    .sort((a, b) => labelIndex(a) - labelIndex(b)) as (keyof ISerieDataItem)[];
+}
+
 // An unset value keeps its slot as '' while a later label is set, so name[i]
 // is always label_i and the chart engine can map it back to breakdown i.
-function rowLabels(row: ISerieDataItem): string[] {
-  const labels = Object.entries(row)
-    .filter(([key]) => key.startsWith(LABEL_PREFIX))
-    .sort(([a], [b]) => labelIndex(a) - labelIndex(b))
-    .map(([, value]) => (typeof value === 'string' ? value : ''));
+function rowLabels(
+  row: ISerieDataItem,
+  labelKeys: (keyof ISerieDataItem)[]
+): string[] {
+  const labels: string[] = [];
+  for (const key of labelKeys) {
+    const value = row[key];
+    labels.push(typeof value === 'string' ? value : '');
+  }
   while (labels.length > 0 && labels.at(-1) === '') {
     labels.pop();
   }
@@ -66,23 +86,20 @@ function rowLabels(row: ISerieDataItem): string[] {
 export function groupByLabels(data: ISerieDataItem[]): GroupedResult[] {
   assertCompleteSeriesRows(data.length, MAX_SERIES_POINTS + 1);
 
+  const labelKeys = labelKeysOf(data);
   const groupedMap = new Map<string, GroupedResult>();
   const timestamps = new Set<string>();
   let seriesCount = 0;
   data.forEach((row) => {
     timestamps.add(row.date);
-    const labels = rowLabels(row);
+    const labels = rowLabels(row, labelKeys);
 
     const labelKey = labels.join(':::');
 
     if (!groupedMap.has(labelKey)) {
       // The fill rows' unnamed group is dropped below, so it isn't counted.
       seriesCount += labels.length > 0 ? 1 : 0;
-      if (seriesCount > MAX_SERIES) {
-        throw new BadRequestError(
-          `The breakdown splits into more than ${MAX_SERIES} series, too many to chart. ${NARROW_BREAKDOWN_HINT}`
-        );
-      }
+      assertSeriesCount(seriesCount);
       groupedMap.set(labelKey, {
         name: labels,
         data: [],
@@ -103,19 +120,12 @@ export function groupByLabels(data: ISerieDataItem[]): GroupedResult[] {
     );
   }
 
-  const result = Array.from(groupedMap.values()).map((group) => ({
-    ...group,
-    data: group.data.sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    ),
-  }));
-
   // Every group is padded to the full set of dates so all series share an
   // x-axis. A Map lookup instead of a `.find()` per date: that scan was
   // O(groups x dates x points), and a 12-month chart with three breakdowns
   // reaches 4,640 groups over 365 dates.
   const allDates = Array.from(timestamps);
-  return result
+  return Array.from(groupedMap.values())
     .filter((group) => group.name.length > 0)
     .map((group) => {
       const byDate = new Map(group.data.map((dp) => [dp.date, dp]));

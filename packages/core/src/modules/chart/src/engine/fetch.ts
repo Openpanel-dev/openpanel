@@ -3,7 +3,9 @@ import { stripFixedStringPadding } from '../../../../shared/ch-fixed-string';
 import type { ISerieDataItem } from '../../../../shared/group-by-labels';
 import {
   assertCompleteSeriesRows,
+  assertSeriesCount,
   groupByLabels,
+  MAX_SERIES,
 } from '../../../../shared/group-by-labels';
 import type {
   IChartBreakdown,
@@ -16,8 +18,12 @@ import {
   perUserBucketKind,
 } from '../../../report/report.constants';
 import { mapWithConcurrency } from '../concurrency';
-import { runQuery } from '../run-query';
-import { type DistributionBinRange, seriesRowLimit } from '../sql';
+import { runQuery, runStreamedQuery } from '../run-query';
+import {
+  AGGREGATE_ROW_LIMIT,
+  type DistributionBinRange,
+  seriesRowLimit,
+} from '../sql';
 import {
   getAggregateChartSql,
   getChartSql,
@@ -45,6 +51,45 @@ function runChartQuery(
   timezone: string
 ): Promise<ISerieDataItem[]> {
   return runQuery<ISerieDataItem>(deps, statement, timezone);
+}
+
+function seriesKey({ label_1, label_2, label_3 }: ISerieDataItem): string {
+  const isSingleBreakdown = label_2 === undefined;
+  return isSingleBreakdown
+    ? (label_1 ?? '')
+    : `${label_1 ?? ''}:::${label_2 ?? ''}:::${label_3 ?? ''}`;
+}
+
+/**
+ * Rows of a time series with breakdowns, read only until they hold more series
+ * than a chart can have: the rest could be millions.
+ */
+async function runBreakdownQuery(
+  deps: ServiceDeps,
+  statement: Awaited<ReturnType<typeof getChartSql>>,
+  timezone: string
+): Promise<ISerieDataItem[]> {
+  const rows: ISerieDataItem[] = [];
+  const series = new Set<string>();
+  let countedRows = 0;
+  await runStreamedQuery<ISerieDataItem>(deps, statement, timezone, (chunk) => {
+    for (const row of chunk) {
+      rows.push(row);
+    }
+    // Up to the cap there can't be too many series, so most charts skip the count.
+    if (rows.length <= MAX_SERIES) {
+      return;
+    }
+    for (; countedRows < rows.length; countedRows++) {
+      const row = rows[countedRows]!;
+      const isFillRow = !row.label_0;
+      if (!isFillRow) {
+        series.add(seriesKey(row));
+      }
+    }
+    assertSeriesCount(series.size);
+  });
+  return rows;
 }
 
 function breakdownFilters(
@@ -99,14 +144,19 @@ function readableLabels(row: ISerieDataItem): ISerieDataItem {
       total_count: row.total_count,
     };
   }
-  const labels: Partial<ISerieDataItem> = {};
+  // Most rows have nothing to strip, and a copy of each would double a large result.
+  let readable = row;
   for (const key of BREAKDOWN_LABEL_KEYS) {
     const value = row[key];
-    if (typeof value === 'string') {
-      labels[key] = stripFixedStringPadding(value);
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const label = stripFixedStringPadding(value);
+    if (label !== value) {
+      readable = { ...readable, [key]: label };
     }
   }
-  return { ...row, ...labels };
+  return readable;
 }
 
 /**
@@ -286,15 +336,14 @@ export async function fetch(
       const event = definition as EventDefinition;
       const queryInput = { ...seriesQueryInput(plan, event), binRange };
 
-      let rows = await runChartQuery(
-        deps,
-        await getChartSql(deps, queryInput),
-        plan.timezone
-      );
-      const isLimited =
+      const isCapped =
         plan.input.breakdowns.length > 0 &&
         plan.input.chartType !== 'distribution';
-      if (isLimited) {
+      const statement = await getChartSql(deps, queryInput);
+      let rows = isCapped
+        ? await runBreakdownQuery(deps, statement, plan.timezone)
+        : await runChartQuery(deps, statement, plan.timezone);
+      if (isCapped) {
         assertCompleteSeriesRows(rows.length, seriesRowLimit(queryInput));
       }
       // Nothing matched the breakdown: fall back to the plain series.
@@ -360,6 +409,9 @@ export async function fetchAggregate(
         await getAggregateChartSql(deps, queryInput),
         timezone
       );
+      if (normalized.breakdowns.length > 0) {
+        assertCompleteSeriesRows(rows.length, AGGREGATE_ROW_LIMIT);
+      }
       if (rows.length === 0 && normalized.breakdowns.length > 0) {
         rows = await runChartQuery(
           deps,
