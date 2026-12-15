@@ -55,6 +55,11 @@ const DOCUMENTED_MANAGE_ROUTES = [
   ['POST', '/manage/references'],
   ['PATCH', '/manage/references/r1'],
   ['DELETE', '/manage/references/r1'],
+  ['DELETE', '/manage/projects/p1/profiles/u1'],
+  [
+    'GET',
+    '/manage/projects/p1/profile-deletions/0193e7a2-0000-7000-8000-000000000000',
+  ],
   ['GET', '/manage/projects/p1/dashboards'],
   ['GET', '/manage/projects/p1/dashboards/d1/reports'],
 ] as const;

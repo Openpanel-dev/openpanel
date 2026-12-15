@@ -158,6 +158,26 @@ export class SessionBuffer extends BaseBuffer {
   }
 
   /**
+   * Drops the queued rows of deleted sessions, both signs of every version. A
+   * row that started after the session's cut-off is a returning visitor's: the
+   * session id is derived from the device and the time, so it can come back.
+   */
+  async removeQueuedSessions(
+    projectId: string,
+    cutoffBySession: ReadonlyMap<string, Date>
+  ): Promise<void> {
+    await this.removeQueued((line) => {
+      const row = getSafeJson<IClickhouseSession>(line);
+      const cutoff = row && cutoffBySession.get(row.id);
+      return Boolean(
+        cutoff &&
+          row.project_id === projectId &&
+          fromClickhouseDate(row.created_at) <= cutoff
+      );
+    });
+  }
+
+  /**
    * Ingest one event into the session lifecycle. Returns the action taken so
    * the caller can drive session_start / session_end event emission —
    * `session_start` / `session_end` events themselves are skipped here, since

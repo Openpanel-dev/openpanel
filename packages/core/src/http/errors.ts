@@ -8,6 +8,7 @@
 import { Elysia } from 'elysia';
 import type { AppDeps } from '../context';
 import { HttpError, normalizeError } from '../shared/errors';
+import { redactPath } from '../shared/sanitize-url';
 import { requestContext } from './context';
 
 const RATE_LIMITED_STATUS = 429;
@@ -73,7 +74,7 @@ export function errorHandler(deps: AppDeps, options: ErrorHandlerOptions) {
             : 'request error';
         const req = {
           id: ctx?.requestId,
-          url: path,
+          url: redactPath(path),
           method: request.method,
           headers: Object.fromEntries(request.headers),
         };

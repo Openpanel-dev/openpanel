@@ -1,0 +1,699 @@
+// Deletes people from a real ClickHouse, Postgres and Redis, with data that came
+// in through the real buffers, and then searches every table for what is left.
+
+import '../../../test/redis-without-worker';
+
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  setSystemTime,
+} from 'bun:test';
+import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import { bufferDepsWithCh } from '../../../test/buffer-fixtures';
+import { testCoreConfig } from '../../../test/config-fixture';
+import {
+  type CapturedLogger,
+  capturingLogger,
+} from '../../../test/rpc-fixtures';
+import { testServiceDeps, testServices } from '../../../test/service-deps';
+import type { Buffers } from '../../buffers/create-buffers';
+import type { ServiceDeps } from '../../services';
+import { formatClickhouseDate } from '../../shared/ch-dates';
+import { createEvent } from '../event/event.service';
+import { createProfileDeletionService } from './profile-deletion.service';
+
+const ORGANIZATION_ID = 'profile-deletion-org';
+const PROJECT_PREFIX = 'profile-deletion-';
+const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const TEST_TIMEOUT_MS = 120_000;
+const IS_CLUSTERED = process.env.CLICKHOUSE_CLUSTER === 'true';
+
+const GONE = 'person-gone';
+const GONE_EMAIL = 'gone@example.test';
+const GONE_AGAIN = 'person-gone-too';
+const KEPT = 'person-kept';
+const KEPT_EMAIL = 'kept@example.test';
+const DEVICE = 'device-shared';
+
+let deps: ServiceDeps;
+let buffers: Buffers;
+let logger: CapturedLogger;
+let projectId: string;
+let now: Date;
+
+const service = () => createProfileDeletionService(deps, testServices());
+const ago = (ms: number) => new Date(now.getTime() - ms);
+
+beforeAll(async () => {
+  const { bootstrapTestDatabases } = await import(
+    '../../../../../test/bootstrap-databases'
+  );
+  await bootstrapTestDatabases();
+  const { ch } = await import('@openpanel/db/src/clickhouse/client');
+  const { createBuffers } = await import('../../buffers/create-buffers');
+  const config = testCoreConfig({ clickhouseClustered: IS_CLUSTERED });
+  buffers = createBuffers(bufferDepsWithCh(ch, config));
+  logger = capturingLogger();
+  deps = await testServiceDeps({ buffers, config, logger });
+  await deps.db.organization.upsert({
+    where: { id: ORGANIZATION_ID },
+    create: { id: ORGANIZATION_ID, name: 'Profile deletion' },
+    update: {},
+  });
+}, TEST_TIMEOUT_MS);
+
+beforeEach(async () => {
+  now = new Date();
+  projectId = `${PROJECT_PREFIX}${crypto.randomUUID()}`;
+  await deps.db.project.create({
+    data: { id: projectId, name: projectId, organizationId: ORGANIZATION_ID },
+  });
+});
+
+afterEach(async () => {
+  setSystemTime();
+  logger.lines.length = 0;
+  await deps.db.project.deleteMany({ where: { id: projectId } });
+});
+
+afterAll(async () => {
+  for (const table of [
+    'events',
+    'sessions',
+    'profiles',
+    'ai_events',
+    'session_replay_chunks',
+    'cohort_members',
+    'cohort_metadata',
+    'profile_aliases',
+  ]) {
+    await deps.ch.command({
+      query: `DELETE FROM ${table}${IS_CLUSTERED ? "_replicated ON CLUSTER '{cluster}'" : ''} WHERE startsWith(project_id, '${PROJECT_PREFIX}')`,
+    });
+  }
+  await deps.db.organization.deleteMany({ where: { id: ORGANIZATION_ID } });
+});
+
+interface Visit {
+  sessionId: string;
+  at: Date;
+  profileId?: string;
+  deviceId?: string;
+  name?: string;
+  properties?: Record<string, string>;
+}
+
+/** One event the way ingest stores it: the session, then the event. */
+async function visit({
+  sessionId,
+  at,
+  profileId = '',
+  deviceId = DEVICE,
+  name = 'screen_view',
+  properties = {},
+}: Visit) {
+  const payload = {
+    name,
+    projectId,
+    deviceId,
+    sessionId,
+    profileId,
+    properties,
+    createdAt: at,
+    groups: [],
+    path: '/home',
+    origin: 'https://example.test',
+  } as unknown as Parameters<typeof createEvent>[1];
+  await buffers.session.ingest(payload);
+  await createEvent(deps, payload);
+}
+
+async function identify(id: string, email: string, at: Date) {
+  await buffers.profile.add({
+    id,
+    project_id: projectId,
+    first_name: 'First',
+    last_name: 'Last',
+    email,
+    avatar: '',
+    properties: {},
+    is_external: true,
+    created_at: formatClickhouseDate(at),
+    last_seen_at: formatClickhouseDate(at),
+    groups: [],
+  });
+}
+
+async function replay(sessionId: string, at: Date) {
+  await buffers.replay.add({
+    project_id: projectId,
+    session_id: sessionId,
+    chunk_index: 0,
+    started_at: formatClickhouseDate(at),
+    ended_at: formatClickhouseDate(at),
+    events_count: 1,
+    is_full_snapshot: true,
+    payload: '[]',
+  });
+}
+
+async function aiEvent(profileId: string, sessionId: string, at: Date) {
+  await buffers.aiEvent.add({
+    id: crypto.randomUUID(),
+    project_id: projectId,
+    type: 'generation',
+    input: `question from ${profileId}`,
+    profile_id: profileId,
+    device_id: DEVICE,
+    session_id: sessionId,
+    properties: {},
+    groups: [],
+    created_at: formatClickhouseDate(at),
+  } as unknown as Parameters<typeof buffers.aiEvent.add>[0]);
+}
+
+async function insert(table: string, row: Record<string, unknown>) {
+  await deps.ch.insert({
+    table,
+    values: [{ project_id: projectId, ...row }],
+    format: 'JSONEachRow',
+  });
+}
+
+async function flush() {
+  await buffers.event.flush();
+  for (const buffer of [
+    buffers.event,
+    buffers.session,
+    buffers.profile,
+    buffers.replay,
+    buffers.aiEvent,
+  ]) {
+    await buffer.tryFlush();
+  }
+  // An insert into a Distributed table reaches its shard a moment later.
+  for (const table of IS_CLUSTERED ? ['events', 'sessions', 'profiles'] : []) {
+    await deps.ch.command({ query: `SYSTEM FLUSH DISTRIBUTED ${table}` });
+  }
+}
+
+async function select<T>(query: SqlFragment): Promise<T[]> {
+  const result = await deps.ch.query({
+    ...query.toStatement(),
+    format: 'JSONEachRow',
+  });
+  return (await result.json()) as T[];
+}
+
+/** Every table that stores rows, so also what a view keeps its rows in. */
+async function storageTables(): Promise<string[]> {
+  const rows = await select<{ table: string }>(sql`
+    SELECT table FROM system.columns
+    WHERE database = currentDatabase() AND name = 'project_id'
+      AND (database, table) IN (
+        SELECT database, name FROM system.tables WHERE engine LIKE '%MergeTree'
+      )
+  `);
+  return rows.map((row) => row.table);
+}
+
+/** Tables, on any replica, with a row of the project that contains the text. */
+async function tablesHolding(needle: string): Promise<string[]> {
+  const holding: string[] = [];
+  for (const name of await storageTables()) {
+    const source = IS_CLUSTERED
+      ? sql`clusterAllReplicas('{cluster}', currentDatabase(), ${sql.identifier(name)})`
+      : sql`${sql.identifier(name)}`;
+    const [row] = await select<{ rows: string }>(sql`
+      SELECT count() AS rows FROM ${source}
+      WHERE project_id = ${sql.string(projectId)}
+        AND position(formatRow('RowBinary', *), ${sql.string(needle)}) > 0
+    `);
+    if (Number(row?.rows) > 0) {
+      holding.push(name);
+    }
+  }
+  return holding;
+}
+
+async function eventCount(where: SqlFragment): Promise<number> {
+  const [row] = await select<{ count: string }>(sql`
+    SELECT count() AS count FROM events
+    WHERE project_id = ${sql.string(projectId)} AND ${where}
+  `);
+  return Number(row?.count);
+}
+
+/** `sum(sign)` is negative once a cancelling row has lost its partner. */
+async function sessionSigns(): Promise<Record<string, number>> {
+  const rows = await select<{ id: string; signs: string }>(sql`
+    SELECT id, sum(sign) AS signs FROM sessions
+    WHERE project_id = ${sql.string(projectId)} GROUP BY id
+  `);
+  return Object.fromEntries(rows.map((row) => [row.id, Number(row.signs)]));
+}
+
+async function profileEmails(): Promise<Record<string, string>> {
+  const rows = await select<{ id: string; email: string }>(sql`
+    SELECT id, email FROM profiles FINAL
+    WHERE project_id = ${sql.string(projectId)}
+  `);
+  return Object.fromEntries(rows.map((row) => [row.id, row.email]));
+}
+
+/** A read can reach a replica that has not fetched the latest rows yet. */
+async function eventually(isTrue: () => Promise<boolean>): Promise<boolean> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    if (await isTrue()) {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return false;
+}
+
+async function runSecondPass() {
+  setSystemTime(new Date(Date.now() + 25 * HOUR_MS));
+  await service().runDue();
+  setSystemTime();
+}
+
+async function statusOf(id: string) {
+  return (await service().get(projectId, id))?.status;
+}
+
+/**
+ * Two people log in on one device, each in a session of their own that starts
+ * anonymous, and someone who never logs in uses it too.
+ */
+async function seedSharedDevice() {
+  await visit({ sessionId: 'session-gone', at: ago(5 * HOUR_MS) });
+  await visit({
+    sessionId: 'session-gone',
+    profileId: GONE,
+    name: 'signup',
+    at: ago(5 * HOUR_MS - MINUTE_MS),
+    properties: { contact: GONE_EMAIL, plan: 'pro' },
+  });
+  await visit({ sessionId: 'session-anonymous', at: ago(4 * HOUR_MS) });
+  await visit({ sessionId: 'session-kept', at: ago(3 * HOUR_MS) });
+  await visit({
+    sessionId: 'session-kept',
+    profileId: KEPT,
+    name: 'signup',
+    at: ago(3 * HOUR_MS - MINUTE_MS),
+    properties: { contact: KEPT_EMAIL, plan: 'pro' },
+  });
+  await identify(GONE, GONE_EMAIL, ago(5 * HOUR_MS));
+  await identify(KEPT, KEPT_EMAIL, ago(3 * HOUR_MS));
+  for (const [person, sessionId] of [
+    [GONE, 'session-gone'],
+    [KEPT, 'session-kept'],
+  ] as const) {
+    await replay(sessionId, ago(3 * HOUR_MS));
+    await aiEvent(person, sessionId, ago(3 * HOUR_MS));
+    await insert('cohort_members', {
+      cohort_id: 'cohort',
+      profile_id: person,
+    });
+    await insert('profile_aliases', {
+      alias: `alias-${person}`,
+      profile_id: person,
+    });
+    await deps.db.notification.create({
+      data: {
+        projectId,
+        title: 'Signup',
+        message: '',
+        payload: {
+          type: 'event',
+          event: {
+            profileId: person,
+            deviceId: DEVICE,
+            sessionId,
+            createdAt: ago(3 * HOUR_MS).toISOString(),
+          },
+        } as never,
+      },
+    });
+  }
+  await insert('cohort_metadata', {
+    cohort_id: 'cohort',
+    member_count: 2,
+    last_computed_at: formatClickhouseDate(now),
+    sample_profiles: [GONE, KEPT],
+  });
+}
+
+/** Where the deleted person can still be found, our own log included. */
+async function traces() {
+  const live = await buffers.session.getExistingSession({
+    projectId,
+    profileId: GONE,
+  });
+  const log = JSON.stringify(logger.lines);
+  return {
+    isLogged: [GONE, GONE_EMAIL, 'session-gone'].some((text) =>
+      log.includes(text)
+    ),
+    id: await tablesHolding(GONE),
+    email: await tablesHolding(GONE_EMAIL),
+    session: await tablesHolding('session-gone'),
+    isLive: live?.profile_id === GONE,
+  };
+}
+
+const NO_TRACES = {
+  isLogged: false,
+  id: [],
+  email: [],
+  session: [],
+  isLive: false,
+};
+
+async function others() {
+  const notifications = await deps.db.notification.findMany({
+    where: { projectId },
+  });
+  const isInAView = (tables: string[]) =>
+    tables.some((name) => name.startsWith('.inner'));
+  return {
+    sessionSigns: await sessionSigns(),
+    keptEvents: await eventCount(sql`session_id = 'session-kept'`),
+    anonymousEvents: await eventCount(sql`session_id = 'session-anonymous'`),
+    keptEmail: (await profileEmails())[KEPT],
+    hasOwnPropertyValue: isInAView(await tablesHolding(KEPT_EMAIL)),
+    hasSharedPropertyValue: isInAView(await tablesHolding('pro')),
+    notifiedPeople: notifications.map(
+      ({ payload }) =>
+        (payload as unknown as { event: { profileId: string } }).event.profileId
+    ),
+  };
+}
+
+const OTHERS_UNTOUCHED = {
+  sessionSigns: { 'session-anonymous': 1, 'session-kept': 1 },
+  keptEvents: 2,
+  anonymousEvents: 1,
+  keptEmail: KEPT_EMAIL,
+  hasOwnPropertyValue: true,
+  hasSharedPropertyValue: true,
+  notifiedPeople: [KEPT],
+};
+
+describe('profile deletion', () => {
+  it(
+    'removes one of two people on a shared device from every table',
+    async () => {
+      await seedSharedDevice();
+      await flush();
+      expect((await tablesHolding(GONE)).length).toBeGreaterThan(6);
+      expect((await tablesHolding(GONE_EMAIL)).length).toBeGreaterThan(3);
+
+      const { id } = await service().request(projectId, GONE);
+      await service().runDue();
+
+      expect(await statusOf(id)).toBe('hidden');
+      expect(await traces()).toEqual(NO_TRACES);
+      expect(await others()).toEqual(OTHERS_UNTOUCHED);
+
+      await runSecondPass();
+      expect(await statusOf(id)).toBe('done');
+      expect(await traces()).toEqual(NO_TRACES);
+      expect(await others()).toEqual(OTHERS_UNTOUCHED);
+      const row = await deps.db.profileDeletion.findUniqueOrThrow({
+        where: { id },
+      });
+      expect(row).toMatchObject({ profileId: null, sessionIds: [] });
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'removes what still waits in the buffers and ends the live session',
+    async () => {
+      await seedSharedDevice();
+
+      await service().request(projectId, GONE);
+      await service().runDue();
+      await flush();
+
+      expect(await traces()).toEqual(NO_TRACES);
+      expect(await others()).toEqual(OTHERS_UNTOUCHED);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'removes late rows a day later and keeps what a returning person sent',
+    async () => {
+      await seedSharedDevice();
+      await flush();
+      await service().request(projectId, GONE);
+      await service().runDue();
+
+      await createEvent(deps, {
+        name: 'session_end',
+        projectId,
+        deviceId: DEVICE,
+        sessionId: 'session-gone',
+        profileId: GONE,
+        properties: { contact: GONE_EMAIL },
+        createdAt: ago(5 * HOUR_MS),
+      } as unknown as Parameters<typeof createEvent>[1]);
+      await flush();
+      expect((await tablesHolding(GONE_EMAIL)).length).toBeGreaterThan(0);
+
+      now = new Date(Date.now() + 2 * HOUR_MS);
+      await visit({
+        sessionId: 'session-returned',
+        profileId: GONE,
+        deviceId: 'device-new',
+        at: now,
+      });
+      await identify(GONE, 'new@example.test', now);
+      await flush();
+
+      await runSecondPass();
+
+      expect(await tablesHolding(GONE_EMAIL)).toEqual([]);
+      expect(await tablesHolding('session-gone')).toEqual([]);
+      expect(await eventCount(sql`profile_id = ${sql.string(GONE)}`)).toBe(1);
+      expect(await sessionSigns()).toMatchObject({ 'session-returned': 1 });
+      expect(await profileEmails()).toMatchObject({
+        [GONE]: 'new@example.test',
+      });
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'removes the bare profile a late session close wrote',
+    async () => {
+      await seedSharedDevice();
+      await flush();
+      await service().request(projectId, GONE);
+      await service().runDue();
+      await createEvent(deps, {
+        name: 'session_end',
+        projectId,
+        deviceId: DEVICE,
+        sessionId: 'session-gone',
+        profileId: GONE,
+        properties: {},
+        createdAt: ago(5 * HOUR_MS),
+      } as unknown as Parameters<typeof createEvent>[1]);
+      await flush();
+      expect(
+        await eventually(async () => GONE in (await profileEmails()))
+      ).toBe(true);
+
+      await runSecondPass();
+
+      expect(await traces()).toEqual(NO_TRACES);
+      expect(await others()).toEqual(OTHERS_UNTOUCHED);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'finishes a pass that died half-way',
+    async () => {
+      await seedSharedDevice();
+      await flush();
+      const { id } = await service().request(projectId, GONE);
+
+      const { ch } = deps;
+      for (const deletesBeforeCrash of [1, 3, 6]) {
+        let deletes = 0;
+        const dying = new Proxy(ch, {
+          get: (target, property, receiver) =>
+            property === 'command'
+              ? (params: Parameters<typeof ch.command>[0]) => {
+                  deletes += 1;
+                  return deletes > deletesBeforeCrash
+                    ? Promise.reject(new Error(`died deleting ${GONE}`))
+                    : ch.command(params);
+                }
+              : Reflect.get(target, property, receiver),
+        });
+        await createProfileDeletionService(
+          await testServiceDeps({
+            buffers,
+            config: deps.config,
+            ch: dying,
+            logger,
+          }),
+          testServices()
+        ).runDue();
+        expect(await statusOf(id)).toBe('pending');
+      }
+
+      await service().runDue();
+
+      expect(await statusOf(id)).toBe('hidden');
+      expect(await traces()).toEqual(NO_TRACES);
+      expect(await others()).toEqual(OTHERS_UNTOUCHED);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'deletes several people in one pass, and one who has no data',
+    async () => {
+      await seedSharedDevice();
+      await visit({
+        sessionId: 'session-two',
+        profileId: GONE_AGAIN,
+        deviceId: 'device-two',
+        at: ago(HOUR_MS),
+      });
+      await flush();
+      const requests = await Promise.all(
+        [GONE, GONE_AGAIN, 'nobody'].map((id) =>
+          service().request(projectId, id)
+        )
+      );
+
+      await service().runDue();
+
+      for (const { id } of requests) {
+        expect(await statusOf(id)).toBe('hidden');
+      }
+      expect(await traces()).toEqual(NO_TRACES);
+      expect(await tablesHolding(GONE_AGAIN)).toEqual([]);
+      expect(await tablesHolding('session-two')).toEqual([]);
+      expect(await others()).toEqual(OTHERS_UNTOUCHED);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'leaves a session to the person who logged in last',
+    async () => {
+      await visit({
+        sessionId: 'session-handover',
+        profileId: GONE,
+        at: ago(HOUR_MS),
+      });
+      await visit({
+        sessionId: 'session-handover',
+        profileId: KEPT,
+        at: ago(HOUR_MS - MINUTE_MS),
+      });
+      await flush();
+
+      await service().request(projectId, GONE);
+      await service().runDue();
+      expect(await sessionSigns()).toEqual({ 'session-handover': 1 });
+      expect(await eventCount(sql`profile_id = ${sql.string(GONE)}`)).toBe(0);
+
+      await runSecondPass();
+      expect(await tablesHolding(GONE)).toEqual([]);
+      expect(await sessionSigns()).toEqual({ 'session-handover': 1 });
+      expect(await eventCount(sql`profile_id = ${sql.string(KEPT)}`)).toBe(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'keeps session counts whole while the person goes on browsing',
+    async () => {
+      await seedSharedDevice();
+      const browse = async (at: Date) =>
+        visit({
+          sessionId: 'session-live',
+          profileId: GONE,
+          deviceId: 'device-live',
+          at,
+        });
+      await browse(ago(MINUTE_MS));
+      await flush();
+      const { id } = await service().request(projectId, GONE);
+
+      let isDeleting = true;
+      const browsing = (async () => {
+        while (isDeleting) {
+          await browse(new Date());
+        }
+      })();
+      await service().runDue();
+      isDeleting = false;
+      await browsing;
+      await flush();
+      expect(await statusOf(id)).toBe('hidden');
+
+      await runSecondPass();
+
+      const { requestedAt } = await deps.db.profileDeletion.findUniqueOrThrow({
+        where: { id },
+      });
+      const cutoff = sql.string(formatClickhouseDate(requestedAt));
+      expect(
+        await eventCount(
+          sql`profile_id = ${sql.string(GONE)} AND created_at < toDateTime64(${cutoff}, 3)`
+        )
+      ).toBe(0);
+      expect(
+        await eventCount(sql`profile_id = ${sql.string(GONE)}`)
+      ).toBeGreaterThan(0);
+      expect(await sessionSigns()).toEqual({
+        ...OTHERS_UNTOUCHED.sessionSigns,
+        'session-live': 1,
+      });
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it('keeps the request when ClickHouse has none of the tables', async () => {
+    const { id } = await service().request(projectId, GONE);
+    const config = testCoreConfig({ clickhouseClustered: IS_CLUSTERED });
+    const query = (params: { query: string }) =>
+      params.query.includes('system.tables')
+        ? Promise.resolve({ json: async () => ({ data: [], meta: [] }) })
+        : deps.ch.query(params);
+    await createProfileDeletionService(
+      await testServiceDeps({
+        buffers,
+        config,
+        logger,
+        ch: { query } as unknown as ServiceDeps['ch'],
+      }),
+      testServices()
+    ).runDue();
+
+    expect(await statusOf(id)).toBe('pending');
+  });
+
+  it('answers a repeated request with the one that waits', async () => {
+    const first = await service().request(projectId, GONE);
+    expect((await service().request(projectId, GONE)).id).toBe(first.id);
+    expect(await service().get('another-project', first.id)).toBeNull();
+  });
+});

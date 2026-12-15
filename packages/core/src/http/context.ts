@@ -13,6 +13,7 @@ import {
 } from '../context';
 import { REQUEST_ID_LOG_FIELD } from '../logger';
 import type { CookieJar, CookieOptions } from '../shared/cookie';
+import { redactPath } from '../shared/sanitize-url';
 import { clientIpHook, requestIdHook, timestampHook } from './hooks';
 import { resolveSession } from './session';
 
@@ -123,7 +124,7 @@ export function requestLogging(
 
         ctx.logger.info(
           {
-            url: path,
+            url: redactPath(path),
             method: request.method,
             elapsed,
             headers: pickHeaders(request.headers, LOGGED_INGEST_HEADERS),

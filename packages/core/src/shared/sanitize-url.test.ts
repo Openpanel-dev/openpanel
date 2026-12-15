@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { sanitizeUrlQuery } from './sanitize-url';
+import { redactPath, sanitizeUrlQuery } from './sanitize-url';
 
 describe('sanitizeUrlQuery', () => {
   it('replaces a token value and keeps the path', () => {
@@ -57,4 +57,13 @@ describe('sanitizeUrlQuery', () => {
       'https://api.openpanel.dev/mcp?token=[REDACTED]'
     );
   });
+});
+
+it('redactPath hides the profile id and nothing else', () => {
+  expect(redactPath('/manage/projects/p1/profiles/ada%40example.test')).toBe(
+    '/manage/projects/p1/profiles/[REDACTED]'
+  );
+  expect(redactPath('/manage/projects/p1/dashboards/d1')).toBe(
+    '/manage/projects/p1/dashboards/d1'
+  );
 });

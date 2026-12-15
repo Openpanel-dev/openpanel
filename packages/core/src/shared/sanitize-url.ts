@@ -69,3 +69,10 @@ export function sanitizeUrlQuery(url: string): string {
 
   return `${url.slice(0, queryIndex)}?${sanitized}`;
 }
+
+const PROFILE_ID_SEGMENT = /^(\/manage\/projects\/[^/]+\/profiles\/)[^/]+/;
+
+/** A profile id can be an email address, so the path that names one is cut. */
+export function redactPath(path: string): string {
+  return path.replace(PROFILE_ID_SEGMENT, `$1${REDACTED}`);
+}

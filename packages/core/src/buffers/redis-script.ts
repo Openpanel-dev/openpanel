@@ -25,3 +25,21 @@ export function defineRedisScript(lua: string) {
     }
   };
 }
+
+/** KEYS: the lock. ARGV: its owner. Both leave a lock someone else took alone. */
+export const releaseLockScript = defineRedisScript(`
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+else
+  return 0
+end
+`);
+
+/** ARGV[2]: the new TTL in seconds. */
+export const extendLockScript = defineRedisScript(`
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("expire", KEYS[1], ARGV[2])
+else
+  return 0
+end
+`);

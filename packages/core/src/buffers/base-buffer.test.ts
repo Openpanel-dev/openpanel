@@ -18,6 +18,10 @@ class TestBuffer extends BaseBuffer {
     return 'lock-test:queue';
   }
 
+  dropQueued(shouldRemove: (line: string) => boolean): Promise<void> {
+    return this.removeQueued(shouldRemove);
+  }
+
   drain(processBatch: () => Promise<number>): Promise<void> {
     return this.drainBatches(BATCH_SIZE, processBatch);
   }
@@ -92,5 +96,68 @@ describe('BaseBuffer flush lock', () => {
 
     expect(batches).toBe(1);
     expect(await redis.get('lock:lock-test')).toBe('someone-else');
+  });
+});
+
+describe('BaseBuffer.whileFlushPaused', () => {
+  it('keeps every worker from flushing until it is done', async () => {
+    const results: FlushObservation['result'][] = [];
+    const paused = new TestBuffer(() => Promise.resolve());
+    const otherWorker = new TestBuffer(() => Promise.resolve());
+    for (const buffer of [paused, otherWorker]) {
+      buffer.flushObserver = (obs) => results.push(obs.result);
+    }
+
+    await paused.whileFlushPaused(async () => {
+      await paused.tryFlush();
+      await otherWorker.tryFlush();
+    });
+    await paused.tryFlush();
+    await otherWorker.tryFlush();
+
+    expect(results).toEqual(['locked', 'locked', 'success', 'success']);
+  });
+
+  it('waits for a flush that is running', async () => {
+    const order: string[] = [];
+    const flushing = new TestBuffer(async () => {
+      await sleep(300);
+      order.push('flushed');
+    });
+    const flush = flushing.tryFlush();
+    await sleep(50);
+
+    await new TestBuffer(() => Promise.resolve()).whileFlushPaused(() => {
+      order.push('paused');
+      return Promise.resolve();
+    });
+    await flush;
+
+    expect(order).toEqual(['flushed', 'paused']);
+  });
+
+  it('gives the lock back when the work fails', async () => {
+    const buffer = new TestBuffer(() => Promise.resolve());
+
+    await expect(
+      buffer.whileFlushPaused(() => Promise.reject(new Error('failed')))
+    ).rejects.toThrow('failed');
+
+    expect(await redis.get('lock:lock-test')).toBeNull();
+  });
+
+  it('drops only the matching rows from the queue, and keeps the order', async () => {
+    const buffer = new TestBuffer(() => Promise.resolve());
+    const queued = Array.from({ length: 2500 }, (_, index) => `row-${index}`);
+    await redis.del('lock-test:queue');
+    await redis.rpush('lock-test:queue', ...queued);
+    const isDropped = (line: string) => line.endsWith('7');
+
+    await buffer.whileFlushPaused(() => buffer.dropQueued(isDropped));
+
+    expect(await redis.lrange('lock-test:queue', 0, -1)).toEqual(
+      queued.filter((line) => !isDropped(line))
+    );
+    await redis.del('lock-test:queue');
   });
 });

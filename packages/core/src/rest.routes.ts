@@ -19,6 +19,7 @@ import { integrationRoutes } from './modules/integration/integration.routes';
 import { mcpRoutes } from './modules/mcp/mcp.routes';
 import { miscRoutes } from './modules/misc/misc.routes';
 import { profileRoutes } from './modules/profile/profile.routes';
+import { profileDeletionRoutes } from './modules/profile/profile-deletion.routes';
 import { projectRoutes } from './modules/project/project.routes';
 import { realtimeRoutes } from './modules/realtime/realtime.routes';
 import { referenceRoutes } from './modules/reference/reference.routes';
@@ -52,6 +53,7 @@ export const publicApiRoutes = (deps: AppDeps) =>
     .use(clientRoutes(deps))
     .use(referenceRoutes(deps))
     .use(manageDashboardRoutes(deps))
+    .use(profileDeletionRoutes(deps))
     .use(profileRoutes(deps))
     .use(exportRoutes(deps))
     .use(insightsRoutes(deps))

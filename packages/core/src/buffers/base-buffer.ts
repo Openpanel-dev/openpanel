@@ -6,7 +6,7 @@ import { type ChQueryInput, type ChScope, chQuery } from '../ch-query';
 import type { CoreConfig } from '../config';
 import type { Logger } from '../logger';
 import type { ServiceDeps } from '../services';
-import { defineRedisScript } from './redis-script';
+import { extendLockScript, releaseLockScript } from './redis-script';
 
 /** What a buffer needs from the boot scope; a test constructs its own. */
 export interface BufferDeps {
@@ -52,21 +52,10 @@ const DRAIN_TIME_BUDGET_MS = 8000;
  */
 const LOCK_KEEPALIVE_PER_TTL = 3;
 
-const releaseLockScript = defineRedisScript(`
-if redis.call("get", KEYS[1]) == ARGV[1] then
-  return redis.call("del", KEYS[1])
-else
-  return 0
-end
-`);
-
-const extendLockScript = defineRedisScript(`
-if redis.call("get", KEYS[1]) == ARGV[1] then
-  return redis.call("expire", KEYS[1], ARGV[2])
-else
-  return 0
-end
-`);
+/** How long `whileFlushPaused` waits for a running flush to finish. */
+const PAUSE_FLUSH_WAIT_MS = 60_000;
+const PAUSE_FLUSH_RETRY_MS = 250;
+const QUEUE_SCAN_SLICE = 1000;
 
 export interface FlushPhaseTimings {
   lrangeMs?: number;
@@ -615,6 +604,87 @@ export class BaseBuffer {
       await this.flushUnderLock(trigger, startedAt, llenAtStart);
     } finally {
       this.flushInFlight = false;
+    }
+  }
+
+  /**
+   * Runs `fn` while no worker flushes this buffer. Ingest keeps appending.
+   * Throws when the lock cannot be had, or was lost while `fn` ran: a flush may
+   * then have overlapped, so the caller has to run again.
+   */
+  async whileFlushPaused<T>(fn: () => Promise<T>): Promise<T> {
+    const lockId = generateSecureId('lock');
+    const deadline = performance.now() + PAUSE_FLUSH_WAIT_MS;
+    while (!(await this.acquirePauseLock(lockId))) {
+      if (performance.now() > deadline) {
+        throw new Error(`${this.name}: flush lock is held by another worker`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, PAUSE_FLUSH_RETRY_MS));
+    }
+
+    this.lockLost = false;
+    const stopKeepAlive = this.keepLockAlive(lockId);
+    try {
+      const result = await fn();
+      if (this.lockLost) {
+        throw new Error(`${this.name}: flush lock was lost while paused`);
+      }
+      return result;
+    } finally {
+      stopKeepAlive();
+      this.flushInFlight = false;
+      await this.releaseLock(lockId);
+    }
+  }
+
+  private async acquirePauseLock(lockId: string): Promise<boolean> {
+    if (this.flushInFlight) {
+      return false;
+    }
+    this.flushInFlight = true;
+    try {
+      const acquired = await getRedisCache().set(
+        this.lockKey,
+        lockId,
+        'EX',
+        this.lockTimeout,
+        'NX'
+      );
+      this.flushInFlight = acquired === 'OK';
+    } catch (error) {
+      this.flushInFlight = false;
+      throw error;
+    }
+    return this.flushInFlight;
+  }
+
+  /**
+   * Drops queued rows. Only inside `whileFlushPaused`: a flush trims the list by
+   * count, so removing rows under it would make it trim rows it never inserted.
+   */
+  protected async removeQueued(
+    shouldRemove: (line: string) => boolean
+  ): Promise<void> {
+    const redis = getRedisCache();
+    const key = this.getRedisListKey();
+    const doomed = new Set<string>();
+    for (let start = 0; ; start += QUEUE_SCAN_SLICE) {
+      const lines = await redis.lrange(
+        key,
+        start,
+        start + QUEUE_SCAN_SLICE - 1
+      );
+      for (const line of lines) {
+        if (shouldRemove(line)) {
+          doomed.add(line);
+        }
+      }
+      if (lines.length < QUEUE_SCAN_SLICE) {
+        break;
+      }
+    }
+    for (const line of doomed) {
+      await redis.lrem(key, 0, line);
     }
   }
 
