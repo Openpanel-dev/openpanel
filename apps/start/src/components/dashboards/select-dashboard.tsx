@@ -107,19 +107,18 @@ export function SelectDashboard({
           </Button>
         </div>
       ) : (
-        <div className="row max-h-56 flex-wrap gap-2 overflow-y-auto p-0.5">
+        <div className="row -m-1 max-h-60 scroll-p-1 flex-wrap gap-2 overflow-y-auto p-1">
           {dashboards.map((dashboard) => (
             <Button
-              aria-label={dashboard.name}
               aria-pressed={value === dashboard.id}
-              className="max-w-[260px]"
+              autoHeight
+              className="wrap-anywhere max-w-full whitespace-normal text-left"
               key={dashboard.id}
               onClick={() => onChange(dashboard.id)}
-              title={dashboard.name}
               type="button"
               variant={value === dashboard.id ? 'default' : 'outline'}
             >
-              <span className="truncate">{dashboard.name}</span>
+              {dashboard.name}
             </Button>
           ))}
           <Button
