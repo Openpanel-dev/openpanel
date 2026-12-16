@@ -765,27 +765,27 @@ const blockSetsRealIp = (lines: string[], openingLine: number): boolean => {
 };
 
 const withApiRealIp = (caddyfile: string): string => {
-  const newline = caddyfile.includes('\r\n') ? '\r\n' : '\n';
-  const lines = caddyfile.split(newline);
+  const lines = caddyfile.split('\n');
   return lines
     .flatMap((line, index) => {
-      const match = API_PROXY_LINE.exec(line);
+      const carriageReturn = line.endsWith('\r') ? '\r' : '';
+      const match = API_PROXY_LINE.exec(line.trimEnd());
       if (!match) {
         return [line];
       }
       const [, indent = '', brace, comment] = match;
-      const header = `${indent}    ${REAL_IP_HEADER}`;
+      const header = `${indent}    ${REAL_IP_HEADER}${carriageReturn}`;
       if (brace) {
         return blockSetsRealIp(lines, index) ? [line] : [line, header];
       }
       const opening = `${indent}reverse_proxy op-api:3000 {`;
       return [
-        comment ? `${opening} ${comment}` : opening,
+        `${comment ? `${opening} ${comment}` : opening}${carriageReturn}`,
         header,
-        `${indent}}`,
+        `${indent}}${carriageReturn}`,
       ];
     })
-    .join(newline);
+    .join('\n');
 };
 
 // Caddy forwards a client's own X-Real-IP, which the api keys rate limits on.

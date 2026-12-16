@@ -1020,7 +1020,15 @@ async function withMemberRemovalLock(
   try {
     await remove();
   } finally {
-    await deps.redis.eval(RELEASE_OWN_LOCK, 1, key, token);
+    // The removal has already been decided; an unreleased lock expires by itself.
+    await deps.redis
+      .eval(RELEASE_OWN_LOCK, 1, key, token)
+      .catch((error: unknown) => {
+        deps.logger.warn(
+          { err: error, organizationId },
+          'Member removal lock not released'
+        );
+      });
   }
 }
 

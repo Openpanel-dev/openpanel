@@ -487,6 +487,36 @@ test('an owner removes another owner', async () => {
   expect(await membership(STRANGER.id)).toBeNull();
 });
 
+test('a lock that cannot be released does not fail the removal', async () => {
+  const coOwner = await deps.db.member.create({
+    data: { organizationId: ORG_ID, userId: STRANGER.id, role: 'owner' },
+  });
+  const releaseLock = mock(() => Promise.reject(new Error('redis is down')));
+  const redis = new Proxy(deps.redis, {
+    get: (target, key) => {
+      if (key === 'eval') {
+        return releaseLock;
+      }
+      const value = Reflect.get(target, key);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+
+  await service.removeOrganizationMember(
+    await testServiceDeps({ auth, redis }),
+    {
+      organizationId: ORG_ID,
+      memberId: coOwner.id,
+      requestedByUserId: OWNER.id,
+      headers: ownerHeaders,
+    }
+  );
+
+  expect(releaseLock).toHaveBeenCalledTimes(1);
+  expect(await membership(STRANGER.id)).toBeNull();
+  await deps.redis.del(`lock:remove-member:${ORG_ID}`);
+});
+
 test('two owners removing each other at once leave one owner', async () => {
   const owner = await membership(OWNER.id);
   const coOwner = await deps.db.member.create({

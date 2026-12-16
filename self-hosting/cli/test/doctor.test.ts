@@ -176,6 +176,15 @@ describe('doctor on a v1 install', () => {
     );
   });
 
+  test('a Caddyfile mixing line endings is repaired line by line', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile = 'x {\r\n    reverse_proxy op-api:3000\n}\n';
+    applyFixes(install);
+    expect(install.caddyfile).toBe(
+      'x {\r\n    reverse_proxy op-api:3000 {\n        header_up X-Real-IP {client_ip}\n    }\n}\n'
+    );
+  });
+
   test('an api proxy that already sets X-Real-IP is left alone', () => {
     const install = loadInstall(V1_FIXTURE);
     install.caddyfile =
