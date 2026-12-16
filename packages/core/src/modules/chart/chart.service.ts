@@ -363,19 +363,20 @@ export async function listChartProperties(
     ),
   ]);
 
-  const properties = [
-    ...eventKeys.map(
-      (item) => `properties.${toWildcardPropertyKey(item.property_key)}`
-    ),
+  const customProperties = eventKeys.map(
+    (item) => `properties.${toWildcardPropertyKey(item.property_key)}`
+  );
+  const otherProperties = [
     ...(!event || matchesEveryEvent(eventNames) ? ['name'] : []),
     ...FIXED_FILTER_PROPERTIES,
     ...profileKeys.map((key) => `profile.properties.${key}`),
   ];
 
-  return pipe(
-    sort<string>((a, b) => a.length - b.length),
-    uniq
-  )(properties);
+  const shortestFirst = sort<string>((a, b) => a.length - b.length);
+  return uniq([
+    ...shortestFirst(customProperties),
+    ...shortestFirst(otherProperties),
+  ]);
 }
 
 function nonEmptyValues(rows: { values: string }[]): string[] {

@@ -815,11 +815,24 @@ export function perUserDistributionQuery(
     ORDER BY bucket ASC`;
 }
 
+/** LIMIT of an aggregate chart with breakdowns: one row past the series cap. */
+export const AGGREGATE_ROW_LIMIT = MAX_SERIES + 1;
+
+function aggregateLimit({
+  breakdowns,
+  limit,
+}: AggregateChartQueryInput): SqlFragment {
+  if (breakdowns.length === 0) {
+    return limit ? sql`LIMIT ${sql.uint64(limit)}` : sql.empty;
+  }
+  return sql`LIMIT ${sql.uint64(Math.min(limit || AGGREGATE_ROW_LIMIT, AGGREGATE_ROW_LIMIT))}`;
+}
+
 /** One row per breakdown combination over the whole range. */
 export function aggregateChartQuery(
   input: AggregateChartQueryInput
 ): SqlFragment {
-  const { event, startDate, projectId, limit } = input;
+  const { event, startDate, projectId } = input;
   const body = chartBody(input);
   const groupBy: Parts = {};
   const orderBy: Parts = {};
@@ -839,12 +852,12 @@ export function aggregateChartQuery(
     // group filter, or the ARRAY JOIN's _group_id). Same shape as the series
     // branch below.
     const from = oneEventPerUserFrom(body);
-    return sql`${head} FROM ${from} ${groupByClause(groupBy)}`;
+    // Unordered, so a requested `limit` would keep arbitrary series here.
+    return sql`${head} FROM ${from} ${groupByClause(groupBy)} ${aggregateLimit({ ...input, limit: undefined })}`;
   }
 
   orderBy.count = sql`count DESC`;
-  const limitClause = limit ? sql`LIMIT ${sql.uint64(limit)}` : sql.empty;
-  return sql`${head} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${limitClause}`;
+  return sql`${head} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${aggregateLimit(input)}`;
 }
 
 /**

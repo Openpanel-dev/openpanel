@@ -241,6 +241,58 @@ test.describe('events', () => {
     await expect(page.getByText('e2e-blocked-profile')).toBeVisible();
     issues.expectNone();
   });
+
+  for (const viewport of [
+    { label: 'desktop', width: 1440, height: 900 },
+    { label: 'phone', width: 390, height: 844 },
+  ]) {
+    test(`an event rule with an unfilled filter is not saved (${viewport.label})`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      const savedRule = {
+        type: 'event',
+        name: 'e2e_click',
+        segment: 'event',
+        filters: [
+          { id: 'path', name: 'path', operator: 'contains', value: ['/a'] },
+        ],
+      };
+      await trpcMutation(api, 'project.update', {
+        id: project.id,
+        filters: [savedRule],
+      });
+      await gotoHydrated(page, settingsPath('events'), saveButton);
+      const value = page.getByRole('textbox').last();
+      await expect(value).toHaveValue('/a');
+
+      await value.fill('');
+      await saveButton(page).click();
+      const error = page.getByText('Enter a value for the "path" filter');
+      await expect(error).toBeVisible();
+      await expect(value).toHaveAttribute('aria-invalid', 'true');
+      await expect(
+        page.getByRole('group', { name: 'path value' })
+      ).toHaveAccessibleDescription(
+        'Enter a value for the "path" filter, or remove it'
+      );
+      await expect(
+        page.getByText('Not saved. Filters without a value: path')
+      ).toBeVisible();
+      await screenshot(page, `events-unfilled-filter-${viewport.label}`);
+      expect((await fetchProject()).filters).toEqual([savedRule]);
+
+      await value.fill('/b');
+      await expect(error).toBeHidden();
+      await saveButton(page).click();
+      await expect(page.getByText('Project filters updated')).toBeVisible(
+        SLOW_ASSERT
+      );
+      expect((await fetchProject()).filters).toMatchObject([
+        { filters: [{ value: ['/b'] }] },
+      ]);
+    });
+  }
 });
 
 test.describe('tracking script', () => {

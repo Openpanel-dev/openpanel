@@ -127,3 +127,41 @@ test('update leaves filters undefined when the caller omits them', async () => {
 
   expect(updates).toEqual([expect.objectContaining({ filters: undefined })]);
 });
+
+const excludeRule = (
+  operator: 'is' | 'contains' | 'isNull',
+  value: string[]
+) => ({
+  type: 'event' as const,
+  name: 'click',
+  segment: 'event' as const,
+  filters: [{ name: 'path', operator, value }],
+});
+
+test.each([
+  [excludeRule('is', [])],
+  [excludeRule('contains', [''])],
+])('update rejects an exclude filter without a value and names it', async (rule) => {
+  const { caller, updates } = await updateCallerRecordingInput();
+
+  await expect(
+    caller.update({ id: 'proj_1', filters: [rule] })
+  ).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+    message: expect.stringContaining('path'),
+  });
+  expect(updates).toEqual([]);
+});
+
+test('update accepts filled, null-operator and filterless exclude rules', async () => {
+  const { caller, updates } = await updateCallerRecordingInput();
+  const filters = [
+    excludeRule('is', ['/a']),
+    excludeRule('isNull', []),
+    { ...excludeRule('is', []), filters: [] },
+  ];
+
+  await caller.update({ id: 'proj_1', filters });
+
+  expect(updates).toEqual([expect.objectContaining({ filters })]);
+});
