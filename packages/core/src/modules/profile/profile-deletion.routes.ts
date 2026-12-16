@@ -67,7 +67,7 @@ export const profileDeletionRoutes = defineRoutes((app) =>
         detail: {
           tags: MANAGE_TAGS,
           description:
-            'Status of a profile deletion: `pending` until the next run, at most 6 hours later unless it has to be retried, `hidden` once the data is gone from every query, `done` after a second pass, at least 24 hours after the request, has caught late data.',
+            'Status of a profile deletion: `pending` until the next run, at most 6 hours later unless it has to be retried, `hidden` once the data is gone from every query, `done` after a second pass, at least 24 hours after the first, has caught late data.',
         },
       }
     )

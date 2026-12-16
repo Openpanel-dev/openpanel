@@ -40,6 +40,7 @@ import {
   type StorageTable,
 } from './src/deletion-storage';
 
+/** From the first pass, which can itself come days after the request. */
 const SECOND_PASS_DELAY_MS = 24 * 60 * 60 * 1000;
 
 const LOCK_KEY = 'lock:profile-deletion';
@@ -236,13 +237,17 @@ export function createProfileDeletionService(
     pass: DeletionPass,
     { startedAt, failedProjects }: Run
   ): Promise<DeletionRequest[]> {
-    const latestRequest =
+    const isOldEnough =
       pass === 'first'
-        ? startedAt
-        : new Date(startedAt.getTime() - SECOND_PASS_DELAY_MS);
+        ? { requestedAt: { lte: startedAt } }
+        : {
+            hiddenAt: {
+              lte: new Date(startedAt.getTime() - SECOND_PASS_DELAY_MS),
+            },
+          };
     const due = {
+      ...isOldEnough,
       status: STATUS_BEFORE[pass],
-      requestedAt: { lte: latestRequest },
       profileId: { not: null },
       OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: startedAt } }],
     };

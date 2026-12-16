@@ -14,7 +14,11 @@ import {
   mock,
   setSystemTime,
 } from 'bun:test';
-import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import {
+  PERSONAL_DATA_QUERY_SETTINGS,
+  type SqlFragment,
+  sql,
+} from '@openpanel/db/src/clickhouse/sql';
 import { bufferDepsWithCh } from '../../../test/buffer-fixtures';
 import { testCoreConfig } from '../../../test/config-fixture';
 import {
@@ -873,17 +877,118 @@ describe('profile deletion', () => {
   });
 
   it('covers each of two first requests that arrive together', async () => {
-    const asked = [GONE, GONE, GONE].map(async (id, index) => {
-      await new Promise((resolve) => setTimeout(resolve, index));
-      const askedAt = new Date();
-      const { requestedAt } = await service().request(projectId, id);
-      return requestedAt.getTime() - askedAt.getTime();
+    const earlier = new Date(Date.now() - MINUTE_MS);
+    const later = new Date();
+    const { profileDeletion } = deps.db;
+    const overtaken = new Proxy(profileDeletion, {
+      get: (target, property, receiver) =>
+        property === 'updateMany'
+          ? async (args: Parameters<typeof profileDeletion.updateMany>[0]) => {
+              const updated = await profileDeletion.updateMany(args);
+              expect(updated.count).toBe(0);
+              // The earlier request creates its row before this one looks.
+              setSystemTime(earlier);
+              await service().request(projectId, GONE);
+              setSystemTime(later);
+              return updated;
+            }
+          : Reflect.get(target, property, receiver),
+    });
+    const db = new Proxy(deps.db, {
+      get: (target, property, receiver) =>
+        property === 'profileDeletion'
+          ? overtaken
+          : Reflect.get(target, property, receiver),
     });
 
-    for (const lead of await Promise.all(asked)) {
-      expect(lead).toBeGreaterThanOrEqual(0);
-    }
+    setSystemTime(later);
+    const answered = await createProfileDeletionService(
+      await testServiceDeps({ buffers, config: deps.config, logger, db }),
+      testServices()
+    ).request(projectId, GONE);
+
+    expect(answered.requestedAt).toEqual(later);
+    const stored = await profileDeletion.findMany({
+      where: { projectId },
+      orderBy: { requestedAt: 'asc' },
+    });
+    expect(stored.map((row) => row.requestedAt)).toEqual([earlier, later]);
   });
+
+  it(
+    'waits a day between the passes when the first one comes late',
+    async () => {
+      const { id } = await service().request(projectId, GONE);
+      const firstRun = Date.now() + 30 * HOUR_MS;
+      const runAt = async (time: number) => {
+        setSystemTime(new Date(time));
+        await service().runDue();
+        return statusOf(id);
+      };
+
+      expect(await runAt(firstRun)).toBe('hidden');
+      expect(await runAt(firstRun + 23 * HOUR_MS)).toBe('hidden');
+      expect(await runAt(firstRun + 25 * HOUR_MS)).toBe('done');
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'marks its queries as personal data and lets long reads finish',
+    async () => {
+      await seedSharedDevice();
+      await flush();
+      const { id } = await service().request(projectId, GONE);
+      const { ch } = deps;
+      const queries: Parameters<typeof ch.query>[0][] = [];
+      const deletes: Parameters<typeof ch.command>[0][] = [];
+      await createProfileDeletionService(
+        await testServiceDeps({
+          buffers,
+          config: deps.config,
+          logger,
+          ch: {
+            query: (params: Parameters<typeof ch.query>[0]) => {
+              queries.push(params);
+              return ch.query(params);
+            },
+            command: (params: Parameters<typeof ch.command>[0]) => {
+              deletes.push(params);
+              return ch.command(params);
+            },
+          } as unknown as ServiceDeps['ch'],
+        }),
+        testServices()
+      ).runDue();
+      expect(await statusOf(id)).toBe('hidden');
+
+      const reads = queries.filter(({ query }) => !query.includes('system.'));
+      for (const read of [
+        'id AS session_id',
+        'argMax(profile_id, version)',
+        'DISTINCT profile_id',
+        'AS hash',
+        '1 AS found',
+      ]) {
+        expect(reads.some(({ query }) => query.includes(read))).toBe(true);
+      }
+      expect(deletes.length).toBeGreaterThan(0);
+      for (const { clickhouse_settings } of [...reads, ...deletes]) {
+        expect(clickhouse_settings).toMatchObject(PERSONAL_DATA_QUERY_SETTINGS);
+      }
+      for (const { clickhouse_settings } of reads) {
+        expect(clickhouse_settings).toMatchObject({
+          send_progress_in_http_headers: 1,
+          http_headers_progress_interval_ms: '10000',
+        });
+        expect(clickhouse_settings?.max_execution_time).toBeGreaterThan(0);
+        expect(clickhouse_settings?.max_execution_time).toBeLessThanOrEqual(
+          600
+        );
+      }
+    },
+    TEST_TIMEOUT_MS
+  );
 
   it('never moves the cut-off of a waiting request back', async () => {
     const newer = await service().request(projectId, GONE);
