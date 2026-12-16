@@ -471,3 +471,116 @@ describe('removing members', () => {
     ).toBe(0);
   });
 });
+
+test('an owner removes another owner', async () => {
+  const coOwner = await deps.db.member.create({
+    data: { organizationId: ORG_ID, userId: STRANGER.id, role: 'owner' },
+  });
+
+  await service.removeOrganizationMember(deps, {
+    organizationId: ORG_ID,
+    memberId: coOwner.id,
+    requestedByUserId: OWNER.id,
+    headers: ownerHeaders,
+  });
+
+  expect(await membership(STRANGER.id)).toBeNull();
+});
+
+test('an invite left open by a direct add does not let a removed member back in', async () => {
+  const result = await invite(STRANGER.email);
+  const inviteId = result.type === 'is_invited' ? result.invite.id : '';
+  await deps.db.user.update({
+    where: { id: STRANGER.id },
+    data: { emailVerified: true },
+  });
+  expect((await invite(STRANGER.email)).type).toBe('is_member');
+  const member = await membership(STRANGER.id);
+  await service.removeOrganizationMember(deps, {
+    organizationId: ORG_ID,
+    memberId: member?.id ?? '',
+    requestedByUserId: OWNER.id,
+    headers: ownerHeaders,
+  });
+
+  await expect(
+    service.acceptInvite(deps, {
+      inviteId,
+      headers: await signIn(STRANGER.email),
+    })
+  ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  expect(await membership(STRANGER.id)).toBeNull();
+});
+
+test('an existing member is told so when accepting an invite', async () => {
+  const stale = await deps.db.invite.create({
+    data: {
+      id: `${PREFIX}-stale`,
+      email: ADMIN.email,
+      organizationId: ORG_ID,
+      role: 'member',
+      createdById: OWNER.id,
+      expiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+
+  await expect(
+    service.acceptInvite(deps, { inviteId: stale.id, headers: adminHeaders })
+  ).rejects.toThrow('You are already a member of this organization');
+  expect((await membership(ADMIN.id))?.role).toBe('admin');
+});
+
+test('revoking an accepted invite leaves it accepted', async () => {
+  const accepted = await deps.db.invite.findFirstOrThrow({
+    where: { organizationId: ORG_ID, status: 'accepted' },
+  });
+
+  await expect(
+    service.revokeInvite(deps, { inviteId: accepted.id, headers: ownerHeaders })
+  ).rejects.toThrow('This invitation is no longer pending');
+  expect(
+    (await deps.db.invite.findUniqueOrThrow({ where: { id: accepted.id } }))
+      .status
+  ).toBe('accepted');
+});
+
+describe('a member whose grants cannot all be written', () => {
+  test('a project deleted while the invite was open is skipped, not widened', async () => {
+    const projectId = `${PREFIX}-short-lived`;
+    await deps.db.project.create({
+      data: { id: projectId, name: 'Short-lived', organizationId: ORG_ID },
+    });
+    await deps.db.invite.deleteMany({ where: { email: LATE.email } });
+    const result = await invite(LATE.email, {
+      access: [
+        { projectId, level: 'write' },
+        { projectId: PROJECT_A, level: 'read' },
+      ],
+    });
+    const inviteId = result.type === 'is_invited' ? result.invite.id : '';
+    await deps.db.project.delete({ where: { id: projectId } });
+
+    await service.acceptInvite(deps, {
+      inviteId,
+      headers: await signIn(LATE.email),
+    });
+
+    expect(await membership(LATE.id)).toMatchObject({
+      projectScope: 'selected',
+      projects: [{ projectId: PROJECT_A, level: 'read' }],
+    });
+  });
+
+  test('a membership without its grants yet reaches no project', async () => {
+    const created = await auth.api.addMember({
+      body: {
+        userId: STRANGER.id,
+        organizationId: ORG_ID,
+        role: 'member',
+      },
+    });
+
+    expect(created.projectScope).toBe('selected');
+    expect((await membership(STRANGER.id))?.projects).toEqual([]);
+  });
+});

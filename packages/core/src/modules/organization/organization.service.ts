@@ -61,6 +61,7 @@ const NON_BILLABLE_EVENT_NAMES = ['session_start', 'session_end'];
 
 const DELETE_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
 const PENDING_INVITE = 'pending';
+const CANCELED_INVITE = 'canceled';
 
 export async function getOrganizations(
   deps: ServiceDeps,
@@ -259,6 +260,15 @@ export async function grantInvitedProjects(
     where: { id: invitation.id },
     select: { createdById: true, projectScope: true, projectAccess: true },
   });
+  // A project can be deleted while the invite is open.
+  const projects = await deps.db.project.findMany({
+    where: {
+      id: { in: invite.projectAccess.map((grant) => grant.projectId) },
+      organizationId: member.organizationId,
+    },
+    select: { id: true },
+  });
+  const existingIds = new Set(projects.map((project) => project.id));
   await deps.db.$transaction([
     deps.db.member.update({
       where: { id: member.id },
@@ -268,10 +278,50 @@ export async function grantInvitedProjects(
       deps,
       member.id,
       invite.projectScope,
-      invite.projectAccess
+      invite.projectAccess.filter((grant) => existingIds.has(grant.projectId))
     ),
   ]);
   await clearMemberAccessCache(deps, member);
+}
+
+export async function isOrganizationMember(
+  deps: MembershipDeps,
+  { organizationId, userId }: { organizationId: string; userId: string }
+): Promise<boolean> {
+  const member = await deps.db.member.findFirst({
+    where: { organizationId, userId },
+    select: { id: true },
+  });
+  return member !== null;
+}
+
+export async function retirePendingInvites(
+  deps: MembershipDeps,
+  { organizationId, email }: { organizationId: string; email: string }
+): Promise<void> {
+  await deps.db.invite.updateMany({
+    where: {
+      organizationId,
+      email: { equals: email, mode: 'insensitive' },
+      status: PENDING_INVITE,
+    },
+    data: { status: CANCELED_INVITE },
+  });
+}
+
+/**
+ * better-auth cancels whatever the status is. Moving it from pending here, in
+ * one statement, means an invite accepted meanwhile stays accepted.
+ */
+export async function claimInviteCancellation(
+  deps: MembershipDeps,
+  inviteId: string
+): Promise<boolean> {
+  const claimed = await deps.db.invite.updateMany({
+    where: { id: inviteId, status: PENDING_INVITE },
+    data: { status: CANCELED_INVITE },
+  });
+  return claimed.count > 0;
 }
 
 /** better-auth's refusals ("already a member", "only owner") are for the user. */
@@ -883,6 +933,7 @@ export async function inviteUserToOrganization(
           userId: existingUser.id,
           organizationId: input.organizationId,
           role: input.role,
+          projectScope: input.projectScope,
           invitedById: input.invitedById,
         },
       })
@@ -952,7 +1003,10 @@ export async function removeOrganizationMember(
     where: { id: input.memberId, organizationId: input.organizationId },
     select: { userId: true },
   });
-  if (member?.userId === input.requestedByUserId) {
+  if (!member) {
+    throw new TRPCNotFoundError('Member not found');
+  }
+  if (member.userId === input.requestedByUserId) {
     throw new TRPCBadRequestError(
       'You cannot remove yourself from the organization'
     );

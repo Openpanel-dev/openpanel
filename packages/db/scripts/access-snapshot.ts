@@ -45,6 +45,9 @@ function sortLines(lines: AccessLine[]): AccessLine[] {
 
 async function loadMembers() {
   return db.member.findMany({
+    // The `legacy` snapshot runs before the migration that drops members without
+    // a user; they grant nothing, and the client cannot read a null `userId`.
+    where: { user: { id: { not: '' } } },
     select: {
       userId: true,
       organizationId: true,

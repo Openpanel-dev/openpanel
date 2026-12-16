@@ -11,8 +11,11 @@ import { sendEmail } from '../../../clients/email';
 import type { CoreConfig } from '../../../config';
 import type { Db } from '../../../context';
 import {
+  claimInviteCancellation,
   clearMemberAccessCache,
   grantInvitedProjects,
+  isOrganizationMember,
+  retirePendingInvites,
 } from '../../organization/organization.service';
 
 interface OrganizationPluginDeps {
@@ -20,9 +23,15 @@ interface OrganizationPluginDeps {
   config: CoreConfig;
 }
 
+interface Membership {
+  userId: string;
+  organizationId: string;
+}
+
 const INVITATION_EXPIRES_IN_SECONDS = 3 * 24 * 60 * 60;
-// Neither was ever capped; the plugin's default of 100 would be a new limit.
-const NO_LIMIT = Number.POSITIVE_INFINITY;
+// Neither was ever capped; the plugin's default of 100 would be a new limit. It
+// also becomes Prisma's `take`, which refuses Infinity and anything above int32.
+const NO_LIMIT = 2_147_483_647;
 
 /**
  * Only the plugin's own endpoints check these; every tRPC procedure still runs
@@ -43,11 +52,24 @@ const roles = {
  * the scheduled-deletion cron, so the plugin does neither.
  */
 export function organizationPlugin(deps: OrganizationPluginDeps) {
-  const clearCache = ({
+  const clearCache = ({ member }: { member: Membership }) =>
+    clearMemberAccessCache(deps, member);
+
+  // An invite still open after a direct add or a removal would let a removed
+  // member back in.
+  const settleMembership = async ({
     member,
+    user,
   }: {
-    member: { userId: string; organizationId: string };
-  }) => clearMemberAccessCache(deps, member);
+    member: Membership;
+    user: { email: string };
+  }) => {
+    await clearMemberAccessCache(deps, member);
+    await retirePendingInvites(deps, {
+      organizationId: member.organizationId,
+      email: user.email,
+    });
+  };
 
   return organization({
     ac,
@@ -62,10 +84,12 @@ export function organizationPlugin(deps: OrganizationPluginDeps) {
     schema: {
       member: {
         additionalFields: {
+          // Accepting an invite creates the member before its grants are
+          // written: until then it must reach nothing, not everything.
           projectScope: {
             type: ['all', 'selected'],
             required: false,
-            defaultValue: 'all',
+            defaultValue: 'selected',
           },
           invitedById: { type: 'string', required: false },
         },
@@ -91,18 +115,33 @@ export function organizationPlugin(deps: OrganizationPluginDeps) {
       });
     },
     organizationHooks: {
-      beforeAcceptInvitation: () => {
+      beforeAcceptInvitation: async ({ invitation, user }) => {
         if (deps.config.auth.allowInvitation === false) {
           throw new APIError('FORBIDDEN', {
             message: 'Invitations are not allowed',
           });
         }
-        return Promise.resolve();
+        const isMember = await isOrganizationMember(deps, {
+          organizationId: invitation.organizationId,
+          userId: user.id,
+        });
+        if (isMember) {
+          throw new APIError('BAD_REQUEST', {
+            message: 'You are already a member of this organization',
+          });
+        }
+      },
+      beforeCancelInvitation: async ({ invitation }) => {
+        if (!(await claimInviteCancellation(deps, invitation.id))) {
+          throw new APIError('BAD_REQUEST', {
+            message: 'This invitation is no longer pending',
+          });
+        }
       },
       afterAcceptInvitation: ({ invitation, member }) =>
         grantInvitedProjects(deps, { invitation, member }),
-      afterAddMember: clearCache,
-      afterRemoveMember: clearCache,
+      afterAddMember: settleMembership,
+      afterRemoveMember: settleMembership,
       afterUpdateMemberRole: clearCache,
     },
   });
