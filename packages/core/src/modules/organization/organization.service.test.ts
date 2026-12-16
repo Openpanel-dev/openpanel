@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import { testCoreConfig } from '../../../test/config-fixture';
 import { recordingLogger } from '../../../test/service-deps';
+import { PROJECT_TABLES } from '../../shared/project-tables';
 
 interface FakeOrganization {
   id: string;
@@ -420,7 +421,21 @@ const $transaction = mock(async (ops: Promise<unknown>[]) => Promise.all(ops));
 
 // `connectUserToOrganization` reaches `shared/access-lookups.ts` (cacheable, on
 // the unscoped db), which is why the `@openpanel/redis` stand-in below stays.
-const chCommand = mock(async () => undefined);
+const chCommand = mock(
+  async (_params: { query: string; query_params: Record<string, unknown> }) =>
+    undefined
+);
+let missingTables: string[] = [];
+const chQuery = mock(
+  async ({ query_params }: { query_params: Record<string, string[]> }) => ({
+    json: async () => ({
+      data: Object.values(query_params)
+        .flat()
+        .filter((name) => !missingTables.includes(name))
+        .map((name) => ({ name })),
+    }),
+  })
+);
 const deps = {
   logger: recordingLogger(),
   db: {
@@ -432,7 +447,7 @@ const deps = {
     memberProject,
     $transaction,
   },
-  ch: { command: chCommand },
+  ch: { command: chCommand, query: chQuery },
   config: testCoreConfig(),
 } as unknown as import('../../services').ServiceDeps;
 
@@ -516,6 +531,8 @@ beforeEach(() => {
   resetStores();
   sentEmails.length = 0;
   clearedCacheKeys.length = 0;
+  missingTables = [];
+  chCommand.mockClear();
 });
 
 test('scheduleOrganizationDeletion sets deleteAt on the org and its projects', async () => {
@@ -732,6 +749,34 @@ test('updateOrganizationMemberAccess with scope all clears the selected projects
     projectScope: 'all',
     access: [{ projectId: 'proj_old', level: 'read' }],
   });
+
+  expect(memberProjectStore).toHaveLength(0);
+  expect(memberStore.get('member_1')?.projectScope).toBe('all');
+});
+
+test('updateOrganizationMemberAccess refuses to restrict an owner', async () => {
+  memberStore.set('member_1', {
+    id: 'member_1',
+    organizationId: 'org_1',
+    userId: 'user_1',
+    role: 'owner',
+    email: 'a@example.com',
+    projectScope: 'all',
+  });
+  projectStore.set('proj_new', {
+    id: 'proj_new',
+    organizationId: 'org_1',
+    deleteAt: null,
+  });
+
+  await expect(
+    subject.updateOrganizationMemberAccess(deps, {
+      organizationId: 'org_1',
+      targetUserId: 'user_1',
+      projectScope: 'selected',
+      access: [{ projectId: 'proj_new', level: 'write' }],
+    })
+  ).rejects.toThrow(/owner/i);
 
   expect(memberProjectStore).toHaveLength(0);
   expect(memberStore.get('member_1')?.projectScope).toBe('all');
@@ -1081,6 +1126,49 @@ test('runDeleteCron sweeps orphaned and scheduled-for-deletion organizations and
   expect(projectStore.has('proj_orphaned')).toBe(false);
   expect(projectStore.has('proj_scheduled')).toBe(false);
   expect(chCommand).toHaveBeenCalled();
+});
+
+test('deleteFromClickhouse reaches every project table on the whole cluster', async () => {
+  await subject.deleteFromClickhouse(deps, ['proj_1']);
+
+  const queries = chCommand.mock.calls.map(([params]) => params.query);
+  expect(queries).toHaveLength(PROJECT_TABLES.length);
+  for (const { name, isMaterializedView } of PROJECT_TABLES) {
+    const target = `${name}_replicated ON CLUSTER '{cluster}'`;
+    const statement = isMaterializedView
+      ? `ALTER TABLE ${target} DELETE WHERE project_id IN`
+      : `DELETE FROM ${target} WHERE project_id IN`;
+    expect(queries.filter((query) => query.startsWith(statement))).toHaveLength(
+      1
+    );
+  }
+  for (const [params] of chCommand.mock.calls) {
+    expect(Object.values(params.query_params)).toEqual([['proj_1']]);
+  }
+});
+
+test('deleteFromClickhouse skips a table no migration has created yet', async () => {
+  missingTables = ['ai_events_replicated'];
+  await subject.deleteFromClickhouse(deps, ['proj_1']);
+
+  const queries = chCommand.mock.calls.map(([params]) => params.query);
+  expect(queries).toHaveLength(PROJECT_TABLES.length - 1);
+  expect(queries.some((query) => query.includes('ai_events'))).toBe(false);
+});
+
+test('runDeleteCron keeps the project when ClickHouse has none of its tables', async () => {
+  missingTables = PROJECT_TABLES.map((table) => `${table.name}_replicated`);
+  projectStore.set('proj_scheduled', {
+    id: 'proj_scheduled',
+    organizationId: 'org_1',
+    deleteAt: new Date(Date.now() - 1000),
+  });
+
+  await expect(subject.runDeleteCron(deps)).rejects.toThrow(
+    'No project tables found'
+  );
+  expect(projectStore.has('proj_scheduled')).toBe(true);
+  expect(chCommand).not.toHaveBeenCalled();
 });
 
 test('runDeleteCron is a no-op when nothing is due', async () => {

@@ -4,9 +4,22 @@ import { ProfileAvatar } from '../profile-avatar';
 import { ColumnCreatedAt } from '@/components/column-created-at';
 import { ProjectLink } from '@/components/links';
 import { SerieIcon } from '@/components/report-chart/common/serie-icon';
+import { createHeaderColumn } from '@/components/ui/data-table/data-table-helpers';
 import { getProfileName } from '@/utils/getters';
 
-export function useColumns(type: 'profiles' | 'power-users') {
+const NO_SORTABLE_COLUMNS: readonly string[] = [];
+
+// Module scope: a header created during render would remount, and close its open
+// menu, every time the table renders.
+const SORTABLE_HEADERS = {
+  createdAt: createHeaderColumn<IServiceProfile>('First seen'),
+  lastSeenAt: createHeaderColumn<IServiceProfile>('Last seen'),
+};
+
+export function useColumns(
+  type: 'profiles' | 'power-users',
+  sortableColumns = NO_SORTABLE_COLUMNS
+) {
   const columns: ColumnDef<IServiceProfile>[] = [
     {
       accessorKey: 'name',
@@ -96,7 +109,9 @@ export function useColumns(type: 'profiles' | 'power-users') {
     },
     {
       accessorKey: 'createdAt',
-      header: 'First seen',
+      header: sortableColumns.includes('createdAt')
+        ? SORTABLE_HEADERS.createdAt
+        : 'First seen',
       size: ColumnCreatedAt.size,
       cell: ({ row }) => {
         const item = row.original;
@@ -105,7 +120,9 @@ export function useColumns(type: 'profiles' | 'power-users') {
     },
     {
       accessorKey: 'lastSeenAt',
-      header: 'Last seen',
+      header: sortableColumns.includes('lastSeenAt')
+        ? SORTABLE_HEADERS.lastSeenAt
+        : 'Last seen',
       size: ColumnCreatedAt.size,
       cell: ({ row }) => {
         const item = row.original;

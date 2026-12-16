@@ -197,14 +197,11 @@ function logToolCall(
   ) {
     return;
   }
-  const { name, arguments: args } = (message.params ?? {}) as {
-    name?: string;
-    arguments?: unknown;
-  };
+  // Tool arguments are user queries, filters and property values: not logged.
+  const { name } = (message.params ?? {}) as { name?: string };
   deps.logger.info(
     {
       tool: name,
-      params: args,
       organizationId: context.organizationId,
       projectId: context.projectId,
       clientType: context.clientType,

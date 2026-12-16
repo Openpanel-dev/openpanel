@@ -49,6 +49,7 @@ import type {
   IncomingEventPayload,
   IncomingEventProducer,
 } from './src/incoming-event';
+import { sanitizeTrackedProperties } from './src/tracked-url';
 
 export type { IngestHeaders } from '../../shared/headers';
 export type { BotMatch } from './src/bots/detect';
@@ -347,6 +348,10 @@ async function handleTrack(
     clientSecretAuth: context.clientSecretAuth,
     isServer: uaInfo.isServer,
   });
+  payload.properties = sanitizeTrackedProperties(
+    payload.name,
+    payload.properties
+  );
   const groupId = uaInfo.isServer
     ? payload.profileId
       ? `${projectId}:${payload.profileId}`
@@ -757,12 +762,15 @@ export async function ingestLegacyEvent(
   // Mark (never block) likely bot traffic with __bot / __bot_reasons props.
   // This deprecated route has no body schema, so body can be null/undefined.
   if (request.body) {
-    request.body.properties = applyBotSuspicion(request.body.properties, {
-      asnInfo,
-      headers: request.headers,
-      clientSecretAuth: request.clientSecretAuth,
-      isServer: uaInfo.isServer,
-    });
+    request.body.properties = sanitizeTrackedProperties(
+      name,
+      applyBotSuspicion(request.body.properties, {
+        asnInfo,
+        headers: request.headers,
+        clientSecretAuth: request.clientSecretAuth,
+        isServer: uaInfo.isServer,
+      })
+    );
   }
 
   const groupId = uaInfo.isServer

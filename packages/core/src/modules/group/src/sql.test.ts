@@ -2,6 +2,10 @@
 // `{pN:Type}` parameter, and the optional clauses toggle correctly. These run offline.
 
 import { describe, expect, test } from 'bun:test';
+import type {
+  GroupMemberSortColumn,
+  GroupMemberSortOrder,
+} from '../group.constants';
 import {
   groupActivityQuery,
   groupByIdQuery,
@@ -170,7 +174,7 @@ describe('groupMemberProfilesQuery', () => {
     // Membership is decided on the newest version of `groups`; the raw-row
     // `has()` only narrows the candidate ids.
     expect(text).toContain(
-      'count() OVER () AS total_count FROM ( SELECT id, argMax(created_at, last_seen_at) AS created_at FROM profiles WHERE project_id = {p1:String} AND cityHash64(id) IN (SELECT cityHash64(id) FROM profiles WHERE project_id = {p2:String} AND has(groups, {p3:String})) GROUP BY id HAVING has(argMax(groups, last_seen_at), {p4:String})) ORDER BY created_at DESC LIMIT {p5:UInt64} OFFSET {p6:UInt64}'
+      'count() OVER () AS total_count FROM ( SELECT id, argMax(created_at, last_seen_at) AS created_at, max(last_seen_at) AS newest_seen_at FROM profiles WHERE project_id = {p1:String} AND cityHash64(id) IN (SELECT cityHash64(id) FROM profiles WHERE project_id = {p2:String} AND has(groups, {p3:String})) GROUP BY id HAVING has(argMax(groups, last_seen_at), {p4:String})) ORDER BY created_at DESC, id LIMIT {p5:UInt64} OFFSET {p6:UInt64}'
     );
     expect(text).not.toContain('FINAL');
     expect(text).not.toContain('ILIKE');
@@ -199,6 +203,32 @@ describe('groupMemberProfilesQuery', () => {
     expect(query).not.toContain(HOSTILE);
     expect(query_params.p5).toBe(`%${HOSTILE}%`);
     expect(query_params.p7).toBe(`%${HOSTILE}%`);
+  });
+
+  test('sort: either column, either direction, always with the id tie-breaker', () => {
+    const orderBy = (
+      sortBy: GroupMemberSortColumn,
+      sortOrder: GroupMemberSortOrder
+    ) =>
+      collapse(
+        groupMemberProfilesQuery({
+          projectId: PROJECT_ID,
+          groupId: GROUP_ID,
+          take: 50,
+          offset: 0,
+          sortBy,
+          sortOrder,
+        }).toStatement().query
+      );
+    expect(orderBy('createdAt', 'asc')).toContain(
+      'ORDER BY created_at ASC, id'
+    );
+    expect(orderBy('lastSeenAt', 'asc')).toContain(
+      'ORDER BY newest_seen_at ASC, id'
+    );
+    expect(orderBy('lastSeenAt', 'desc')).toContain(
+      'ORDER BY newest_seen_at DESC, id'
+    );
   });
 });
 

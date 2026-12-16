@@ -75,6 +75,18 @@ async function open(page: Page, path: string) {
 const rows = (page: Page) => page.locator('[data-index]');
 const tableRows = (page: Page) => page.locator('tbody tr');
 
+/** A duration as the sessions list shows it ("45.2s", "1m 30s") in seconds. */
+function durationSeconds(duration: string): number {
+  if (!/^[\d.]+[hms]( \d+[ms])?$/.test(duration)) {
+    throw new Error(`Not a duration: ${duration}`);
+  }
+  const secondsPerUnit = { h: 3600, m: 60, s: 1 };
+  return duration.split(' ').reduce((total, part) => {
+    const unit = part.slice(-1) as keyof typeof secondsPerUnit;
+    return total + Number(part.slice(0, -1)) * secondsPerUnit[unit];
+  }, 0);
+}
+
 test.describe('sessions', () => {
   test('list renders, scrolls to the next page and searches', async ({
     page,
@@ -144,6 +156,49 @@ test.describe('sessions', () => {
     await hydrated(page);
     await expect(page).toHaveURL(/f=session\.is_bounce/);
     await expect(rows(page).first()).toContainText('Yes');
+    expect(problems).toEqual([]);
+  });
+
+  test('duration filter takes seconds and shows them on the pill', async ({
+    page,
+  }) => {
+    const problems = watch(page);
+    await open(page, `${SHOP}/sessions`);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    const sheet = page.getByRole('dialog');
+    await sheet.getByRole('button', { name: 'Add filter' }).click();
+    await page.getByText('Session metrics', { exact: true }).click();
+    await page.getByRole('menu').getByText('Duration', { exact: true }).click();
+    await sheet.getByRole('button', { name: 'Is', exact: true }).click();
+    await expect(page.getByRole('menuitem')).toHaveCount(6);
+    await page.screenshot({
+      path: `${SHOTS}/sessions-filter-duration-operators.png`,
+    });
+    await page.getByRole('menuitem', { name: /^≤/ }).click();
+    await sheet.getByLabel('Value in seconds').fill('90');
+    await sheet.getByLabel('Value in seconds').press('Enter');
+    await expect(page).toHaveURL(/f=session\.duration,lte,90000(&|$)/);
+    await page.screenshot({ path: `${SHOTS}/sessions-filter-duration.png` });
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+
+    await page.reload();
+    await hydrated(page);
+    await expect(page.getByText('90s', { exact: true })).toBeVisible();
+    await expect(rows(page).first().locator('a').first()).toBeVisible();
+    await page.screenshot({
+      path: `${SHOTS}/sessions-filtered-duration.png`,
+    });
+    const headers = await page.locator('.sticky.top-0 > div').allTextContents();
+    const durationColumn = headers.indexOf('Duration');
+    expect(durationColumn).toBeGreaterThan(-1);
+    const durations = await rows(page)
+      .locator(`> div:nth-child(${durationColumn + 1})`)
+      .allInnerTexts();
+    expect(durations.length).toBeGreaterThan(0);
+    for (const duration of durations) {
+      expect(durationSeconds(duration.trim())).toBeLessThanOrEqual(90);
+    }
     expect(problems).toEqual([]);
   });
 

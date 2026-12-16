@@ -104,6 +104,7 @@ export const projectRouter = createTRPCRouter({
             cors: input.cors,
             crossDomain: false,
             types: [],
+            createdByUserId: userId,
           }
         );
 

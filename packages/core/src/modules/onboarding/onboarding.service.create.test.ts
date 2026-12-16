@@ -12,11 +12,24 @@ const clientCreate = mock(async ({ data }: CreateArgs) => ({
   id: `client_${String(data.type)}`,
   ...data,
 }));
+// The caller's membership in an existing organization; null when there is none.
+let existingMember: { id: string; projectScope: 'all' | 'selected' } | null =
+  null;
+const memberProjectCreate = mock(async ({ data }: CreateArgs) => data);
 const dbMock = {
   organization: {
     create: mock(async ({ data }: CreateArgs) => ({ ...data })),
+    findUniqueOrThrow: mock(async () => ({ id: 'org_existing' })),
   },
-  member: { create: mock(async () => ({})) },
+  member: {
+    create: mock(async () => ({})),
+    findFirst: mock(async ({ where }: { where: { projectScope: string } }) =>
+      existingMember?.projectScope === where.projectScope
+        ? existingMember
+        : null
+    ),
+  },
+  memberProject: { create: memberProjectCreate },
   project: { create: mock(async ({ data }: CreateArgs) => ({ ...data })) },
   client: { create: clientCreate },
   // Both Prisma forms: the array of operations the organization uses, and
@@ -133,4 +146,29 @@ test('resolves the referrer from utm_source and drops an empty first touch', asy
   );
   expect(toStoredAttribution({})).toBeUndefined();
   expect(toStoredAttribution(undefined)).toBeUndefined();
+});
+
+// An admin limited to selected projects was locked out of what they created.
+test('adds the project to a selected-scope creator in an existing organization', async () => {
+  existingMember = { id: 'member_1', projectScope: 'selected' };
+  memberProjectCreate.mockClear();
+
+  await createOnboardingProject(
+    deps,
+    {
+      organizationId: 'org_existing',
+      project: 'Gamma site',
+      domain: 'https://gamma.com',
+      cors: [],
+      website: true,
+      app: false,
+      backend: false,
+    },
+    'user_1'
+  );
+
+  expect(memberProjectCreate.mock.calls.map(([call]) => call.data)).toEqual([
+    { memberId: 'member_1', projectId: 'gamma-site' },
+  ]);
+  existingMember = null;
 });

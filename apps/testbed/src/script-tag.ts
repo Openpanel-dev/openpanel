@@ -13,9 +13,15 @@ const snippet = document.createElement('script');
 snippet.textContent = getInitSnippet();
 document.head.append(snippet);
 
+// The script tag recipe from /docs/device-id.
+const deviceIdCookie = document.cookie.match(/(?:^|; )op_device_id=([^;]*)/);
+
 window.op('init', {
   clientId: import.meta.env.VITE_OPENPANEL_CLIENT_ID ?? 'testbed-client',
   apiUrl: import.meta.env.VITE_OPENPANEL_API_URL ?? 'http://localhost:3333',
+  deviceId: deviceIdCookie?.[1]
+    ? decodeURIComponent(deviceIdCookie[1])
+    : undefined,
 });
 
 window.loadTracker = () => import('@openpanel/web/src/tracker');

@@ -75,6 +75,11 @@ export function aiFiltersToChartFilters(
   return out;
 }
 
+/** Filters `aiFiltersToChartFilters` cannot express; a report would total more than the page shows. */
+function hasFilterReportsLack(filters: IAiFilters): boolean {
+  return Boolean(filters.groupId || filters.search || filters.types?.length);
+}
+
 function measureSeries(
   measure: AiMeasure,
   filters: IChartEventFilter[]
@@ -173,13 +178,15 @@ export type AiMetricKey =
   | 'costPerUser'
   | 'inputTokens'
   | 'outputTokens'
+  | 'cacheReadTokens'
+  | 'cacheHitRate'
   | 'p95LatencyMs'
   | 'errorRate';
 
 export function metricReportDraft(
   scope: DraftScope,
   input: { metric: AiMetricKey; name: string }
-): ReportDraft {
+): ReportDraft | null {
   const filters = aiFiltersToChartFilters(scope.filters);
   const base = { type: 'event' as const, name: AI_EVENT, filters };
   const common = {
@@ -263,6 +270,26 @@ export function metricReportDraft(
           },
         ],
       };
+    case 'cacheReadTokens':
+      if (hasFilterReportsLack(scope.filters)) {
+        return null;
+      }
+      return {
+        ...common,
+        series: [
+          {
+            ...base,
+            id: 'A',
+            displayName: 'Cached tokens',
+            segment: 'property_sum',
+            property: 'properties.ai_cache_read_tokens',
+          },
+        ],
+      };
+    // A report totals a formula by averaging its buckets, which is not the
+    // period's cached tokens over its input tokens.
+    case 'cacheHitRate':
+      return null;
     case 'p95LatencyMs':
       return {
         ...common,
