@@ -176,6 +176,15 @@ describe('doctor on a v1 install', () => {
     );
   });
 
+  test('the header is found after a commented nested block with Windows line endings', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile =
+      'x {\r\n    reverse_proxy op-api:3000 {\r\n        transport http { # keep\r\n            read_timeout 1m\r\n        }\r\n        header_up X-Real-IP {client_ip}\r\n    }\r\n}\r\n';
+    expect(runDoctor(install).map((finding) => finding.id)).not.toContain(
+      'caddy/api-real-ip'
+    );
+  });
+
   test('a Caddyfile mixing line endings is repaired line by line', () => {
     const install = loadInstall(V1_FIXTURE);
     install.caddyfile = 'x {\r\n    reverse_proxy op-api:3000\n}\n';

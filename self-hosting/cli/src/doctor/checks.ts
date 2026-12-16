@@ -766,17 +766,18 @@ const blockSetsRealIp = (lines: string[], openingLine: number): boolean => {
 
 const withApiRealIp = (caddyfile: string): string => {
   const lines = caddyfile.split('\n');
+  const inspected = lines.map((line) => line.trimEnd());
   return lines
     .flatMap((line, index) => {
       const carriageReturn = line.endsWith('\r') ? '\r' : '';
-      const match = API_PROXY_LINE.exec(line.trimEnd());
+      const match = API_PROXY_LINE.exec(inspected[index] ?? '');
       if (!match) {
         return [line];
       }
       const [, indent = '', brace, comment] = match;
       const header = `${indent}    ${REAL_IP_HEADER}${carriageReturn}`;
       if (brace) {
-        return blockSetsRealIp(lines, index) ? [line] : [line, header];
+        return blockSetsRealIp(inspected, index) ? [line] : [line, header];
       }
       const opening = `${indent}reverse_proxy op-api:3000 {`;
       return [
