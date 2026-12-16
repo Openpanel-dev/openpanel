@@ -193,10 +193,10 @@ export function AnimatedSearchInput({
     <div
       aria-label={placeholder ?? 'Search'}
       className={cn(
-        'relative flex items-center rounded-md border border-input bg-background text-sm transition-[width] duration-300 ease-out',
+        'relative flex max-w-full items-center rounded-md border border-input bg-background text-sm transition-[width] duration-300 ease-out motion-reduce:transition-none',
         'focus-within:ring-2 focus-within:ring-ring focus-within:ring-offset-2 focus-within:ring-offset-background',
         'h-9 min-h-9',
-        isExpanded ? 'w-56 lg:w-72' : 'w-32'
+        isExpanded ? 'w-full sm:w-72 lg:w-80' : 'w-full sm:w-60'
       )}
       role="search"
     >

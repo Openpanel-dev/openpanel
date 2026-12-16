@@ -1,9 +1,11 @@
+import { scaleLinear } from '@visx/scale';
 import { curveMonotoneX } from 'd3-shape';
 import { ComposedChart } from '@/components/charts/composed-chart';
 import { Line } from '@/components/charts/line';
 import { OPChartTooltip } from '@/components/charts/op-tooltip';
 import { SeriesBar } from '@/components/charts/series-bar';
 import { YAxis } from '@/components/charts/y-axis';
+import { DEFAULT_Y_AXIS_ID } from '@/components/charts/y-axis-scales';
 import { useNumber } from '@/hooks/use-numer-formatter';
 import { getChartColor } from '@/utils/theme';
 
@@ -19,7 +21,8 @@ const REVENUE_BAR_RADIUS = 2;
 const HOVER_DOT_SIZE = 3;
 const HOVER_DOT_HALO_SCALE = 1.8;
 const LINE_WIDTH = 2;
-const AXIS_TICKS = 2;
+// The card chart is short, so the axis labels only 0 and the top of the scale.
+const AXIS_TICKS = 1;
 
 const EMPTY_STATE_BARS = [
   28, 42, 35, 50, 40, 56, 45, 60, 49, 32, 98, 29, 49, 69, 49, 20, 28, 42, 35,
@@ -52,6 +55,12 @@ export function ProjectChart({
     return <EmptyState />;
   }
 
+  // Round the top up to a tick so the line never runs above the top label.
+  const sessionsDomain = scaleLinear({
+    domain: [0, maxValue],
+    nice: AXIS_TICKS,
+  }).domain() as [number, number];
+
   return (
     <div className="relative h-full w-full pl-3">
       <ComposedChart
@@ -62,11 +71,12 @@ export function ProjectChart({
         margin={MARGIN}
         maxBarSize={REVENUE_MAX_BAR_SIZE}
         xDataKey="date"
-        yDomains={
-          hasRevenue
-            ? { [REVENUE_AXIS_ID]: [0, maxRevenue * REVENUE_HEADROOM] }
-            : undefined
-        }
+        yDomains={{
+          [DEFAULT_Y_AXIS_ID]: sessionsDomain,
+          ...(hasRevenue && {
+            [REVENUE_AXIS_ID]: [0, maxRevenue * REVENUE_HEADROOM],
+          }),
+        }}
       >
         <YAxis formatValue={number.short} numTicks={AXIS_TICKS} />
         {hasRevenue && (
