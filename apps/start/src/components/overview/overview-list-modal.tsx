@@ -199,9 +199,7 @@ export function OverviewListModal<T extends OverviewListItem>({
                       `1fr ${hasRevenue ? '100px' : ''} ${hasPageviews ? '80px' : ''} ${showSessions ? '80px' : ''}`.trim(),
                   }}
                 >
-                  <div className="min-w-0 truncate pr-2">
-                    {renderItem(item)}
-                  </div>
+                  <div className="min-w-0 pr-2">{renderItem(item)}</div>
 
                   {hasRevenue && (
                     <div className="flex items-center justify-end gap-2">
