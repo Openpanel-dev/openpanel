@@ -35,7 +35,7 @@ export const profileDeletionRoutes = defineRoutes((app) =>
         detail: {
           tags: MANAGE_TAGS,
           description:
-            'Permanently delete a profile with its events, sessions and replays. Anonymous events are deleted only inside sessions that belong to the profile; other anonymous sessions on the same device are kept, because a device can be shared. Deletion runs in the background every 6 hours and cannot be undone. Events sent after the request are kept, but a profile that is identified again before the deletion has run is removed and returns the next time it is identified.',
+            'Permanently delete a profile with its events, sessions and replays. Anonymous events are deleted only inside sessions that belong to the profile; other anonymous sessions on the same device are kept, because a device can be shared. Deletion runs in the background every 6 hours and cannot be undone. Events sent after the request are kept. If the person keeps using the product before the deletion has run, that day can be missing from retention and cohorts, and a session that was already under way at the request loses its session entry and its replay. A profile that is identified again before the deletion has run is removed and returns the next time it is identified.',
         },
       }
     )
