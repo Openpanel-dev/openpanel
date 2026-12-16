@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, mock } from 'bun:test';
+import { beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { getRedisCache } from '@openpanel/redis';
 import { bufferDepsWithCh } from '../../test/buffer-fixtures';
 import { testCoreConfig } from '../../test/config-fixture';
@@ -204,6 +204,285 @@ describe('SessionBuffer', () => {
 
     expect(result?.kind).toBe('extend');
     expect(await sessionBuffer.getBufferSize()).toBe(sizeBefore + 2);
+  });
+
+  it('addRevenue credits the live session and leaves its window alone', async () => {
+    const t0 = new Date();
+    await sessionBuffer.ingest(
+      makePayload({ createdAt: t0, path: '/pricing' })
+    );
+    const before = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    const sizeBefore = await sessionBuffer.getBufferSize();
+
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId,
+        sessionId,
+        revenue: 1080,
+      })
+    ).toMatchObject({ status: 'credited' });
+
+    const after = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(after?.revenue).toBe(1080);
+    expect(after?.version).toBe((before?.version ?? 0) + 1);
+    expect(after?.ended_at).toBe(before?.ended_at);
+    expect(after?.exit_path).toBe('/pricing');
+    expect(after?.event_count).toBe(before?.event_count);
+    // One (-1, old version) to cancel the resident row, one (+1, new version).
+    expect(await sessionBuffer.getBufferSize()).toBe(sizeBefore + 2);
+  });
+
+  it('addRevenue is a no-op when the slot holds another session or none', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const sizeBefore = await sessionBuffer.getBufferSize();
+
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId,
+        sessionId: 'some-other-session',
+        revenue: 500,
+      })
+    ).toEqual({ status: 'skipped' });
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId: 'unknown-device',
+        sessionId,
+        revenue: 500,
+      })
+    ).toEqual({ status: 'skipped' });
+
+    const session = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(session?.revenue).toBe(0);
+    expect(await sessionBuffer.getBufferSize()).toBe(sizeBefore);
+  });
+
+  it("addRevenue leaves the reaper's wallclock score alone", async () => {
+    await sessionBuffer.ingest(makePayload());
+    await redis.zadd(`session:wallclock:${projectId}`, 1000, deviceId);
+
+    await sessionBuffer.addRevenue({
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+    });
+
+    expect(await redis.zscore(`session:wallclock:${projectId}`, deviceId)).toBe(
+      '1000'
+    );
+  });
+
+  it('addRevenue credits a redelivered event once', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const credit = {
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+      creditId: 'event-1',
+    };
+
+    expect(await sessionBuffer.addRevenue(credit)).toMatchObject({
+      status: 'credited',
+    });
+    expect(await sessionBuffer.addRevenue(credit)).toMatchObject({
+      status: 'duplicate',
+    });
+
+    const session = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(session?.revenue).toBe(1080);
+  });
+
+  it('addRevenue rejects non-finite amounts and keeps the balance', async () => {
+    await sessionBuffer.ingest(makePayload());
+    await sessionBuffer.addRevenue({
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+    });
+
+    for (const revenue of [Number.POSITIVE_INFINITY, Number.NaN]) {
+      expect(
+        await sessionBuffer.addRevenue({
+          projectId,
+          deviceId,
+          sessionId,
+          revenue,
+        })
+      ).toEqual({ status: 'skipped' });
+    }
+
+    const session = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(session?.revenue).toBe(1080);
+  });
+
+  it('a duplicate credit reports the session that holds the amount', async () => {
+    await sessionBuffer.ingest(makePayload());
+    await sessionBuffer.addRevenue({
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+      creditId: 'event-1',
+    });
+    // The profile has since moved to another device's session.
+    await sessionBuffer.ingest(
+      makePayload({ deviceId: 'device-2', sessionId: 'session-2' })
+    );
+
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId: 'device-2',
+        sessionId: 'session-2',
+        revenue: 1080,
+        creditId: 'event-1',
+      })
+    ).toEqual({ status: 'duplicate', sessionId, deviceId });
+    expect(await sessionBuffer.getRevenueCredit(projectId, 'event-1')).toEqual({
+      sessionId,
+      deviceId,
+    });
+    const other = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId: 'device-2',
+    });
+    expect(other?.revenue).toBe(0);
+  });
+
+  it('a script that cannot append leaves the session and marker untouched', async () => {
+    await sessionBuffer.ingest(makePayload());
+    await sessionBuffer.tryFlush();
+    const before = await redis.get(`session:${projectId}:${deviceId}`);
+    // Wrong type for the ClickHouse buffer list: the append would fail.
+    await redis.del('session-buffer');
+    await redis.set('session-buffer', 'not-a-list');
+
+    await expect(
+      sessionBuffer.addRevenue({
+        projectId,
+        deviceId,
+        sessionId,
+        revenue: 1080,
+        creditId: 'event-1',
+      })
+    ).rejects.toThrow('WRONGTYPE');
+
+    expect(await redis.get(`session:${projectId}:${deviceId}`)).toBe(before);
+    expect(
+      await sessionBuffer.getRevenueCredit(projectId, 'event-1')
+    ).toBeNull();
+    await redis.del('session-buffer');
+  });
+
+  it('a credit the ACL would stop half-way writes nothing', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const before = await redis.get(`session:${projectId}:${deviceId}`);
+    const listBefore = await sessionBuffer.getBufferSize();
+
+    // RPUSH stays allowed, SET does not: the failure would land after the
+    // append if the script did not check its writes first.
+    await redis.call('ACL', 'SETUSER', 'default', '-set');
+    try {
+      await expect(
+        sessionBuffer.addRevenue({
+          projectId,
+          deviceId,
+          sessionId,
+          revenue: 1080,
+          creditId: 'event-1',
+        })
+      ).rejects.toThrow('NOPERM');
+    } finally {
+      await redis.call('ACL', 'SETUSER', 'default', '+set');
+    }
+
+    expect(await redis.get(`session:${projectId}:${deviceId}`)).toBe(before);
+    expect(await sessionBuffer.getBufferSize()).toBe(listBefore);
+    expect(
+      await sessionBuffer.getRevenueCredit(projectId, 'event-1')
+    ).toBeNull();
+  });
+
+  it('keeps the attribution a credit was accepted with', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const attribution = { country: 'US', path: '/pricing' };
+    await sessionBuffer.addRevenue({
+      projectId,
+      deviceId,
+      sessionId,
+      revenue: 1080,
+      creditId: 'event-1',
+      attribution,
+    });
+
+    expect(await sessionBuffer.getRevenueCredit(projectId, 'event-1')).toEqual({
+      sessionId,
+      deviceId,
+      attribution,
+    });
+  });
+
+  it('addRevenue re-reads and retries when the version moved under it', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const live = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    // A client write landed between the read and the script: the first read
+    // returns a version that is no longer the stored one.
+    const stale = { ...live!, version: live!.version - 1 };
+    const read = spyOn(sessionBuffer, 'getExistingSession');
+    read.mockImplementationOnce(async () => stale);
+
+    expect(
+      await sessionBuffer.addRevenue({
+        projectId,
+        deviceId,
+        sessionId,
+        revenue: 1080,
+      })
+    ).toMatchObject({ status: 'credited' });
+    read.mockRestore();
+
+    const session = await sessionBuffer.getExistingSession({
+      projectId,
+      deviceId,
+    });
+    expect(session?.revenue).toBe(1080);
+    expect(session?.version).toBe(live!.version + 1);
+  });
+
+  it('addRevenue throws on a Redis failure instead of reporting a no-op', async () => {
+    await sessionBuffer.ingest(makePayload());
+    const read = spyOn(sessionBuffer, 'getExistingSession');
+    read.mockImplementationOnce(async () => {
+      throw new Error('connection reset');
+    });
+
+    await expect(
+      sessionBuffer.addRevenue({ projectId, deviceId, sessionId, revenue: 1 })
+    ).rejects.toThrow('connection reset');
+    read.mockRestore();
   });
 
   it('returns kind=boundary when gap > 30min, with closed + current populated', async () => {

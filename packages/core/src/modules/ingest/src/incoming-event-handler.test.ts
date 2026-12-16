@@ -153,12 +153,22 @@ function makeDeps() {
   const enqueueSessionEnd = mock<IncomingEventDeps['enqueueSessionEnd']>(
     async () => undefined
   );
+  const addRevenue = mock<IncomingEventDeps['sessions']['addRevenue']>(
+    async ({ sessionId, deviceId }) => ({
+      status: 'credited' as const,
+      sessionId,
+      deviceId,
+    })
+  );
+  const getRevenueCredit = mock<
+    IncomingEventDeps['sessions']['getRevenueCredit']
+  >(async () => null);
   const addAiEvent = mock<IncomingEventDeps['aiEvents']['add']>(
     async () => undefined
   );
   const deps: IncomingEventDeps = {
     logger: noopLogger,
-    sessions: { getExistingSession, ingest },
+    sessions: { getExistingSession, ingest, addRevenue, getRevenueCredit },
     createEvent,
     checkNotificationRulesForEvent: mock(async () => true),
     projects: {
@@ -178,6 +188,8 @@ function makeDeps() {
     createEvent,
     getExistingSession,
     ingest,
+    addRevenue,
+    getRevenueCredit,
     enqueueSessionEnd,
     addAiEvent,
   };
@@ -466,6 +478,190 @@ describe('incomingEvent', () => {
       country: 'CA',
       referrer: 'https://google.com',
     });
+  });
+
+  test('credits server-side revenue to the profile session it rides on', async () => {
+    const { deps, createEvent, ingest, getExistingSession, addRevenue } = ctx;
+    getExistingSession.mockResolvedValueOnce(
+      makeSession({
+        id: 'paying-session',
+        device_id: 'paying-device',
+        profile_id: 'profile-123',
+        exit_path: '/pricing',
+      })
+    );
+
+    await incomingEvent(
+      buildJobData({
+        id: 'revenue-event-1',
+        event: {
+          name: 'revenue',
+          timestamp: new Date().toISOString(),
+          properties: { __revenue: 1080 },
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+        headers: {
+          'user-agent': 'OpenPanel Server/1.0',
+          'openpanel-sdk-name': 'server',
+          'openpanel-sdk-version': '1.0.0',
+          'request-id': '123',
+        },
+      }),
+      deps
+    );
+
+    expect(ingest).not.toHaveBeenCalled();
+    expect(addRevenue).toHaveBeenCalledTimes(1);
+    expect(addRevenue.mock.calls[0]![0]).toEqual({
+      projectId: expect.any(String),
+      deviceId: 'paying-device',
+      sessionId: 'paying-session',
+      revenue: 1080,
+      creditId: 'revenue-event-1',
+      attribution: expect.objectContaining({
+        sessionId: 'paying-session',
+        path: '/pricing',
+      }),
+    });
+    expect(createdEvents(createEvent)[0]!).toMatchObject({
+      name: 'revenue',
+      revenue: 1080,
+      sessionId: 'paying-session',
+      path: '/pricing',
+    });
+  });
+
+  test('a redelivered revenue event keeps the session it was credited to', async () => {
+    const {
+      deps,
+      createEvent,
+      getExistingSession,
+      addRevenue,
+      getRevenueCredit,
+    } = ctx;
+    // Credited to session A on the first delivery; the profile is on B now.
+    getRevenueCredit.mockResolvedValueOnce({
+      sessionId: 'session-a',
+      deviceId: 'device-a',
+      attribution: { country: 'US', path: '/pricing' },
+    });
+    getExistingSession.mockResolvedValueOnce(
+      makeSession({
+        id: 'session-b',
+        device_id: 'device-b',
+        country: 'CA',
+        exit_path: '/elsewhere',
+      })
+    );
+
+    await incomingEvent(
+      buildJobData({
+        id: 'revenue-event-1',
+        event: {
+          name: 'revenue',
+          timestamp: new Date().toISOString(),
+          properties: { __revenue: 1080 },
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+        headers: {
+          'user-agent': 'OpenPanel Server/1.0',
+          'openpanel-sdk-name': 'server',
+          'openpanel-sdk-version': '1.0.0',
+          'request-id': '123',
+        },
+      }),
+      deps
+    );
+
+    expect(getRevenueCredit).toHaveBeenCalledWith(
+      expect.any(String),
+      'revenue-event-1'
+    );
+    expect(addRevenue).not.toHaveBeenCalled();
+    expect(createdEvents(createEvent)[0]!).toMatchObject({
+      name: 'revenue',
+      sessionId: 'session-a',
+      deviceId: 'device-a',
+      country: 'US',
+      path: '/pricing',
+    });
+    // Rebuilt from the credit, not from the profile's current session.
+    expect(getExistingSession).not.toHaveBeenCalled();
+  });
+
+  test('does not credit revenue when no session or no amount', async () => {
+    const { deps, getExistingSession, addRevenue } = ctx;
+    const serverJob = (properties: Record<string, unknown>) =>
+      buildJobData({
+        event: {
+          name: 'revenue',
+          timestamp: new Date().toISOString(),
+          properties,
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+        headers: {
+          'user-agent': 'OpenPanel Server/1.0',
+          'openpanel-sdk-name': 'server',
+          'openpanel-sdk-version': '1.0.0',
+          'request-id': '123',
+        },
+      });
+
+    getExistingSession.mockResolvedValueOnce(null);
+    await incomingEvent(serverJob({ __revenue: 1080 }), deps);
+
+    getExistingSession.mockResolvedValueOnce(makeSession({ id: 's-1' }));
+    await incomingEvent(serverJob({}), deps);
+
+    expect(addRevenue).not.toHaveBeenCalled();
+  });
+
+  test('an excluded server revenue event leaves the session untouched', async () => {
+    const { deps, createEvent, getExistingSession, addRevenue } = ctx;
+    (deps.projects.getCached as ReturnType<typeof mock>).mockResolvedValue({
+      firstEventAt: new Date(),
+      filters: [
+        { type: 'event', name: 'revenue', segment: 'event', filters: [] },
+      ],
+    });
+    getExistingSession.mockResolvedValueOnce(makeSession({ id: 's-1' }));
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'revenue',
+          timestamp: new Date().toISOString(),
+          properties: { __revenue: 1080 },
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+        headers: {
+          'user-agent': 'OpenPanel Server/1.0',
+          'openpanel-sdk-name': 'server',
+          'openpanel-sdk-version': '1.0.0',
+          'request-id': '123',
+        },
+      }),
+      deps
+    );
+
+    expect(addRevenue).not.toHaveBeenCalled();
+    expect(createEvent).not.toHaveBeenCalled();
   });
 
   test('handles server events without any active session', async () => {
