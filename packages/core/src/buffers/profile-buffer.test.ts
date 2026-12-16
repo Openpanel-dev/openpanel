@@ -1,8 +1,10 @@
 import { afterAll, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { toStatement } from '@openpanel/db/src/clickhouse/sql';
 import { getRedisCache } from '@openpanel/redis';
+import { redactSensitive } from '@openpanel/shared/server';
 import { bufferDepsWithCh } from '../../test/buffer-fixtures';
 import { testCoreConfig } from '../../test/config-fixture';
+import { capturingLogger } from '../../test/rpc-fixtures';
 import type { IClickhouseProfile } from '../modules/profile/profile.service';
 
 // The client comes in as `BufferDeps.ch` and reads go through core's own
@@ -259,5 +261,37 @@ describe('ProfileBuffer', () => {
     // Insert must still have been called — no data loss even when fetch fails
     expect(chInsert).toHaveBeenCalled();
     expect(await profileBuffer.getBufferSize()).toBe(0);
+  });
+});
+
+describe('ProfileBuffer logging', () => {
+  it('logs the ids and the error on a Redis failure, never the profile or the command args', async () => {
+    const logger = capturingLogger();
+    const buffer = new ProfileBuffer({
+      ...bufferDepsWithCh({ insert: chInsert }),
+      createLogger: () => logger,
+    });
+    const profile = makeProfile({
+      email: 'SENTINEL_EMAIL@example.com',
+      properties: { last_url: 'https://shop.example/?token=SENTINEL_TOKEN' },
+    });
+    const redisError = Object.assign(new Error('Connection is closed.'), {
+      command: { name: 'rpush', args: ['profile', JSON.stringify(profile)] },
+    });
+    (buffer as unknown as { redis: unknown }).redis = {
+      rpush: () => Promise.reject(redisError),
+    };
+
+    await buffer.add(profile);
+
+    expect(logger.lines).toHaveLength(1);
+    expect(logger.lines[0]?.payload).toMatchObject({
+      id: 'profile-1',
+      projectId: 'project-1',
+    });
+    const redacted = JSON.stringify(redactSensitive(logger.lines));
+    expect(redacted).not.toContain('SENTINEL_EMAIL');
+    expect(redacted).not.toContain('SENTINEL_TOKEN');
+    expect(redacted).toContain('Connection is closed.');
   });
 });

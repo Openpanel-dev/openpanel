@@ -37,7 +37,7 @@ function classifyString(value: string): 'json' | 'malformed' | 'text' {
 }
 
 /** The shape `JSON.stringify(Buffer)` produces in the Node SDK. */
-function isSerializedBuffer(
+export function isSerializedBuffer(
   value: object
 ): value is { type: 'Buffer'; data: number[] } {
   return (
@@ -49,7 +49,7 @@ function isSerializedBuffer(
 }
 
 const utf8Decoder = new TextDecoder();
-function decodeSerializedBuffer(value: { data: number[] }): string {
+export function decodeSerializedBuffer(value: { data: number[] }): string {
   return utf8Decoder.decode(Uint8Array.from(value.data));
 }
 

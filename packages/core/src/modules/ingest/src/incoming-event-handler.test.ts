@@ -745,3 +745,220 @@ describe('incomingEvent with an ai row', () => {
     expect(addAiEvent).not.toHaveBeenCalled();
   });
 });
+
+describe('incomingEvent logging', () => {
+  const SENTINEL_URL =
+    'https://shop.example/reset?token=SENTINEL_RESET_TOKEN#access_token=SENTINEL_FRAGMENT';
+
+  function sentinelJob() {
+    return buildJobData({
+      event: {
+        name: 'screen_view',
+        timestamp: new Date().toISOString(),
+        isTimestampFromThePast: false,
+        properties: {
+          __path: SENTINEL_URL,
+          __referrer: 'https://idp.example/cb?code=SENTINEL_CODE',
+          plan: 'SENTINEL_PROPERTY',
+        },
+      },
+      headers: {
+        'request-id': '123',
+        'user-agent': 'SENTINEL_USER_AGENT',
+        'x-forwarded-for': '203.0.113.7',
+        'openpanel-sdk-name': 'web',
+        'openpanel-sdk-version': '1.0.0',
+      },
+    });
+  }
+
+  const SENTINELS = [
+    'SENTINEL_RESET_TOKEN',
+    'SENTINEL_FRAGMENT',
+    'SENTINEL_CODE',
+    'SENTINEL_PROPERTY',
+    'SENTINEL_USER_AGENT',
+    '203.0.113.7',
+  ];
+
+  function leakedSentinels(lines: unknown[]): string[] {
+    const logged = JSON.stringify(lines);
+    return SENTINELS.filter((sentinel) => logged.includes(sentinel));
+  }
+
+  test('a stored event is logged by name and project at debug, never its payload', async () => {
+    const lines: { level: string; args: unknown[] }[] = [];
+    const record =
+      (level: string) =>
+      (...args: unknown[]) => {
+        lines.push({ level, args });
+      };
+    const logger = {
+      fatal: record('fatal'),
+      error: record('error'),
+      warn: record('warn'),
+      info: record('info'),
+      debug: record('debug'),
+      trace: record('trace'),
+      child: () => logger,
+    };
+    const { deps, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+
+    await incomingEvent(sentinelJob(), { ...deps, logger });
+
+    expect(lines.some((line) => line.level === 'debug')).toBe(true);
+    expect(lines.filter((line) => line.level === 'info')).toEqual([]);
+    expect(leakedSentinels(lines)).toEqual([]);
+  });
+
+  test('a failed session_start logs the event name, not the event', async () => {
+    const lines: unknown[] = [];
+    const record = (...args: unknown[]) => {
+      lines.push(args);
+    };
+    const logger = {
+      fatal: record,
+      error: record,
+      warn: record,
+      info: record,
+      debug: record,
+      trace: record,
+      child: () => logger,
+    };
+    const { deps, ingest, createEvent } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+    createEvent.mockRejectedValueOnce(new Error('clickhouse down'));
+
+    await expect(
+      incomingEvent(sentinelJob(), { ...deps, logger })
+    ).rejects.toThrow('clickhouse down');
+
+    expect(JSON.stringify(lines)).toContain(
+      'Error creating session start event'
+    );
+    expect(leakedSentinels(lines)).toEqual([]);
+  });
+});
+
+describe('incomingEvent URL sanitizing', () => {
+  // Messages queued before the producer sanitized still carry raw URLs.
+  test('the stored event, session_start and its referrer carry no URL credentials', async () => {
+    const { deps, createEvent, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'screen_view',
+          timestamp: new Date().toISOString(),
+          isTimestampFromThePast: false,
+          properties: {
+            __path:
+              'https://shop.example/checkout/success?session_id=cs_SENTINEL&reset_token=SENTINEL_RESET&utm_source=mail&gclid=g1#access_token=SENTINEL_FRAGMENT',
+            __referrer:
+              'https://accounts.example/oauth/authorize?code=SENTINEL_CODE',
+            __query: { token: 'SENTINEL_CLIENT_QUERY', utm_medium: 'email' },
+          },
+        },
+      }),
+      deps
+    );
+
+    const stored = createdEvents(createEvent);
+    expect(stored).toHaveLength(2);
+    expect(JSON.stringify(stored)).not.toContain('SENTINEL');
+    for (const event of stored) {
+      expect(event).toMatchObject({
+        path: '/checkout/success',
+        origin: 'https://shop.example',
+        referrer: 'https://accounts.example/oauth/authorize',
+      });
+    }
+    const pageView = stored.find((event) => event.name === 'screen_view');
+    expect(pageView?.properties).toMatchObject({
+      __query: { utm_source: 'mail', gclid: 'g1', utm_medium: 'email' },
+    });
+    expect(
+      (pageView?.properties as Record<string, unknown>).__hash
+    ).toBeUndefined();
+  });
+
+  test('a plain anchor is still stored as __hash', async () => {
+    const { deps, createEvent } = ctx;
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'screen_view',
+          timestamp: new Date().toISOString(),
+          isTimestampFromThePast: false,
+          properties: { __path: 'https://shop.example/pricing#plans' },
+        },
+      }),
+      deps
+    );
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.properties).toMatchObject({ __hash: '#plans' });
+  });
+
+  test('a referrer inherited from a session stored before the upgrade is cut', async () => {
+    const { deps, createEvent, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'extend',
+      current: makeSession({
+        referrer: 'https://accounts.example/oauth/authorize?code=SENTINEL_OLD',
+        referrer_name:
+          'https://accounts.example/oauth/authorize?code=SENTINEL_OLD_NAME',
+      }),
+    });
+
+    await incomingEvent(buildJobData(), deps);
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.referrer).toBe('https://accounts.example/oauth/authorize');
+    expect(event?.referrerName).toBe(
+      'https://accounts.example/oauth/authorize'
+    );
+  });
+
+  test('a server event keeps utm labels and cleans a legacy session path', async () => {
+    const { deps, createEvent, getExistingSession } = ctx;
+    getExistingSession.mockResolvedValueOnce(
+      makeSession({
+        exit_path: 'Checkout?session_id=SENTINEL_EXIT&tab=2',
+        referrer_name: 'summer?email',
+      })
+    );
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'server_event',
+          timestamp: new Date().toISOString(),
+          properties: {},
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+      }),
+      deps
+    );
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.path).toBe('Checkout?tab=2');
+    expect(event?.referrerName).toBe('summer?email');
+  });
+});
