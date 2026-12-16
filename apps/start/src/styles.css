@@ -251,6 +251,12 @@ body {
     scrollbar-width: thin;
     scrollbar-color: oklch(from var(--foreground) l c h / 0.18) transparent;
   }
+
+  /* Links and buttons that bring no focus style of their own get a ring that is easy to see. */
+  :where(a, button, [role="button"]):focus-visible {
+    @apply outline-2 outline-offset-2 outline-highlight;
+  }
+
   body {
     @apply bg-background text-foreground;
   }

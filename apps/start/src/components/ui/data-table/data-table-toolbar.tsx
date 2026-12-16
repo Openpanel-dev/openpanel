@@ -203,6 +203,7 @@ export function AnimatedSearchInput({
       <SearchIcon className="ml-2 size-4 shrink-0" />
 
       <Input
+        aria-label={placeholder ?? 'Search'}
         className={cn(
           'absolute inset-0 h-full w-full rounded-md border-0 bg-transparent py-2 pr-7 pl-7 shadow-none',
           'focus-visible:ring-0 focus-visible:ring-offset-0',

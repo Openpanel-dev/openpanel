@@ -273,6 +273,7 @@ export function WidgetHeadSearchable<T extends string>({
         <div className="relative">
           <SearchIcon className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
+            aria-label={searchPlaceholder}
             className="rounded-none border-0 border-y bg-transparent pl-9 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground focus-visible:ring-offset-0"
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={searchPlaceholder}
