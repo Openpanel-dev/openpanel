@@ -263,7 +263,8 @@ export function sessionOwnersQuery(
   sessionIds: string[]
 ): SqlFragment {
   return sql`
-    SELECT id, argMax(profile_id, version) AS owner, argMax(device_id, version) AS device
+    SELECT id, argMax(profile_id, version) AS owner, argMax(device_id, version) AS device,
+      argMax(created_at, version) AS started_at
     FROM ${sql.id(TABLE_NAMES.sessions)}
     WHERE ${inProject(projectId)} AND id IN ${sql.array('String', sessionIds)}
     GROUP BY id

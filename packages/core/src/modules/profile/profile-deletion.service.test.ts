@@ -424,15 +424,18 @@ async function others() {
   const notifications = await deps.db.notification.findMany({
     where: { projectId },
   });
-  const isInAView = (tables: string[]) =>
-    tables.some((name) => name.startsWith('.inner'));
+  const values = await select<{ property_value: string }>(sql`
+    SELECT DISTINCT property_value FROM event_property_values_mv
+    WHERE project_id = ${sql.string(projectId)} AND name = 'signup'
+      AND property_key IN ('contact', 'plan')
+    ORDER BY property_value
+  `);
   return {
     sessionSigns: await sessionSigns(),
     keptEvents: await eventCount(sql`session_id = 'session-kept'`),
     anonymousEvents: await eventCount(sql`session_id = 'session-anonymous'`),
     keptEmail: (await profileEmails())[KEPT],
-    hasOwnPropertyValue: isInAView(await tablesHolding(KEPT_EMAIL)),
-    hasSharedPropertyValue: isInAView(await tablesHolding('pro')),
+    propertyValues: values.map((row) => row.property_value),
     notifiedPeople: notifications.map(
       ({ payload }) =>
         (payload as unknown as { event: { profileId: string } }).event.profileId
@@ -445,8 +448,7 @@ const OTHERS_UNTOUCHED = {
   keptEvents: 2,
   anonymousEvents: 1,
   keptEmail: KEPT_EMAIL,
-  hasOwnPropertyValue: true,
-  hasSharedPropertyValue: true,
+  propertyValues: [KEPT_EMAIL, 'pro'],
   notifiedPeople: [KEPT],
 };
 
@@ -688,9 +690,12 @@ describe('profile deletion', () => {
           await new Promise((resolve) => setTimeout(resolve, 20));
         }
       })();
-      await service().runDue();
-      isDeleting = false;
-      await browsing;
+      try {
+        await service().runDue();
+      } finally {
+        isDeleting = false;
+        await browsing;
+      }
       await flush();
       expect(await statusOf(id)).toBe('hidden');
 
@@ -876,44 +881,122 @@ describe('profile deletion', () => {
     expect(await service().get('another-project', first.id)).toBeNull();
   });
 
-  it('covers each of two first requests that arrive together', async () => {
-    const earlier = new Date(Date.now() - MINUTE_MS);
-    const later = new Date();
-    const { profileDeletion } = deps.db;
-    const overtaken = new Proxy(profileDeletion, {
-      get: (target, property, receiver) =>
-        property === 'updateMany'
-          ? async (args: Parameters<typeof profileDeletion.updateMany>[0]) => {
-              const updated = await profileDeletion.updateMany(args);
-              expect(updated.count).toBe(0);
-              // The earlier request creates its row before this one looks.
-              setSystemTime(earlier);
-              await service().request(projectId, GONE);
-              setSystemTime(later);
-              return updated;
-            }
-          : Reflect.get(target, property, receiver),
-    });
-    const db = new Proxy(deps.db, {
-      get: (target, property, receiver) =>
-        property === 'profileDeletion'
-          ? overtaken
-          : Reflect.get(target, property, receiver),
-    });
+  it('answers first requests that arrive together with one request', async () => {
+    const askedAt = new Date();
+    const answers = await Promise.all(
+      Array.from({ length: 10 }, () => service().request(projectId, GONE))
+    );
 
-    setSystemTime(later);
-    const answered = await createProfileDeletionService(
-      await testServiceDeps({ buffers, config: deps.config, logger, db }),
-      testServices()
-    ).request(projectId, GONE);
-
-    expect(answered.requestedAt).toEqual(later);
-    const stored = await profileDeletion.findMany({
+    expect(new Set(answers.map((answer) => answer.id)).size).toBe(1);
+    const stored = await deps.db.profileDeletion.findMany({
       where: { projectId },
-      orderBy: { requestedAt: 'asc' },
     });
-    expect(stored.map((row) => row.requestedAt)).toEqual([earlier, later]);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.requestedAt.getTime()).toBeGreaterThanOrEqual(
+      askedAt.getTime()
+    );
   });
+
+  it(
+    'keeps a replay that started after its owner was deleted',
+    async () => {
+      await service().request(projectId, KEPT);
+      const startedAt = new Date(Date.now() + HOUR_MS);
+      // Written without the row that cancels the first version, or ClickHouse
+      // could merge that version away before the deletion looks for it.
+      for (const [index, profileId] of [GONE, KEPT].entries()) {
+        await insert('sessions', {
+          id: 'session-handover',
+          device_id: DEVICE,
+          profile_id: profileId,
+          created_at: formatClickhouseDate(startedAt),
+          ended_at: formatClickhouseDate(startedAt),
+          sign: 1,
+          version: index + 1,
+        });
+      }
+      await replay('session-handover', startedAt);
+      await flush();
+      setSystemTime(new Date(startedAt.getTime() + HOUR_MS));
+      await service().request(projectId, GONE);
+
+      await service().runDue();
+
+      expect(await hasReplay('session-handover')).toBe(true);
+      expect(await sessionSigns()).toEqual({ 'session-handover': 2 });
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'goes on with other projects when a request is moved while it is picked',
+    async () => {
+      const other = `${PROJECT_PREFIX}${crypto.randomUUID()}`;
+      await deps.db.project.create({
+        data: { id: other, name: other, organizationId: ORGANIZATION_ID },
+      });
+      const moved = await service().request(projectId, GONE);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const { id } = await service().request(other, GONE);
+      const { profileDeletion } = deps.db;
+      let isMoved = false;
+      const moving = new Proxy(profileDeletion, {
+        get: (target, property, receiver) =>
+          property === 'findMany'
+            ? async (args: Parameters<typeof profileDeletion.findMany>[0]) => {
+                if (!isMoved) {
+                  isMoved = true;
+                  await profileDeletion.update({
+                    where: { id: moved.id },
+                    data: { requestedAt: new Date(Date.now() + MINUTE_MS) },
+                  });
+                }
+                return profileDeletion.findMany(args);
+              }
+            : Reflect.get(target, property, receiver),
+      });
+      const db = new Proxy(deps.db, {
+        get: (target, property, receiver) =>
+          property === 'profileDeletion'
+            ? moving
+            : Reflect.get(target, property, receiver),
+      });
+
+      await createProfileDeletionService(
+        await testServiceDeps({ buffers, config: deps.config, logger, db }),
+        testServices()
+      ).runDue();
+
+      const done = await service().get(other, id);
+      await deps.db.project.delete({ where: { id: other } });
+      expect(isMoved).toBe(true);
+      expect(await statusOf(moved.id)).toBe('pending');
+      expect(done?.status).toBe('hidden');
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
+    'splits ids that grow when they are escaped',
+    async () => {
+      const requestedAt = ago(HOUR_MS);
+      await deps.db.profileDeletion.createMany({
+        data: Array.from({ length: 16 }, (_, index) => ({
+          projectId,
+          profileId: `${"'".repeat(1900)}${index}`,
+          requestedAt,
+        })),
+      });
+
+      await service().runDue();
+
+      const hidden = await deps.db.profileDeletion.count({
+        where: { projectId, status: 'hidden' },
+      });
+      expect(hidden).toBe(16);
+    },
+    TEST_TIMEOUT_MS
+  );
 
   it(
     'waits a day between the passes when the first one comes late',

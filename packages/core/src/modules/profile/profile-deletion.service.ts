@@ -51,6 +51,8 @@ const LOCK_RENEW_MS = 20_000;
 const MAX_BATCH_SIZE = 100;
 // ClickHouse caps one URL parameter at 128 KB as sent, and a list is one.
 const MAX_LIST_BYTES = 100_000;
+/** What the ClickHouse client puts a backslash before. */
+const ESCAPED_IN_PARAMETER = /[\\'\t\n\r]/g;
 
 /**
  * A failed batch waits for a later run and comes back half the size, so one
@@ -142,22 +144,25 @@ export function createProfileDeletionService(
   ): Promise<ProfileDeletionView> {
     const requestedAt = new Date();
     const waiting = { projectId, profileId, status: 'pending' as const };
-    // Never back: two repeats at once can arrive here in either order.
-    await deps.db.profileDeletion.updateMany({
-      where: { ...waiting, requestedAt: { lt: requestedAt } },
-      data: { requestedAt },
-    });
-    const pending = await deps.db.profileDeletion.findFirst({
-      // An older one was created just now, by a request at the same moment.
-      where: { ...waiting, requestedAt: { gte: requestedAt } },
-      select: VIEW_FIELDS,
-    });
-    if (pending) {
-      return pending;
-    }
-    return deps.db.profileDeletion.create({
-      data: { projectId, profileId, requestedAt },
-      select: VIEW_FIELDS,
+    return deps.db.$transaction(async (tx) => {
+      // Requests for one person take turns, or each could create its own row.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([LOCK_KEY, projectId, profileId])}, 0))`;
+      // Never back: the turns can come in another order than the requests.
+      await tx.profileDeletion.updateMany({
+        where: { ...waiting, requestedAt: { lt: requestedAt } },
+        data: { requestedAt },
+      });
+      const pending = await tx.profileDeletion.findFirst({
+        where: waiting,
+        select: VIEW_FIELDS,
+      });
+      return (
+        pending ??
+        (await tx.profileDeletion.create({
+          data: { projectId, profileId, requestedAt },
+          select: VIEW_FIELDS,
+        }))
+      );
     });
   }
 
@@ -235,8 +240,9 @@ export function createProfileDeletionService(
   /** Requests of one project that failed equally often, untried ones first. */
   async function nextBatch(
     pass: DeletionPass,
-    { startedAt, failedProjects }: Run
+    run: Run
   ): Promise<DeletionRequest[]> {
+    const { startedAt, failedProjects } = run;
     const isOldEnough =
       pass === 'first'
         ? { requestedAt: { lte: startedAt } }
@@ -264,6 +270,10 @@ export function createProfileDeletionService(
       orderBy: { requestedAt: 'asc' },
       take: Math.max(1, Math.floor(MAX_BATCH_SIZE / 2 ** first.attempts)),
     });
+    if (rows.length === 0) {
+      // Asked for again since the lookup, so it waits for the next run.
+      return nextBatch(pass, run);
+    }
     return limitToOneList(
       rows.filter((row): row is typeof row & { profileId: string } =>
         Boolean(row.profileId)
@@ -335,10 +345,13 @@ export function createProfileDeletionService(
       session_id: string;
       profile_id: string;
     }>(deps, candidateSessionsQuery(projectId, profiles), deadline);
-    const owners = new Map([
-      ...requests.flatMap(({ profileId, sessionIds }) =>
+    const saved = new Map(
+      requests.flatMap(({ profileId, sessionIds }) =>
         sessionIds.map((id) => [id, profileId] as const)
-      ),
+      )
+    );
+    const owners = new Map([
+      ...saved,
       ...candidates.map((row) => [row.session_id, row.profile_id] as const),
     ]);
     const devices = new Set(profiles.keys());
@@ -347,10 +360,16 @@ export function createProfileDeletionService(
         id: string;
         owner: string;
         device: string;
+        started_at: string;
       }>(deps, sessionOwnersQuery(projectId, ids), deadline);
-      for (const { id, owner, device } of rows) {
+      for (const { id, owner, device, started_at } of rows) {
         devices.add(device);
-        if (profiles.has(owner)) {
+        const cutoff = profiles.get(owner);
+        const isKept =
+          cutoff &&
+          !saved.has(id) &&
+          convertClickhouseDateToJs(started_at) > cutoff;
+        if (cutoff && !isKept) {
           owners.set(id, owner);
         } else if (owner !== device) {
           owners.delete(id);
@@ -446,6 +465,9 @@ export function createProfileDeletionService(
           continue;
         }
         if (convertClickhouseDateToJs(session.created_at) > cutoff) {
+          if (owners.get(id) !== person) {
+            owners.delete(id);
+          }
           continue;
         }
         owners.set(id, person);
@@ -717,7 +739,9 @@ function chunkIds(ids: string[]): string[][] {
   const chunks: string[][] = [];
   let bytes = 0;
   for (const id of ids) {
-    const size = encodeURIComponent(`'${id}',`).length;
+    const escaped = id.replace(ESCAPED_IN_PARAMETER, '\\$&');
+    // As the client encodes it: `encodeURIComponent` leaves quotes alone.
+    const size = new URLSearchParams({ id: `'${escaped}',` }).toString().length;
     const current = chunks.at(-1);
     if (current && bytes + size <= MAX_LIST_BYTES) {
       current.push(id);

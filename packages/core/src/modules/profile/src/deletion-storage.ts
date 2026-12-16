@@ -120,6 +120,9 @@ export async function deleteRows(
       if (!(await hasRows(deps, table, where, deadline))) {
         return;
       }
+      if (performance.now() >= deadline) {
+        break;
+      }
       beforeDelete();
       await issueDelete(deps, table, where);
     }
