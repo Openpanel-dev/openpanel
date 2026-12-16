@@ -487,6 +487,46 @@ test('an owner removes another owner', async () => {
   expect(await membership(STRANGER.id)).toBeNull();
 });
 
+test('two owners removing each other at once leave one owner', async () => {
+  const owner = await membership(OWNER.id);
+  const coOwner = await deps.db.member.create({
+    data: { organizationId: ORG_ID, userId: STRANGER.id, role: 'owner' },
+  });
+  const coOwnerHeaders = await signIn(STRANGER.email);
+
+  const results = await Promise.allSettled([
+    service.removeOrganizationMember(deps, {
+      organizationId: ORG_ID,
+      memberId: coOwner.id,
+      requestedByUserId: OWNER.id,
+      headers: ownerHeaders,
+    }),
+    service.removeOrganizationMember(deps, {
+      organizationId: ORG_ID,
+      memberId: owner?.id ?? '',
+      requestedByUserId: STRANGER.id,
+      headers: coOwnerHeaders,
+    }),
+  ]);
+
+  expect(results.filter(({ status }) => status === 'fulfilled')).toHaveLength(
+    1
+  );
+  expect(
+    await deps.db.member.count({
+      where: { organizationId: ORG_ID, role: 'owner' },
+    })
+  ).toBe(1);
+
+  // Either may have won; the tests below act as the original owner.
+  await deps.db.member.deleteMany({
+    where: { organizationId: ORG_ID, userId: { in: [OWNER.id, STRANGER.id] } },
+  });
+  await deps.db.member.create({
+    data: { organizationId: ORG_ID, userId: OWNER.id, role: 'owner' },
+  });
+});
+
 test('an invite left open by a direct add does not let a removed member back in', async () => {
   const result = await invite(STRANGER.email);
   const inviteId = result.type === 'is_invited' ? result.invite.id : '';

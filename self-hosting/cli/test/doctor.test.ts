@@ -167,6 +167,15 @@ describe('doctor on a v1 install', () => {
     );
   });
 
+  test('a Caddyfile with Windows line endings is repaired and keeps them', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile = 'x {\r\n    reverse_proxy op-api:3000\r\n}\r\n';
+    applyFixes(install);
+    expect(install.caddyfile).toBe(
+      'x {\r\n    reverse_proxy op-api:3000 {\r\n        header_up X-Real-IP {client_ip}\r\n    }\r\n}\r\n'
+    );
+  });
+
   test('an api proxy that already sets X-Real-IP is left alone', () => {
     const install = loadInstall(V1_FIXTURE);
     install.caddyfile =

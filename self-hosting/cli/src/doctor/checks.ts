@@ -765,7 +765,8 @@ const blockSetsRealIp = (lines: string[], openingLine: number): boolean => {
 };
 
 const withApiRealIp = (caddyfile: string): string => {
-  const lines = caddyfile.split('\n');
+  const newline = caddyfile.includes('\r\n') ? '\r\n' : '\n';
+  const lines = caddyfile.split(newline);
   return lines
     .flatMap((line, index) => {
       const match = API_PROXY_LINE.exec(line);
@@ -784,7 +785,7 @@ const withApiRealIp = (caddyfile: string): string => {
         `${indent}}`,
       ];
     })
-    .join('\n');
+    .join(newline);
 };
 
 // Caddy forwards a client's own X-Real-IP, which the api keys rate limits on.

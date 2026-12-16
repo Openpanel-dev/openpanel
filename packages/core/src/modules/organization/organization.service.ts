@@ -1,6 +1,7 @@
 // `cacheable` keys on the call's arguments, so the caller's deps travel beside
 // the key rather than inside it, or the Redis key would change per request.
 
+import { randomUUID } from 'node:crypto';
 import { sql } from '@openpanel/db/src/clickhouse/sql';
 import type {
   AccessLevel,
@@ -62,6 +63,9 @@ const NON_BILLABLE_EVENT_NAMES = ['session_start', 'session_end'];
 const DELETE_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
 const PENDING_INVITE = 'pending';
 const CANCELED_INVITE = 'canceled';
+const MEMBER_REMOVAL_LOCK_MS = 10_000;
+const RELEASE_OWN_LOCK =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
 
 export async function getOrganizations(
   deps: ServiceDeps,
@@ -989,6 +993,37 @@ export async function revokeInvite(
   );
 }
 
+/**
+ * better-auth counts the owners before it deletes, outside any transaction, so
+ * two owners removing each other at once could leave none, and an organization
+ * without an admin is deleted.
+ */
+async function withMemberRemovalLock(
+  deps: ServiceDeps,
+  organizationId: string,
+  remove: () => Promise<void>
+): Promise<void> {
+  const key = `lock:remove-member:${organizationId}`;
+  const token = randomUUID();
+  const acquired = await deps.redis.set(
+    key,
+    token,
+    'PX',
+    MEMBER_REMOVAL_LOCK_MS,
+    'NX'
+  );
+  if (acquired !== 'OK') {
+    throw new TRPCBadRequestError(
+      'Another member is being removed right now. Try again in a moment.'
+    );
+  }
+  try {
+    await remove();
+  } finally {
+    await deps.redis.eval(RELEASE_OWN_LOCK, 1, key, token);
+  }
+}
+
 /** better-auth refuses to remove the last owner, and an owner unless by one. */
 export async function removeOrganizationMember(
   deps: ServiceDeps,
@@ -1011,15 +1046,17 @@ export async function removeOrganizationMember(
       'You cannot remove yourself from the organization'
     );
   }
-  await asTrpcError(
-    requireAuth(deps).api.removeMember({
-      headers: input.headers,
-      body: {
-        organizationId: input.organizationId,
-        memberIdOrEmail: input.memberId,
-      },
-    })
-  );
+  await withMemberRemovalLock(deps, input.organizationId, async () => {
+    await asTrpcError(
+      requireAuth(deps).api.removeMember({
+        headers: input.headers,
+        body: {
+          organizationId: input.organizationId,
+          memberIdOrEmail: input.memberId,
+        },
+      })
+    );
+  });
 }
 
 /**
