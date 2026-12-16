@@ -3,7 +3,7 @@ import { applyFixes, type Finding, type Install, runDoctor } from '../doctor';
 import { IMAGE_TAG_CHECK_ID } from '../doctor/checks';
 import { checkHost } from '../host';
 import { applyImage, chooseImage, imageDecisions } from '../image-choice';
-import { isInstallDir, loadInstall, writeInstall } from '../install';
+import { CADDYFILE, isInstallDir, loadInstall, writeInstall } from '../install';
 import { run } from '../run';
 import { type Fetcher, isCompiledBinary, selfUpdate } from '../self-update';
 import { showSupportBanner } from '../support-banner';
@@ -87,6 +87,8 @@ const updateSelf = async (
     return { kind: 'continue' };
   }
 };
+
+const PROXY_SERVICE = 'op-proxy';
 
 const listFindings = (findings: Finding[]) => {
   for (const finding of findings) {
@@ -237,6 +239,7 @@ export const upgrade = async (flags: UpgradeFlags): Promise<number> => {
     imageChanges.push(...applyImage(install, decision, image));
   }
   const changeCount = fixable.length + imageChanges.length;
+  let proxyConfigChanged = false;
   if (changeCount > 0) {
     listFindings(fixable);
     for (const change of imageChanges) {
@@ -250,6 +253,9 @@ export const upgrade = async (flags: UpgradeFlags): Promise<number> => {
       return 1;
     }
     const written = await writeInstall(flags.dir, install);
+    proxyConfigChanged =
+      written.includes(CADDYFILE) &&
+      install.compose.hasIn(['services', PROXY_SERVICE]);
     clackLog.success(`Updated ${written.join(', ')}`);
   }
 
@@ -258,8 +264,20 @@ export const upgrade = async (flags: UpgradeFlags): Promise<number> => {
     return pulled;
   }
   const started = await compose('up', flags.dir, ['--remove-orphans']);
-  if (started === 0) {
-    showSupportBanner(install);
+  if (started !== 0) {
+    return started;
   }
-  return started;
+  if (proxyConfigChanged) {
+    // Compose does not notice a changed bind-mounted file, so Caddy would keep
+    // running on the old one.
+    const reloaded = await compose('restart', flags.dir, [
+      '--no-deps',
+      PROXY_SERVICE,
+    ]);
+    if (reloaded !== 0) {
+      return reloaded;
+    }
+  }
+  showSupportBanner(install);
+  return 0;
 };

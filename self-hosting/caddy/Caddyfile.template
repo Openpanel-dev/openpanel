@@ -3,8 +3,10 @@ $DOMAIN_NAME {$SSL_CONFIG
     
     handle_path /api* {
         # The api keys rate limits on this header; a client must not set it.
+        # Not behind Cloudflare? Also set TRUSTED_IP_HEADER_ORDER=x-real-ip in
+        # .env, or a client can send its own CF-Connecting-IP.
         reverse_proxy op-api:3000 {
-            header_up X-Real-IP {remote_host}
+            header_up X-Real-IP {client_ip}
         }
     }
 

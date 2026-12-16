@@ -738,17 +738,59 @@ export const caddyBullboardRedirect: Check = (install) => {
   };
 };
 
-const API_PROXY = 'reverse_proxy op-api:3000';
-const REAL_IP_HEADER = 'header_up X-Real-IP {remote_host}';
+// `{client_ip}` is the connection's address, or the visitor's when the Caddyfile
+// names the proxy in front as trusted.
+const REAL_IP_HEADER = 'header_up X-Real-IP {client_ip}';
+const API_PROXY_LINE =
+  /^(\s*)reverse_proxy[ \t]+op-api:3000[ \t]*(\{)?[ \t]*(#.*)?$/;
+const SETS_REAL_IP = /^\s*header_up\s+X-Real-IP\s/i;
+const OPENS_BLOCK = /\{\s*(#.*)?$/;
+const CLOSES_BLOCK = /^\s*\}/;
 
-// Caddy forwards a client's own X-Real-IP, and the api reads that header
-// first, so without this anyone picks the IP their rate limits are keyed on.
-export const caddyApiRealIp: Check = (install) => {
-  const caddyfile = install.caddyfile;
-  if (caddyfile === null) {
-    return null;
+const blockSetsRealIp = (lines: string[], openingLine: number): boolean => {
+  let depth = 1;
+  for (const line of lines.slice(openingLine + 1)) {
+    if (CLOSES_BLOCK.test(line)) {
+      depth -= 1;
+    } else if (depth === 1 && SETS_REAL_IP.test(line)) {
+      return true;
+    } else if (OPENS_BLOCK.test(line)) {
+      depth += 1;
+    }
+    if (depth === 0) {
+      return false;
+    }
   }
-  if (!caddyfile.includes(API_PROXY) || caddyfile.includes(REAL_IP_HEADER)) {
+  return false;
+};
+
+const withApiRealIp = (caddyfile: string): string => {
+  const lines = caddyfile.split('\n');
+  return lines
+    .flatMap((line, index) => {
+      const match = API_PROXY_LINE.exec(line);
+      if (!match) {
+        return [line];
+      }
+      const [, indent = '', brace, comment] = match;
+      const header = `${indent}    ${REAL_IP_HEADER}`;
+      if (brace) {
+        return blockSetsRealIp(lines, index) ? [line] : [line, header];
+      }
+      const opening = `${indent}reverse_proxy op-api:3000 {`;
+      return [
+        comment ? `${opening} ${comment}` : opening,
+        header,
+        `${indent}}`,
+      ];
+    })
+    .join('\n');
+};
+
+// Caddy forwards a client's own X-Real-IP, which the api keys rate limits on.
+export const caddyApiRealIp: Check = (install) => {
+  const { caddyfile } = install;
+  if (caddyfile === null || withApiRealIp(caddyfile) === caddyfile) {
     return null;
   }
   return {
@@ -758,15 +800,7 @@ export const caddyApiRealIp: Check = (install) => {
     detail:
       'Sign-in and API rate limits are keyed on that header, so a caller could pick their own. Caddy should set it from the connection.',
     fix: (target) => {
-      target.caddyfile = (target.caddyfile ?? '')
-        .replace(
-          /^(\s*)reverse_proxy op-api:3000[ \t]*\{[ \t]*$/m,
-          `$1${API_PROXY} {\n$1    ${REAL_IP_HEADER}`
-        )
-        .replace(
-          /^(\s*)reverse_proxy op-api:3000[ \t]*$/m,
-          `$1${API_PROXY} {\n$1    ${REAL_IP_HEADER}\n$1}`
-        );
+      target.caddyfile = withApiRealIp(target.caddyfile ?? '');
     },
   };
 };

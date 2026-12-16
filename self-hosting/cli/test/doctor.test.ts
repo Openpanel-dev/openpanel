@@ -131,7 +131,7 @@ describe('doctor on a v1 install', () => {
     const install = loadInstall(V1_FIXTURE);
     applyFixes(install);
     expect(install.caddyfile).toContain(
-      '        reverse_proxy op-api:3000 {\n            header_up X-Real-IP {remote_host}\n        }\n'
+      '        reverse_proxy op-api:3000 {\n            header_up X-Real-IP {client_ip}\n        }\n'
     );
   });
 
@@ -141,7 +141,38 @@ describe('doctor on a v1 install', () => {
       'x {\n    reverse_proxy op-api:3000 {\n        flush_interval -1\n    }\n}\n';
     applyFixes(install);
     expect(install.caddyfile).toBe(
-      'x {\n    reverse_proxy op-api:3000 {\n        header_up X-Real-IP {remote_host}\n        flush_interval -1\n    }\n}\n'
+      'x {\n    reverse_proxy op-api:3000 {\n        header_up X-Real-IP {client_ip}\n        flush_interval -1\n    }\n}\n'
+    );
+  });
+
+  test('a commented-out header, or one on another proxy, does not count', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile =
+      'x {\n    reverse_proxy op-api:3000 { # API\n        # header_up X-Real-IP {client_ip}\n    }\n    reverse_proxy op-worker:3000 {\n        header_up X-Real-IP {client_ip}\n    }\n}\n';
+    applyFixes(install);
+    expect(install.caddyfile).toContain(
+      '    reverse_proxy op-api:3000 { # API\n        header_up X-Real-IP {client_ip}\n'
+    );
+    expect(runDoctor(install).map((finding) => finding.id)).not.toContain(
+      'caddy/api-real-ip'
+    );
+  });
+
+  test('a trailing comment on a one-line api proxy is kept', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile = 'x {\n    reverse_proxy op-api:3000 # API\n}\n';
+    applyFixes(install);
+    expect(install.caddyfile).toBe(
+      'x {\n    reverse_proxy op-api:3000 { # API\n        header_up X-Real-IP {client_ip}\n    }\n}\n'
+    );
+  });
+
+  test('an api proxy that already sets X-Real-IP is left alone', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile =
+      'x {\n    reverse_proxy op-api:3000 {\n        header_up X-Real-IP {http.request.header.CF-Connecting-IP}\n    }\n}\n';
+    expect(runDoctor(install).map((finding) => finding.id)).not.toContain(
+      'caddy/api-real-ip'
     );
   });
 
