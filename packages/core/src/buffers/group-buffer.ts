@@ -6,7 +6,7 @@ import { formatClickhouseDate } from '../shared/ch-dates';
 import { TABLE_NAMES } from '../shared/ch-tables';
 import { BaseBuffer, type BufferDeps } from './base-buffer';
 
-type IGroupBufferEntry = {
+interface IGroupBufferEntry {
   project_id: string;
   id: string;
   type: string;
@@ -15,24 +15,24 @@ type IGroupBufferEntry = {
   created_at: string;
   version: string;
   deleted: number;
-};
+}
 
-type IGroupCacheEntry = {
+interface IGroupCacheEntry {
   id: string;
   project_id: string;
   type: string;
   name: string;
   properties: Record<string, string>;
   created_at: string;
-};
+}
 
-export type IGroupBufferInput = {
+export interface IGroupBufferInput {
   id: string;
   projectId: string;
   type: string;
   name: string;
   properties?: Record<string, unknown>;
-};
+}
 
 const DEFAULT_BATCH_SIZE = 200;
 const DEFAULT_CHUNK_SIZE = 1000;
@@ -143,10 +143,16 @@ export class GroupBuffer extends BaseBuffer {
           .exec();
 
         if (!result) {
-          this.logger.error({ input }, 'Failed to add group to Redis');
+          this.logger.error(
+            { id: input.id, projectId: input.projectId },
+            'Failed to add group to Redis'
+          );
         }
       } catch (error) {
-        this.logger.error({ err: error, input }, 'Failed to add group');
+        this.logger.error(
+          { err: error, id: input.id, projectId: input.projectId },
+          'Failed to add group'
+        );
       }
     });
   }
