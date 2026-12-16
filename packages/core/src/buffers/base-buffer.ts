@@ -6,7 +6,11 @@ import { type ChQueryInput, type ChScope, chQuery } from '../ch-query';
 import type { CoreConfig } from '../config';
 import type { Logger } from '../logger';
 import type { ServiceDeps } from '../services';
-import { extendLockScript, releaseLockScript } from './redis-script';
+import {
+  extendLockScript,
+  releaseLockScript,
+  removeUnderLockScript,
+} from './redis-script';
 
 /** What a buffer needs from the boot scope; a test constructs its own. */
 export interface BufferDeps {
@@ -131,6 +135,8 @@ export class BaseBuffer {
    * list insert the same batch twice and then trim a batch nobody inserted.
    */
   private lockLost = false;
+  /** Set while `whileFlushPaused` runs its callback. */
+  private pauseLockId: string | null = null;
   /**
    * One flush per buffer per process. The Redis lock keeps workers apart; this
    * keeps the cron's concurrent runs apart, so `lockLost` always describes the
@@ -630,6 +636,7 @@ export class BaseBuffer {
     }
 
     this.lockLost = false;
+    this.pauseLockId = lockId;
     const stopKeepAlive = this.keepLockAlive(lockId);
     try {
       if (flushFirst) {
@@ -642,6 +649,7 @@ export class BaseBuffer {
       return result;
     } finally {
       stopKeepAlive();
+      this.pauseLockId = null;
       this.flushInFlight = false;
       await this.releaseLock(lockId);
     }
@@ -700,6 +708,7 @@ export class BaseBuffer {
   /**
    * Drops queued rows. Only inside `whileFlushPaused`: a flush trims the list by
    * count, so removing rows under it would make it trim rows it never inserted.
+   * Redis checks the lock with each removal, as it can be lost at any moment.
    */
   protected async removeQueued(
     shouldRemove: (line: string) => boolean
@@ -723,7 +732,14 @@ export class BaseBuffer {
       }
     }
     for (const line of doomed) {
-      await redis.lrem(key, 0, line);
+      const removed = await removeUnderLockScript(
+        redis,
+        [this.lockKey, key],
+        [this.pauseLockId ?? '', line]
+      );
+      if (removed === -1) {
+        throw new Error(`${this.name}: flush lock was lost while paused`);
+      }
     }
   }
 

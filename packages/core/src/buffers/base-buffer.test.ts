@@ -240,4 +240,21 @@ describe('BaseBuffer.whileFlushPaused', () => {
     );
     await redis.del('lock-test:queue');
   });
+
+  it('drops nothing once another worker has the lock', async () => {
+    const buffer = new TestBuffer(() => Promise.resolve());
+    await redis.del('lock-test:queue');
+    await redis.rpush('lock-test:queue', 'a', 'b');
+
+    await expect(
+      buffer.whileFlushPaused(async () => {
+        await redis.set('lock:lock-test', 'another-worker');
+        await buffer.dropQueued(() => true);
+      })
+    ).rejects.toThrow('lock was lost');
+
+    expect(await redis.lrange('lock-test:queue', 0, -1)).toEqual(['a', 'b']);
+    expect(await redis.get('lock:lock-test')).toBe('another-worker');
+    await redis.del('lock-test:queue');
+  });
 });

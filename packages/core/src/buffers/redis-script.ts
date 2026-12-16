@@ -35,6 +35,18 @@ else
 end
 `);
 
+/**
+ * KEYS: the lock, a list. ARGV: the lock's owner, the entry to remove from the
+ * list. Returns -1 and removes nothing once someone else has the lock.
+ */
+export const removeUnderLockScript = defineRedisScript(`
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("lrem", KEYS[2], 0, ARGV[2])
+else
+  return -1
+end
+`);
+
 /** ARGV[2]: the new TTL in seconds. */
 export const extendLockScript = defineRedisScript(`
 if redis.call("get", KEYS[1]) == ARGV[1] then
