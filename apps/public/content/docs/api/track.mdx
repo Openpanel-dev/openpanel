@@ -81,7 +81,7 @@ op.track('subscription_renewed', { profileId: 'user_123', __geo: false });
 - Works on `track` only. For `identify` and `ai`, send the `x-client-ip` header.
 - Replaces the IP address of the request for the location lookup, the [device ID](/docs/how-it-works#device-id) and bot detection.
 - Is stored with the event as a property. The `x-client-ip` header is not stored.
-- Is not validated. A value that is not an IP address gives an event without a location.
+- Is not validated. An empty value falls back to the IP address of the request. Any other value that is not an IP address gives an event without a location.
 - Can be set by any client, with or without a client secret.
 
 ### `__geo`
