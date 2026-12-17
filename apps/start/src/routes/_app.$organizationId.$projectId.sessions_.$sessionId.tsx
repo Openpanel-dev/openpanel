@@ -186,7 +186,7 @@ function VisitorCard({
       </WidgetHead>
       <WidgetBody className="p-0">
         <Link
-          className="group row items-center gap-3 p-4 transition-colors hover:bg-def-100"
+          className="group row items-center gap-3 p-4 transition-colors hover:bg-def-100 focus-visible:-outline-offset-2"
           params={{ organizationId, projectId, profileId: session.profileId }}
           to="/$organizationId/$projectId/profiles/$profileId"
         >

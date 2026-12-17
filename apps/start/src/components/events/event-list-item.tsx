@@ -37,7 +37,7 @@ export function EventListItem(props: EventListItemProps) {
   return (
     <button
       className={cn(
-        'card flex w-full items-center justify-between rounded-lg p-4 transition-colors hover:bg-light-background',
+        'card flex w-full items-center justify-between rounded-lg p-4 transition-colors hover:bg-light-background focus-visible:-outline-offset-2',
         meta?.conversion &&
           `bg-${meta.color}-50 dark:bg-${meta.color}-900 hover:bg-${meta.color}-100 dark:hover:bg-${meta.color}-700`
       )}

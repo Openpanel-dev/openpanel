@@ -183,7 +183,7 @@ export function PagesTable({ projectId }: PagesTableProps) {
 
   return (
     <>
-      <DataTableToolbarContainer>
+      <DataTableToolbarContainer className="flex-wrap sm:flex-nowrap">
         <AnimatedSearchInput
           onChange={setSearch}
           placeholder="Search pages"
