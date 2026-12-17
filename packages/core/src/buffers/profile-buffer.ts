@@ -123,7 +123,10 @@ export class ProfileBuffer extends BaseBuffer {
 
         await this.redis.rpush(this.redisKey, JSON.stringify(profile));
       } catch (error) {
-        this.logger.error({ err: error, profile }, 'Failed to add profile');
+        this.logger.error(
+          { err: error, id: profile.id, projectId: profile.project_id },
+          'Failed to add profile'
+        );
       }
     });
   }

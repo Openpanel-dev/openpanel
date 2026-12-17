@@ -4,6 +4,11 @@ import { alphabetIds } from '../../../report/report.constants';
 import { getPreviousMetric } from '../../../report/src/previous-metric';
 import type { ConcreteSeries } from './types';
 
+/** What pairs a series with its previous period: the definition and the breakdown values. */
+function periodKey(serie: ConcreteSeries): string {
+  return `${serie.definitionIndex}:::${serie.name.slice(1).join(':::')}`;
+}
+
 /**
  * Format concrete series into FinalChart format (backward compatible)
  * TODO: Migrate frontend to use cleaner ChartResponse format
@@ -47,6 +52,14 @@ export function format(
         )
       : concreteSeries;
 
+  const previousByKey = new Map<string, ConcreteSeries>();
+  for (const serie of previousSeries ?? []) {
+    const key = periodKey(serie);
+    if (!previousByKey.has(key)) {
+      previousByKey.set(key, serie);
+    }
+  }
+
   const series = visibleConcreteSeries.map((cs) => {
     const definition = definitions[cs.definitionIndex];
     const alphaId = includeAlphaIds
@@ -79,11 +92,7 @@ export function format(
         ? definition.displayName || definition.formula || 'Formula'
         : definition?.name || cs.context.event || 'unknown';
 
-    const previousSerie = previousSeries?.find(
-      (ps) =>
-        ps.definitionIndex === cs.definitionIndex &&
-        ps.name.slice(1).join(':::') === cs.name.slice(1).join(':::')
-    );
+    const previousSerie = previousByKey.get(periodKey(cs));
 
     return {
       id: slug(cs.id),

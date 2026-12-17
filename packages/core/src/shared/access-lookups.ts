@@ -100,6 +100,30 @@ export function getMemberProjectGrants(
 }
 
 /**
+ * A `selected`-scope member who creates a project gets it in their selection,
+ * or they cannot open what they just made. Run it in the creating transaction.
+ */
+export async function grantProjectToCreator(
+  db: Pick<Db, 'member' | 'memberProject'>,
+  {
+    userId,
+    organizationId,
+    projectId,
+  }: { userId: string; organizationId: string; projectId: string }
+): Promise<void> {
+  const member = await db.member.findFirst({
+    where: { organizationId, userId, projectScope: 'selected' },
+    select: { id: true },
+  });
+  if (!member) {
+    return;
+  }
+  await db.memberProject.create({
+    data: { memberId: member.id, projectId },
+  });
+}
+
+/**
  * Emails of the members who can open one project, by the same rule as
  * `getProjectAccess`. Per-project mail (weekly digests, notification rules)
  * goes through this: mailing every member of the organization sends a

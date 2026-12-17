@@ -89,6 +89,14 @@ test.describe('ai observability', () => {
     await expect(cards).toContainText('Cost');
     await expect(cards).toContainText('Calls');
     await expect(cards).toContainText('Latency p95');
+    const reportLinks = page.getByRole('link', { name: 'Open as report' });
+    await cards.getByRole('button', { name: /^Cached tokens/ }).click();
+    const linksWithMetricReport = await reportLinks.count();
+    // A report cannot total a rate over the period, so the hit rate offers none.
+    await cards.getByRole('button', { name: /^Cache hit rate/ }).click();
+    await expect(reportLinks).toHaveCount(linksWithMetricReport - 1);
+    await cards.getByRole('button', { name: /^Cost/ }).first().click();
+    await expect(reportLinks).toHaveCount(linksWithMetricReport);
     // The seeded SaaS project has four models; the cost widget lists them.
     await expect(page.getByText('Cost by model')).toBeVisible();
     await expect(page.getByText('gpt-5-mini').first()).toBeVisible();

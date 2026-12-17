@@ -3,6 +3,7 @@ import { stripTrailingSlash } from '@openpanel/shared';
 import { format } from 'date-fns';
 import type { Logger } from '../../logger';
 import type { ServiceDeps, Services } from '../../services';
+import { grantProjectToCreator } from '../../shared/access-lookups';
 import { hashClientSecret, newClientSecret } from '../../shared/client-secret';
 import {
   getReferrerWithQuery,
@@ -220,6 +221,11 @@ export async function createOnboardingProject(
         type: 'read',
         secret: hashedMcpSecret,
       },
+    });
+    await grantProjectToCreator(tx, {
+      userId,
+      organizationId: organization.id,
+      projectId: project.id,
     });
     return { client: createdClient, mcpClient: createdMcpClient };
   });

@@ -37,6 +37,10 @@ The salt used for device ID generation rotates **daily at midnight** (UTC). This
 
 When the salt rotates, all device IDs change, effectively anonymizing tracking data on a daily basis while still allowing session continuity within a 24-hour period.
 
+### Your own device ID
+
+If you pass a `deviceId` to the SDK, for example one you keep in a first-party cookie after the visitor consents, OpenPanel uses it instead of the hash. It does not rotate, so a returning visitor stays the same device across days. See [Remember returning visitors](/docs/device-id).
+
 ## Session ID
 
 A **session** represents a continuous period of user activity. Sessions are used to group related events together and understand user behavior patterns.

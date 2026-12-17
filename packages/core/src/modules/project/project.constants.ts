@@ -4,7 +4,11 @@
 // extends it as a bound identifier.
 
 import { z } from 'zod';
-import { zChartEvent } from '../report/report.constants';
+import {
+  type IChartEventFilter,
+  zChartEvent,
+  zChartEventFilter,
+} from '../report/report.constants';
 
 export const ProjectTypeNames = {
   website: 'Website',
@@ -43,8 +47,31 @@ export const zProjectFilterProfileId = z.object({
 });
 export type IProjectFilterProfileId = z.infer<typeof zProjectFilterProfileId>;
 
+/** A blank value counts as none: every text contains it. */
+export function isUnfilledFilter(
+  filter: Pick<IChartEventFilter, 'operator' | 'value'>
+): boolean {
+  if (filter.operator === 'isNull' || filter.operator === 'isNotNull') {
+    return false;
+  }
+  return (
+    filter.value.length === 0 ||
+    filter.value.some((value) => value === null || String(value).trim() === '')
+  );
+}
+
+const zProjectEventFilter = zChartEventFilter.superRefine((filter, ctx) => {
+  if (isUnfilledFilter(filter)) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `Enter a value for the "${filter.name}" filter, or remove it`,
+    });
+  }
+});
+
 export const zProjectFilterEvent = zChartEvent.extend({
   type: z.literal('event'),
+  filters: z.array(zProjectEventFilter).default([]),
 });
 export type IProjectFilterEvent = z.infer<typeof zProjectFilterEvent>;
 

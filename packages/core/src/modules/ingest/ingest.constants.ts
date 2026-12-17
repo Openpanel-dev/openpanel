@@ -1,16 +1,53 @@
 import { z } from 'zod';
 import { type IAiPayload, zAiPayload } from '../ai/ai.constants';
-import {
+import { zEventGroupId, zEventGroupIds } from '../group/group.constants';
+
+export {
   MAX_GROUP_ID_LENGTH,
   MAX_GROUPS_PER_EVENT,
-  zEventGroupId,
-  zEventGroupIds,
 } from '../group/group.constants';
-
-export { MAX_GROUP_ID_LENGTH, MAX_GROUPS_PER_EVENT };
 
 /** Event names the ingestion pipeline mints itself; a caller may not send them. */
 export const RESERVED_EVENT_NAMES = ['session_start', 'session_end'] as const;
+
+/**
+ * Query parameters dropped from every tracked URL (page URL, `__query`,
+ * referrer) before anything is queued or stored. A parameter is dropped when
+ * one word of its name (split on `_`, `-`, `.` and camelCase) is in this list,
+ * so `reset_token`, `accessToken` and `api-key` all match while `keyword` does
+ * not.
+ */
+export const SECRET_QUERY_PARAM_WORDS = [
+  'token',
+  'accesstoken',
+  'idtoken',
+  'refreshtoken',
+  'jwt',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'key',
+  'apikey',
+  'auth',
+  'oauth',
+  'authorization',
+  'credential',
+  'credentials',
+  'sig',
+  'signature',
+  'otp',
+  'session',
+  'sessionid',
+  'sid',
+  'nonce',
+] as const;
+
+/**
+ * Parameter names dropped only as a whole name: as one word of a longer name
+ * they are usually harmless (`promo_code`, `zip_code`).
+ */
+export const SECRET_QUERY_PARAM_NAMES = ['code'] as const;
 
 const MAX_EVENT_LENGTH = 80;
 
@@ -317,7 +354,7 @@ export const zAliasPayload = z.object({
 
 export const zReplayPayload = z.object({
   chunk_index: z.number().int().min(0).max(65_535),
-  events_count: z.number().int().min(1),
+  events_count: z.number().int().min(1).max(65_535),
   is_full_snapshot: z.boolean(),
   started_at: z.string().datetime(),
   ended_at: z.string().datetime(),

@@ -34,3 +34,18 @@ export const zUpdateGroup = z.object({
   properties: z.record(z.string(), z.string()).optional(),
 });
 export type IUpdateGroup = z.infer<typeof zUpdateGroup>;
+
+/** The `group.listProfiles` columns a client may sort by; the query sorts server-side. */
+export const GROUP_MEMBER_SORT_COLUMNS = ['createdAt', 'lastSeenAt'] as const;
+export type GroupMemberSortColumn = (typeof GROUP_MEMBER_SORT_COLUMNS)[number];
+
+export const GROUP_MEMBER_SORT_ORDERS = ['asc', 'desc'] as const;
+export type GroupMemberSortOrder = (typeof GROUP_MEMBER_SORT_ORDERS)[number];
+
+export const DEFAULT_GROUP_MEMBER_SORT = {
+  sortBy: 'createdAt',
+  sortOrder: 'desc',
+} as const satisfies {
+  sortBy: GroupMemberSortColumn;
+  sortOrder: GroupMemberSortOrder;
+};

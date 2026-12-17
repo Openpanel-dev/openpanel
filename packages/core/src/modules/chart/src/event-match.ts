@@ -12,6 +12,10 @@ export function eventNamesOf(event: MatchableEvent): string[] {
   return [event.name];
 }
 
+export function matchesEveryEvent(eventNames: string[]): boolean {
+  return eventNames.includes('*');
+}
+
 /**
  * The WHERE condition selecting a series' events, or null for every event.
  * ClickHouse prunes with the `name` bloom index through the OR, so a custom

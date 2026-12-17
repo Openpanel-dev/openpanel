@@ -123,7 +123,13 @@ export const chartRouter = createTRPCRouter({
     }),
 
   properties: protectedProcedure
-    .input(z.object({ event: z.string().optional(), projectId: z.string() }))
+    .input(
+      z.object({
+        event: z.string().optional(),
+        customEventId: z.string().optional(),
+        projectId: z.string(),
+      })
+    )
     .query(async ({ input, ctx }) => {
       await ctx.services.auth.requireProjectAccess({
         userId: ctx.session.userId,
@@ -137,6 +143,7 @@ export const chartRouter = createTRPCRouter({
     .input(
       z.object({
         event: z.string(),
+        customEventId: z.string().optional(),
         property: z.string(),
         projectId: z.string(),
       })

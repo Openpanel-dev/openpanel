@@ -107,10 +107,12 @@ export function SelectDashboard({
           </Button>
         </div>
       ) : (
-        <div className="row flex-wrap gap-2">
+        <div className="row -m-1 max-h-60 scroll-p-1 flex-wrap gap-2 overflow-y-auto p-1">
           {dashboards.map((dashboard) => (
             <Button
               aria-pressed={value === dashboard.id}
+              autoHeight
+              className="wrap-anywhere max-w-full whitespace-normal text-left"
               key={dashboard.id}
               onClick={() => onChange(dashboard.id)}
               type="button"

@@ -1,7 +1,13 @@
 import type { IServiceProfile } from '@openpanel/core';
 import type { UseQueryResult } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import type { PaginationState, Table, Updater } from '@tanstack/react-table';
+import type {
+  ColumnSort,
+  PaginationState,
+  SortingState,
+  Table,
+  Updater,
+} from '@tanstack/react-table';
 import { getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { memo, useCallback } from 'react';
 import { useColumns } from './columns';
@@ -23,18 +29,28 @@ import { arePropsEqual } from '@/utils/are-props-equal';
 
 const PAGE_SIZE = 50;
 
-type Props = {
+export interface ProfilesTableSort {
+  columns: readonly string[];
+  value: ColumnSort;
+  /** `null` goes back to the default order. */
+  onChange: (next: ColumnSort | null) => void;
+}
+
+interface Props {
   query: UseQueryResult<RouterOutputs['profile']['list'], unknown>;
   type: 'profiles' | 'power-users';
   pageSize?: number;
-};
+  /** Only for a query that sorts server-side; without it no header is sortable. */
+  sort?: ProfilesTableSort;
+}
 
 const LOADING_DATA = [{}, {}, {}, {}, {}, {}, {}, {}, {}] as IServiceProfile[];
 
 export const ProfilesTable = memo(
-  ({ type, query, pageSize = PAGE_SIZE }: Props) => {
+  ({ type, query, pageSize = PAGE_SIZE, sort }: Props) => {
     const { data, isLoading, isError } = query;
-    const columns = useColumns(type);
+    const columns = useColumns(type, sort?.columns);
+    const sorting: SortingState = sort ? [sort.value] : [];
     const navigate = useNavigate();
     const { organizationId, projectId } = useAppParams();
 
@@ -66,6 +82,7 @@ export const ProfilesTable = memo(
       manualPagination: true,
       manualFiltering: true,
       manualSorting: true,
+      enableSorting: sort !== undefined,
       columns,
       rowCount: data?.meta.count,
       pageCount: Math.ceil(
@@ -76,6 +93,7 @@ export const ProfilesTable = memo(
       },
       state: {
         pagination,
+        sorting,
         columnVisibility,
         columnOrder,
       },
@@ -87,6 +105,12 @@ export const ProfilesTable = memo(
             ? updaterOrValue(pagination)
             : updaterOrValue;
         setPage(nextPagination.pageIndex + 1);
+      },
+      onSortingChange: (updater: Updater<SortingState>) => {
+        const [next] =
+          typeof updater === 'function' ? updater(sorting) : updater;
+        sort?.onChange(next ?? null);
+        setPage(1);
       },
       getRowId: (row, index) => row.id ?? `loading-${index}`,
     });
@@ -113,6 +137,7 @@ export const ProfilesTable = memo(
     'query.data',
     'type',
     'pageSize',
+    'sort.value',
   ])
 );
 

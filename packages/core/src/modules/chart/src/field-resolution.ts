@@ -425,6 +425,14 @@ export function isWildcardPropertyKey(rawProperty: string): boolean {
   return property.replace(new RegExp(`^${match}.`), '').includes('%');
 }
 
+/** A `*` key reads every index of an array property: `Array(String)`, not `String`. */
+export function selectsPropertyArray(rawProperty: string): boolean {
+  const property = normalizeEventField(rawProperty);
+  return (
+    matchPropertyMapPrefix(property) !== undefined && property.includes('*')
+  );
+}
+
 export function getSelectPropertyKey(
   rawProperty: string,
   projectId?: string,
@@ -471,7 +479,7 @@ export function getSelectPropertyKey(
     match === 'properties' && eventsAlias ? `${eventsAlias}.${match}` : match
   );
 
-  if (property.includes('*')) {
+  if (selectsPropertyArray(property)) {
     return sql`arrayMap(x -> trim(x), mapValues(mapExtractKeyLike(${map}, ${sql.string(
       transformPropertyKey(property)
     )})))`;

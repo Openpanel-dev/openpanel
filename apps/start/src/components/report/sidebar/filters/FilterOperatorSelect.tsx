@@ -16,6 +16,8 @@ interface FilterOperatorSelectProps {
   // The filter's declared value type. Constrains which operators are offered
   // (e.g. a Number can't `contains`, a Boolean only `is`/`isNot`).
   type?: IChartFilterValueType;
+  /** Replaces the operators the type allows. */
+  allowedOperators?: readonly IChartEventFilterOperator[];
   children?: React.ReactNode;
 }
 
@@ -23,6 +25,7 @@ export function FilterOperatorSelect({
   value,
   onChange,
   type,
+  allowedOperators = getOperatorsForType(type),
   children,
 }: FilterOperatorSelectProps) {
   const trigger = children ?? (
@@ -33,7 +36,7 @@ export function FilterOperatorSelect({
 
   return (
     <DropdownMenuComposed
-      items={getOperatorsForType(type).map((key) => ({
+      items={allowedOperators.map((key) => ({
         value: key,
         label: operatorsShort[key],
         // Only show the descriptive sub-line when it adds info beyond the

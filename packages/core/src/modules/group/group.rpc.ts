@@ -6,7 +6,12 @@
 
 import { z } from 'zod';
 import { createTRPCRouter, protectedProcedure } from '../../rpc/base';
-import { zCreateGroup, zUpdateGroup } from './group.constants';
+import {
+  GROUP_MEMBER_SORT_COLUMNS,
+  GROUP_MEMBER_SORT_ORDERS,
+  zCreateGroup,
+  zUpdateGroup,
+} from './group.constants';
 import {
   createGroup,
   deleteGroup,
@@ -162,6 +167,8 @@ export const groupRouter = createTRPCRouter({
           .max(MAX_LIST_TAKE)
           .default(DEFAULT_LIST_TAKE),
         search: z.string().optional(),
+        sortBy: z.enum(GROUP_MEMBER_SORT_COLUMNS).optional(),
+        sortOrder: z.enum(GROUP_MEMBER_SORT_ORDERS).optional(),
       })
     )
     .query(async ({ input, ctx }) => {

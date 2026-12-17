@@ -315,6 +315,36 @@ describe('ingestTrack — events transport', () => {
     expect(partitionKey).toBe(DEVICE_ID);
   });
 
+  it('strips URL credentials before the event is produced', async () => {
+    const produce = mock(async () => undefined);
+
+    await ingestTrack(
+      request({
+        type: 'track',
+        payload: {
+          name: 'screen_view',
+          properties: {
+            __deviceId: DEVICE_ID,
+            __path:
+              'https://shop.example/checkout?session_id=cs_SENTINEL&utm_source=mail#access_token=SENTINEL_FRAGMENT',
+            __referrer:
+              'https://accounts.example/oauth/authorize?code=SENTINEL_CODE',
+          },
+        },
+      } as ITrackHandlerPayload),
+      transport(produce)
+    );
+
+    const [queueData] = produce.mock.calls[0] as unknown as [
+      { event: { properties: Record<string, unknown> } },
+    ];
+    expect(JSON.stringify(queueData)).not.toContain('SENTINEL');
+    expect(queueData.event.properties).toMatchObject({
+      __path: 'https://shop.example/checkout?utm_source=mail',
+      __referrer: 'https://accounts.example/oauth/authorize',
+    });
+  });
+
   it('surfaces a produce failure instead of falling back to another queue', async () => {
     const produce = mock(() => Promise.reject(new Error('kafka unavailable')));
 
