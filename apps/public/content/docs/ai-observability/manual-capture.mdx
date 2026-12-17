@@ -91,7 +91,7 @@ A trace does not need an explicit `trace` event; the trace list aggregates from 
 | `stream` | boolean | Whether the response was streamed. |
 | `modelParameters` | object | `temperature`, `maxTokens`, `topP` and friends. |
 | `privacyMode` | boolean | Drops `input`, `output` and `tools` before storage. |
-| `properties` | object | Your own properties; filterable and breakdown-able like on any event. |
+| `properties` | object | Your own properties; filterable and breakdown-able like on any event. Set `__geo: false` here to [skip the location lookup](/docs/api/track#location-and-ip-address). |
 | `profileId`, `groups`, `deviceId` | | Who the call belongs to. |
 | `timestamp` | ISO 8601 | Back-dates the event; send the call's start time. |
 
