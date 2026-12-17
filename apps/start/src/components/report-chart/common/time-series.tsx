@@ -39,10 +39,13 @@ export type TimeSeriesPoint = Record<string, unknown> & { date: string };
 /** What the line, area and histogram report charts share around their bklit chart. */
 export function useTimeSeriesChart({
   data,
+  isPlaceholderData,
   series,
   chartType,
 }: {
   data: ITimeSeriesChartData;
+  /** The previous report's chart, still shown while the current one loads. */
+  isPlaceholderData: boolean;
   series: IVisibleSeries;
   chartType: IChartType;
 }) {
@@ -126,6 +129,19 @@ export function useTimeSeriesChart({
       if (shareId || !clickedData?.date) {
         return [];
       }
+      const addReference: ChartClickMenuItem = {
+        label: 'Add Reference',
+        icon: <BookmarkIcon size={16} />,
+        onClick: () => {
+          pushModal('AddReference', {
+            datetime: new Date(clickedData.date).toISOString(),
+          });
+        },
+      };
+      // The report no longer describes these points, so it can't find their users.
+      if (isPlaceholderData) {
+        return [addReference];
+      }
       return [
         {
           label: 'View Users',
@@ -151,21 +167,14 @@ export function useTimeSeriesChart({
             });
           },
         },
-        {
-          label: 'Add Reference',
-          icon: <BookmarkIcon size={16} />,
-          onClick: () => {
-            pushModal('AddReference', {
-              datetime: new Date(clickedData.date).toISOString(),
-            });
-          },
-        },
+        addReference,
       ];
     },
     [
       shareId,
       projectId,
       data,
+      isPlaceholderData,
       reportSeries,
       breakdowns,
       globalFilters,

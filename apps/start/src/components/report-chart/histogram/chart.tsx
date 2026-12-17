@@ -24,14 +24,20 @@ const MAX_BAR_WIDTH = 48;
 
 interface Props {
   data: ITimeSeriesChartData;
+  isPlaceholderData: boolean;
   series: IVisibleSeries;
 }
 
-export function Chart({ data, series }: Props) {
+export function Chart({ data, isPlaceholderData, series }: Props) {
   const {
     report: { options },
   } = useReportChartContext();
-  const chart = useTimeSeriesChart({ data, series, chartType: 'histogram' });
+  const chart = useTimeSeriesChart({
+    data,
+    isPlaceholderData,
+    series,
+    chartType: 'histogram',
+  });
   const isStacked = options?.type === 'histogram' && options.stacked === true;
   // Stacking applies to every bar series, so stacked histograms show the
   // previous period in the tooltip only.

@@ -22,11 +22,17 @@ const PREVIOUS_FILL_OPACITY = 0.15;
 
 interface Props {
   data: ITimeSeriesChartData;
+  isPlaceholderData: boolean;
   series: IVisibleSeries;
 }
 
-export function Chart({ data, series }: Props) {
-  const chart = useTimeSeriesChart({ data, series, chartType: 'area' });
+export function Chart({ data, isPlaceholderData, series }: Props) {
+  const chart = useTimeSeriesChart({
+    data,
+    isPlaceholderData,
+    series,
+    chartType: 'area',
+  });
   const stackedData = useMemo(
     () => stackSeries(chart.chartData, series),
     [chart.chartData, series]

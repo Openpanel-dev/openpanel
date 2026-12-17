@@ -18,11 +18,17 @@ import { getChartColor } from '@/utils/theme';
 
 interface Props {
   data: ITimeSeriesChartData;
+  isPlaceholderData: boolean;
   series: IVisibleSeries;
 }
 
-export function Chart({ data, series }: Props) {
-  const chart = useTimeSeriesChart({ data, series, chartType: 'linear' });
+export function Chart({ data, isPlaceholderData, series }: Props) {
+  const chart = useTimeSeriesChart({
+    data,
+    isPlaceholderData,
+    series,
+    chartType: 'linear',
+  });
 
   return (
     <TimeSeriesFrame chartType="linear" menu={chart.menu} series={series}>
