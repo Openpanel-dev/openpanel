@@ -52,7 +52,8 @@ const projectIdFor = (timezone: string) =>
 
 const report = (
   timezone: string,
-  interval: IReportInput['interval']
+  interval: IReportInput['interval'],
+  overrides: Partial<IReportInput> = {}
 ): IReportInput => ({
   projectId: projectIdFor(timezone),
   chartType: 'linear',
@@ -64,6 +65,7 @@ const report = (
   endDate: '2024-04-30 23:59:59',
   previous: false,
   metric: 'sum',
+  ...overrides,
 });
 
 let service: ReturnType<typeof import('./chart.service').createChartService>;
@@ -212,5 +214,80 @@ describe('chart.bucketProfiles', () => {
         firstTime: true,
       })
     ).toEqual(['monday', 'tuesday']);
+  });
+
+  describe("stays inside the chart's period", () => {
+    const listed = async (
+      timezone: string,
+      interval: IReportInput['interval'],
+      overrides: Partial<IReportInput>
+    ) => {
+      const chart = await service.execute(
+        report(timezone, interval, overrides)
+      );
+      const points = (chart.series[0]?.data ?? []).filter(
+        (point) => point.count > 0
+      );
+      const lists = await Promise.all(
+        points.map((point) =>
+          service.bucketProfiles({
+            projectId: projectIdFor(timezone),
+            date: point.date,
+            startDate: chart.startDate,
+            endDate: chart.endDate,
+            interval,
+            series: [signup],
+          })
+        )
+      );
+      return {
+        counts: points.map((point) => point.count),
+        users: lists.map((list) => list.map((profile) => profile.id).sort()),
+      };
+    };
+
+    for (const timezone of TIMEZONES) {
+      it(`leaves out a user before a Tuesday start in ${timezone}`, async () => {
+        for (const interval of ['week', 'month'] as const) {
+          const { counts, users } = await listed(timezone, interval, {
+            startDate: '2024-03-12 00:00:00',
+            endDate: '2024-03-15 23:59:59',
+          });
+          expect(counts).toEqual([1]);
+          expect(users).toEqual([['tuesday']]);
+        }
+      });
+    }
+
+    it('cuts the last bucket at the end of the period', async () => {
+      const { counts, users } = await listed('UTC', 'week', {
+        startDate: '2024-03-11 00:00:00',
+        endDate: '2024-03-11 23:59:59',
+      });
+      expect(counts).toEqual([1]);
+      expect(users).toEqual([['monday']]);
+    });
+
+    it('cuts hours and days a custom range only covers in part', async () => {
+      for (const interval of ['hour', 'day'] as const) {
+        const { users } = await listed('Asia/Kolkata', interval, {
+          startDate: '2024-03-10 20:45:00',
+          endDate: '2024-03-12 21:14:00',
+        });
+        expect(users).toEqual([['monday']]);
+      }
+    });
+
+    it('returns the period a relative range resolved to', async () => {
+      const chart = await service.execute(
+        report('America/New_York', 'day', {
+          range: '7d',
+          startDate: null,
+          endDate: null,
+        })
+      );
+      expect(chart.startDate).toMatch(/^\d{4}-\d{2}-\d{2} 00:00:00$/);
+      expect(chart.endDate > chart.startDate).toBe(true);
+    });
   });
 });

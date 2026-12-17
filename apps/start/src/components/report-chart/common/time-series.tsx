@@ -23,7 +23,7 @@ import {
 import type { IVisibleSeries } from '@/hooks/use-visible-series';
 import { useTRPC } from '@/integrations/trpc/react';
 import { pushModal } from '@/modals';
-import type { IChartData } from '@/trpc/client';
+import type { ITimeSeriesChartData } from '@/trpc/client';
 import { cn } from '@/utils/cn';
 import { getChartColor } from '@/utils/theme';
 
@@ -39,10 +39,13 @@ export type TimeSeriesPoint = Record<string, unknown> & { date: string };
 /** What the line, area and histogram report charts share around their bklit chart. */
 export function useTimeSeriesChart({
   data,
+  isPlaceholderData,
   series,
   chartType,
 }: {
-  data: IChartData;
+  data: ITimeSeriesChartData;
+  /** The previous report's chart, still shown while the current one loads. */
+  isPlaceholderData: boolean;
   series: IVisibleSeries;
   chartType: IChartType;
 }) {
@@ -58,6 +61,7 @@ export function useTimeSeriesChart({
       unit,
       series: reportSeries,
       breakdowns,
+      globalFilters,
     },
     shareId,
   } = useReportChartContext();
@@ -125,6 +129,19 @@ export function useTimeSeriesChart({
       if (shareId || !clickedData?.date) {
         return [];
       }
+      const addReference: ChartClickMenuItem = {
+        label: 'Add Reference',
+        icon: <BookmarkIcon size={16} />,
+        onClick: () => {
+          pushModal('AddReference', {
+            datetime: new Date(clickedData.date).toISOString(),
+          });
+        },
+      };
+      // The report no longer describes these points, so it can't find their users.
+      if (isPlaceholderData) {
+        return [addReference];
+      }
       return [
         {
           label: 'View Users',
@@ -137,6 +154,7 @@ export function useTimeSeriesChart({
                 projectId,
                 series: reportSeries,
                 breakdowns: breakdowns || [],
+                globalFilters,
                 interval,
                 startDate,
                 endDate,
@@ -149,23 +167,17 @@ export function useTimeSeriesChart({
             });
           },
         },
-        {
-          label: 'Add Reference',
-          icon: <BookmarkIcon size={16} />,
-          onClick: () => {
-            pushModal('AddReference', {
-              datetime: new Date(clickedData.date).toISOString(),
-            });
-          },
-        },
+        addReference,
       ];
     },
     [
       shareId,
       projectId,
       data,
+      isPlaceholderData,
       reportSeries,
       breakdowns,
+      globalFilters,
       interval,
       startDate,
       endDate,

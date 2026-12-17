@@ -44,7 +44,13 @@ export function ReportHistogramChart() {
 
   return (
     <SeriesWithTable
-      chart={(series) => <Chart data={res.data} series={series} />}
+      chart={(series) => (
+        <Chart
+          data={res.data}
+          isPlaceholderData={res.isPlaceholderData}
+          series={series}
+        />
+      )}
       data={res.data}
     />
   );
