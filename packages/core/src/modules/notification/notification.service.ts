@@ -341,6 +341,52 @@ export function getFunnelRules(
   return rules.filter(isFunnelRule);
 }
 
+type ITemplateEvent = IServiceCreateEventPayload | IServiceEvent;
+
+/** Events read back from ClickHouse keep nested properties under dotted keys. */
+function getPlaceholderValue(
+  placeholder: string,
+  event: ITemplateEvent | undefined
+) {
+  const value = pathOr('', placeholder.split('.'), event);
+  if (value || !placeholder.startsWith(PROPERTIES_PREFIX)) {
+    return value;
+  }
+  const propertyKey = placeholder.slice(PROPERTIES_PREFIX.length);
+  return pathOr('', ['properties', propertyKey], event);
+}
+
+function fillTemplate({
+  template,
+  eventName,
+  ruleName,
+  event,
+}: {
+  template: string;
+  eventName: string;
+  ruleName: string;
+  event: ITemplateEvent | undefined;
+}): string {
+  let filled = template
+    .replaceAll('$EVENT_NAME', eventName)
+    .replaceAll('$RULE_NAME', ruleName)
+    .replaceAll('{{rule_name}}', ruleName);
+
+  const placeholderMatches = filled.match(/{{[^}]+}}/g) || [];
+  for (const match of placeholderMatches) {
+    const value = getPlaceholderValue(match.slice(2, -2), event);
+
+    if (value) {
+      filled = filled.replaceAll(
+        match,
+        typeof value === 'object' ? JSON.stringify(value) : value
+      );
+    }
+  }
+
+  return filled;
+}
+
 export function notificationTemplateEvent({
   payload,
   rule,
@@ -351,27 +397,15 @@ export function notificationTemplateEvent({
   if (!rule.template) {
     return `You received a new "${payload.name}" event`;
   }
-  let template = rule.template
-    .replaceAll('$EVENT_NAME', payload.name)
-    .replaceAll('$RULE_NAME', rule.name)
-    .replaceAll('{{rule_name}}', rule.name);
-
-  const placeholderMatches = template.match(/{{[^}]+}}/g) || [];
-  for (const match of placeholderMatches) {
-    const path = match.slice(2, -2);
-    const value = pathOr('', path.split('.'), payload);
-
-    if (value) {
-      template = template.replaceAll(
-        match,
-        typeof value === 'object' ? JSON.stringify(value) : value
-      );
-    }
-  }
-
-  return template;
+  return fillTemplate({
+    template: rule.template,
+    eventName: payload.name,
+    ruleName: rule.name,
+    event: payload,
+  });
 }
 
+/** `events` must be in funnel order: placeholders read the completing event. */
 export function notificationTemplateFunnel({
   events,
   rule,
@@ -382,9 +416,12 @@ export function notificationTemplateFunnel({
   if (!rule.template) {
     return `Funnel "${rule.name}" completed`;
   }
-  return rule.template
-    .replaceAll('$EVENT_NAME', events.map((e) => e.name).join(' -> '))
-    .replaceAll('$RULE_NAME', rule.name);
+  return fillTemplate({
+    template: rule.template,
+    eventName: events.map((event) => event.name).join(' -> '),
+    ruleName: rule.name,
+    event: events.at(-1),
+  });
 }
 
 /** `Prisma.JsonNull`/`DbNull` don't narrow through `!==`; this predicate does. */
