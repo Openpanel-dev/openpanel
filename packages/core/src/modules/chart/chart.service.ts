@@ -20,6 +20,7 @@ import type {
   ICriteria,
   IInterval,
   IReportInput,
+  TimeSeriesChart,
 } from '../report/report.constants';
 import type { IServiceReport } from '../report/report.service';
 import { getChartStartEndDate } from '../report/src/chart-dates';
@@ -699,6 +700,12 @@ export interface ChartBucketProfilesRequest {
   projectId: string;
   /** ISO string of the data point's bucket. */
   date: string;
+  /**
+   * The period the chart counted, as it returned it. Resolving a relative range
+   * again would give a later period than the one on screen.
+   */
+  startDate?: string | null;
+  endDate?: string | null;
   interval: IInterval;
   series: IChartSeries;
   breakdowns?: Record<string, string>;
@@ -727,6 +734,8 @@ export async function getChartBucketProfiles(
     chartBucketProfilesQuery({
       projectId: input.projectId,
       bucketDate: formatClickhouseDate(new Date(input.date)),
+      startDate: input.startDate ?? undefined,
+      endDate: input.endDate ?? undefined,
       interval: input.interval,
       event: serie,
       breakdowns: input.breakdowns ?? {},
@@ -822,7 +831,7 @@ export function createChartService(
   const retention = createRetentionService(deps, services);
 
   return {
-    execute: (input: IReportInput): Promise<FinalChart> =>
+    execute: (input: IReportInput): Promise<TimeSeriesChart> =>
       executeChart(deps, input),
     executeAggregate: (input: IReportInput): Promise<FinalChart> =>
       executeAggregateChart(deps, input),

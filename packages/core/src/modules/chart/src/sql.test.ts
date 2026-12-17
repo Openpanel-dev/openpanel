@@ -901,6 +901,23 @@ describe('chartBucketProfilesQuery', () => {
     expect(rendered.text).toEndWith('LIMIT 7');
   });
 
+  it('bounds the bucket and its profile join by the period of the chart', async () => {
+    const { chartBucketProfilesQuery } = await import('./sql');
+    const rendered = render(
+      chartBucketProfilesQuery({
+        ...bucket,
+        startDate: START,
+        endDate: END,
+        breakdowns: { 'profile.properties.plan': 'pro' },
+        limit: 7,
+      })
+    );
+    const period = `created_at >= toDateTime('${START}') AND created_at <= toDateTime('${END}')`;
+
+    expect(rendered.text.split(period)).toHaveLength(3);
+    await explain(rendered);
+  });
+
   it('keeps the LIMIT last when joins and breakdowns are present', async () => {
     const { chartBucketProfilesQuery } = await import('./sql');
     const rendered = render(

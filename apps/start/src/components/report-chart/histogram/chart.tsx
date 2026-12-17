@@ -14,7 +14,7 @@ import { SeriesBar } from '@/components/charts/series-bar';
 import { XAxis } from '@/components/charts/x-axis';
 import { YAxis } from '@/components/charts/y-axis';
 import type { IVisibleSeries } from '@/hooks/use-visible-series';
-import type { IChartData } from '@/trpc/client';
+import type { ITimeSeriesChartData } from '@/trpc/client';
 import { getChartColor } from '@/utils/theme';
 
 const BAR_RADIUS = 4;
@@ -23,7 +23,7 @@ const STACK_GAP = 2;
 const MAX_BAR_WIDTH = 48;
 
 interface Props {
-  data: IChartData;
+  data: ITimeSeriesChartData;
   series: IVisibleSeries;
 }
 

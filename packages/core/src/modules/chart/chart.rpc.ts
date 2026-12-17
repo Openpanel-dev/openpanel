@@ -222,6 +222,14 @@ export const chartRouter = createTRPCRouter({
       z.object({
         projectId: z.string(),
         date: z.string().describe('The date for the data point (ISO string)'),
+        startDate: z
+          .string()
+          .nullish()
+          .describe('Start of the period the chart counted, as it returned it'),
+        endDate: z
+          .string()
+          .nullish()
+          .describe('End of the period the chart counted, as it returned it'),
         interval: zTimeInterval.default('day'),
         series: zChartSeries,
         breakdowns: z.record(z.string(), z.string()).optional(),

@@ -4,6 +4,7 @@ import { getOrganizationSubscriptionChartEndDate } from '../../../organization/o
 import type {
   FinalChart,
   IReportInput,
+  TimeSeriesChart,
 } from '../../../report/report.constants';
 import { compute } from './compute';
 import { fetch, fetchAggregate } from './fetch';
@@ -33,7 +34,7 @@ async function normalizeWithinSubscription(
 export async function executeChart(
   deps: ServiceDeps,
   input: IReportInput
-): Promise<FinalChart> {
+): Promise<TimeSeriesChart> {
   const normalized = await normalizeWithinSubscription(deps, input);
   const executionPlan = plan(normalized);
   // Distribution buckets are not periods, and continuous bins differ between
@@ -64,13 +65,18 @@ export async function executeChart(
       : Promise.resolve<ConcreteSeries[] | null>(null),
   ]);
 
-  return format(
+  const chart = format(
     computedSeries,
     executionPlan.definitions,
     executionPlan.definitions.length > 1,
     previousSeries,
     normalized.limit
   );
+  return {
+    ...chart,
+    startDate: normalized.startDate,
+    endDate: normalized.endDate,
+  };
 }
 
 /** Bar/pie chart without a time axis: normalize -> fetch aggregate -> format. */

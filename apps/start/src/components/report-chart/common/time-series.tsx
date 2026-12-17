@@ -23,7 +23,7 @@ import {
 import type { IVisibleSeries } from '@/hooks/use-visible-series';
 import { useTRPC } from '@/integrations/trpc/react';
 import { pushModal } from '@/modals';
-import type { IChartData } from '@/trpc/client';
+import type { ITimeSeriesChartData } from '@/trpc/client';
 import { cn } from '@/utils/cn';
 import { getChartColor } from '@/utils/theme';
 
@@ -42,7 +42,7 @@ export function useTimeSeriesChart({
   series,
   chartType,
 }: {
-  data: IChartData;
+  data: ITimeSeriesChartData;
   series: IVisibleSeries;
   chartType: IChartType;
 }) {
@@ -58,6 +58,7 @@ export function useTimeSeriesChart({
       unit,
       series: reportSeries,
       breakdowns,
+      globalFilters,
     },
     shareId,
   } = useReportChartContext();
@@ -137,6 +138,7 @@ export function useTimeSeriesChart({
                 projectId,
                 series: reportSeries,
                 breakdowns: breakdowns || [],
+                globalFilters,
                 interval,
                 startDate,
                 endDate,
@@ -166,6 +168,7 @@ export function useTimeSeriesChart({
       data,
       reportSeries,
       breakdowns,
+      globalFilters,
       interval,
       startDate,
       endDate,

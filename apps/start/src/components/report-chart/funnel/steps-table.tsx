@@ -85,6 +85,7 @@ export function StepsTable({
           projectId: report.projectId,
           series: report.series,
           breakdowns: report.breakdowns || [],
+          globalFilters: report.globalFilters,
           interval: report.interval || 'day',
           startDate: report.startDate,
           endDate: report.endDate,

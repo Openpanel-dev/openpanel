@@ -1196,3 +1196,9 @@ export interface FinalChart {
   series: IChartSerie[];
   metrics: Metrics;
 }
+
+/** A chart with the period it counted, in the organization's timezone. */
+export interface TimeSeriesChart extends FinalChart {
+  startDate: string;
+  endDate: string;
+}

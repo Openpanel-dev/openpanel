@@ -14,14 +14,14 @@ import { OPChartTooltip } from '@/components/charts/op-tooltip';
 import { XAxis } from '@/components/charts/x-axis';
 import { YAxis } from '@/components/charts/y-axis';
 import type { IVisibleSeries } from '@/hooks/use-visible-series';
-import type { IChartData } from '@/trpc/client';
+import type { ITimeSeriesChartData } from '@/trpc/client';
 import { getChartColor } from '@/utils/theme';
 
 const AREA_FILL_OPACITY = 0.5;
 const PREVIOUS_FILL_OPACITY = 0.15;
 
 interface Props {
-  data: IChartData;
+  data: ITimeSeriesChartData;
   series: IVisibleSeries;
 }
 

@@ -17,7 +17,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useTRPC } from '@/integrations/trpc/react';
-import type { IChartData } from '@/trpc/client';
+import type { ITimeSeriesChartData } from '@/trpc/client';
 import { cn } from '@/utils/cn';
 import { getProfileName } from '@/utils/getters';
 
@@ -181,7 +181,7 @@ function ProfileListState({
 }
 
 interface ChartUsersViewProps {
-  chartData: IChartData;
+  chartData: ITimeSeriesChartData;
   report: IReportInput;
   date: string;
 }
@@ -225,6 +225,8 @@ function ChartUsersView({ chartData, report, date }: ChartUsersViewProps) {
       {
         projectId: report.projectId,
         date,
+        startDate: chartData.startDate,
+        endDate: chartData.endDate,
         series:
           selectedReportSerie && selectedReportSerie.type === 'event'
             ? [
@@ -413,7 +415,7 @@ function FunnelUsersView({
 type ViewChartUsersProps =
   | {
       type: 'chart';
-      chartData: IChartData;
+      chartData: ITimeSeriesChartData;
       report: IReportInput;
       date: string;
     }
