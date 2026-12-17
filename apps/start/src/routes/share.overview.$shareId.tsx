@@ -18,6 +18,7 @@ import OverviewTopPages from '@/components/overview/overview-top-pages';
 import OverviewTopSources from '@/components/overview/overview-top-sources';
 import OverviewUserJourney from '@/components/overview/overview-user-journey';
 import OverviewWeeklyTrends from '@/components/overview/overview-weekly-trends';
+import { PageHeader } from '@/components/page-header';
 import { useTRPC } from '@/integrations/trpc/react';
 
 const shareSearchSchema = z.object({
@@ -104,6 +105,11 @@ function RouteComponent() {
       {isHeaderVisible && (
         <div className="mx-auto max-w-7xl">
           <LoginNavbar className="relative p-4" />
+          <PageHeader
+            className="px-4"
+            description={share.organization?.name}
+            title={share.project?.name}
+          />
         </div>
       )}
       <div className="sticky-header [animation-range:50px_100px]!">
