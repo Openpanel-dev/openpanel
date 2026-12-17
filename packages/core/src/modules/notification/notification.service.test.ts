@@ -651,6 +651,27 @@ test('notificationTemplateFunnel keeps the placeholder when the last event has n
   expect(result).toBe('Visitor from {{city}}');
 });
 
+test('templates insert event text literally', () => {
+  const rule = makeRule({
+    id: 'r1',
+    template: '$EVENT_NAME on {{path}} in {{city}}',
+  });
+  const event = {
+    name: 'view {{country}}',
+    path: "/$&/$'/{{country}}",
+    city: '$RULE_NAME',
+    country: 'SE',
+  } as never;
+  const expected = "view {{country}} on /$&/$'/{{country}} in $RULE_NAME";
+
+  expect(
+    subject.notificationTemplateEvent({ payload: event, rule: rule as never })
+  ).toBe(expected);
+  expect(
+    subject.notificationTemplateFunnel({ events: [event], rule: rule as never })
+  ).toBe(expected);
+});
+
 test('a funnel completed in a session reads placeholders from its last step, whatever order the events come in', async () => {
   const { checkNotificationRulesForSessionEnd } = await import(
     './src/notification-dispatch'
@@ -689,7 +710,7 @@ test('a funnel completed in a session reads placeholders from its last step, wha
     } as never,
     [
       sessionEvent('session_end', 'NO', 3),
-      sessionEvent('checkout', 'SE', 2),
+      sessionEvent('checkout', 'S\u0000E', 2),
       sessionEvent('view', 'US', 1),
     ] as never
   );

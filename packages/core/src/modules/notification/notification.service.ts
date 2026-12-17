@@ -341,6 +341,8 @@ export function getFunnelRules(
   return rules.filter(isFunnelRule);
 }
 
+const TEMPLATE_TOKEN_REGEX = /\$EVENT_NAME|\$RULE_NAME|{{([^}]+)}}/g;
+
 type ITemplateEvent = IServiceCreateEventPayload | IServiceEvent;
 
 /** Events read back from ClickHouse keep nested properties under dotted keys. */
@@ -367,24 +369,23 @@ function fillTemplate({
   ruleName: string;
   event: ITemplateEvent | undefined;
 }): string {
-  let filled = template
-    .replaceAll('$EVENT_NAME', eventName)
-    .replaceAll('$RULE_NAME', ruleName)
-    .replaceAll('{{rule_name}}', ruleName);
-
-  const placeholderMatches = filled.match(/{{[^}]+}}/g) || [];
-  for (const match of placeholderMatches) {
-    const value = getPlaceholderValue(match.slice(2, -2), event);
-
-    if (value) {
-      filled = filled.replaceAll(
-        match,
-        typeof value === 'object' ? JSON.stringify(value) : value
-      );
+  // One pass, so text inserted from an event is never read as a placeholder.
+  return template.replace(
+    TEMPLATE_TOKEN_REGEX,
+    (token, placeholder?: string) => {
+      if (token === '$EVENT_NAME') {
+        return eventName;
+      }
+      if (token === '$RULE_NAME' || placeholder === 'rule_name') {
+        return ruleName;
+      }
+      const value = placeholder && getPlaceholderValue(placeholder, event);
+      if (!value) {
+        return token;
+      }
+      return typeof value === 'object' ? JSON.stringify(value) : String(value);
     }
-  }
-
-  return filled;
+  );
 }
 
 export function notificationTemplateEvent({
