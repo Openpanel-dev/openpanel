@@ -279,7 +279,9 @@ async function buildContext(
   const ua = headerValue(request.headers, 'user-agent') ?? FALLBACK_USER_AGENT;
 
   const properties =
-    request.body.type === 'track' || request.body.type === 'identify'
+    request.body.type === 'track' ||
+    request.body.type === 'identify' ||
+    request.body.type === 'ai'
       ? request.body.payload.properties
       : undefined;
   const skipGeolocation = properties?.__geo === false;
