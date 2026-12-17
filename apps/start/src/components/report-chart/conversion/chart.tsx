@@ -38,10 +38,12 @@ const seriesNames = (serie: ConversionSeries[number]) =>
 export function Chart({
   series,
   dates,
+  previousUntil,
 }: {
   series: (ConversionSeries[number] & { index: number })[];
   /** Every date of the report, also those only hidden series have data on. */
   dates: string[];
+  previousUntil: string | null;
 }) {
   const {
     report: {
@@ -77,7 +79,10 @@ export function Chart({
     true
   );
   const averageColor = getChartColor(series.length);
-  const rechartData = useConversionRechartDataModel(series, dates);
+  const rechartData = useConversionRechartDataModel(series, {
+    dates,
+    previousUntil,
+  });
   const chartData = useMemo(
     () =>
       rechartData.map(

@@ -48,10 +48,13 @@ describe('getConversionDates', () => {
 
 describe('toConversionRechartData', () => {
   const series = [
-    serie('a', [SECOND], { [FIRST]: 25, [SECOND]: 75 }),
+    serie('a', [SECOND], { [FIRST]: 25 }),
     serie('b', [FIRST, SECOND]),
   ];
-  const [first, second] = toConversionRechartData(series, [FIRST, SECOND]);
+  const [first, second, third] = toConversionRechartData(series, {
+    dates: [FIRST, SECOND, THIRD],
+    previousUntil: SECOND,
+  });
 
   test('a series without data on a date reads zero there', () => {
     expect(first).toMatchObject({
@@ -66,7 +69,11 @@ describe('toConversionRechartData', () => {
 
   test('keeps the previous rate on a date the series has no current data', () => {
     expect(first?.['a:previousRate']).toBe(25);
-    expect(second?.['a:previousRate']).toBe(75);
+    expect(second?.['a:previousRate']).toBe(0);
+  });
+
+  test('has no previous rate past the previous period', () => {
+    expect(third?.['a:previousRate']).toBeUndefined();
   });
 
   test('a series without previous data has no previous rate', () => {

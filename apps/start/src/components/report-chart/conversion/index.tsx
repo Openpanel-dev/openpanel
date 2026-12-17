@@ -88,7 +88,13 @@ function ConversionWithTable({
 
   return (
     <ChartWithTable
-      chart={<Chart dates={dates} series={series} />}
+      chart={
+        <Chart
+          dates={dates}
+          previousUntil={data.previousUntil}
+          series={series}
+        />
+      }
       summary={<Summary data={data} />}
       tables={
         <TableCard>

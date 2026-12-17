@@ -20,7 +20,7 @@ function ratesOf(
     currentStart: current.start,
     previousStart: previous.start,
     interval,
-  }).get('a');
+  }).byId.get('a');
 }
 
 describe('previousRatesBySerie', () => {
@@ -85,11 +85,29 @@ describe('previousRatesBySerie', () => {
       interval: 'day',
     });
 
-    expect(rates.get('a')).toEqual({
-      '2024-03-04 00:00:00': 0,
-      '2024-03-05 00:00:00': 30,
+    expect(rates.byId.get('a')).toEqual({ '2024-03-05 00:00:00': 30 });
+    expect(rates.byId.has('b')).toBe(false);
+  });
+
+  it('lists no zeros and stops at the last date the previous period reached', () => {
+    const rates = previousRatesBySerie({
+      current: [
+        serie('a', {
+          '2024-03-04 00:00:00': 1,
+          '2024-03-05 00:00:00': 1,
+          '2024-03-06 00:00:00': 1,
+        }),
+      ],
+      previous: [
+        serie('a', { '2024-03-01 00:00:00': 30, '2024-03-02 00:00:00': 0 }),
+      ],
+      currentStart: '2024-03-04 00:00:00',
+      previousStart: '2024-03-01 00:00:00',
+      interval: 'day',
     });
-    expect(rates.has('b')).toBe(false);
+
+    expect(rates.byId.get('a')).toEqual({ '2024-03-04 00:00:00': 30 });
+    expect(rates.until).toBe('2024-03-05 00:00:00');
   });
 
   it('has nothing for a series whose previous period is empty', () => {

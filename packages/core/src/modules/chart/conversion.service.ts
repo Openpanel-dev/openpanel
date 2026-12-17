@@ -112,7 +112,7 @@ function stepWhere(
 }
 
 /** The series within the limit, and the totals of every series before it. */
-export async function getConversionWithTotals(
+export async function readConversion(
   deps: ServiceDeps,
   {
     projectId,
@@ -216,21 +216,8 @@ export async function getConversionWithTotals(
     timezone
   );
 
-  const limitedSeries = toSeries(results, knownBreakdowns, limit).map(
-    (serie, serieIndex) => ({
-      ...serie,
-      data: serie.data.map((point, index) => ({
-        ...point,
-        timestamp: new Date(point.date).getTime(),
-        serieIndex,
-        index,
-        serie: omit(['data'], serie),
-      })),
-    })
-  );
-
   return {
-    series: limitedSeries,
+    series: toSeries(results, knownBreakdowns, limit),
     totals: {
       total: sum(results.map((row) => row.total_first)),
       conversions: sum(results.map((row) => row.conversions)),
@@ -242,8 +229,22 @@ export async function getConversion(
   deps: ServiceDeps,
   input: ConversionChartInput
 ) {
-  const { series } = await getConversionWithTotals(deps, input);
-  return series;
+  const { series } = await readConversion(deps, input);
+  return withPointContext(series);
+}
+
+/** Adds to each point its place in the chart and the series it belongs to. */
+export function withPointContext(series: ConversionSerie[]) {
+  return series.map((serie, serieIndex) => ({
+    ...serie,
+    data: serie.data.map((point, index) => ({
+      ...point,
+      timestamp: new Date(point.date).getTime(),
+      serieIndex,
+      index,
+      serie: omit(['data'], serie),
+    })),
+  }));
 }
 
 function toPoint(row: ConversionRow): ConversionSeriePoint {
@@ -259,7 +260,7 @@ function toSeries(
   data: ConversionRow[],
   breakdowns: { name: string }[] = [],
   limit: number | undefined = undefined
-) {
+): ConversionSerie[] {
   if (breakdowns.length === 0) {
     return [
       {

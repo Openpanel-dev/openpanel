@@ -55,9 +55,10 @@ function bucketPlace(
 }
 
 /**
- * Per series id, the previous period's rate for each bucket of the current
- * chart. A series without previous data has no entry. One with previous data
- * reads 0 where it had none, up to the last bucket the previous period reached.
+ * The previous period's rates, keyed by series id and then by the current
+ * chart's dates. Only rates above zero are listed: a series that has an entry
+ * reads 0 on the other dates up to `until`, the last date the previous period
+ * reached. A series without previous data has no entry.
  */
 export function previousRatesBySerie({
   current,
@@ -71,45 +72,35 @@ export function previousRatesBySerie({
   currentStart: string;
   previousStart: string;
   interval: IInterval;
-}): Map<string, Record<string, number>> {
-  const ratesById = new Map<string, Map<number, number>>();
+}): { until: string | null; byId: Map<string, Record<string, number>> } {
+  const dateByPlace = new Map<number, string>();
+  for (const { date } of current.flatMap((serie) => serie.data)) {
+    dateByPlace.set(bucketPlace(date, currentStart, interval), date);
+  }
+
+  const currentIds = new Set(current.map((serie) => serie.id));
+  const byId = new Map<string, Record<string, number>>();
   let lastPlace = -1;
   for (const serie of previous) {
-    if (serie.data.length === 0) {
-      continue;
-    }
-    const rates = new Map<number, number>();
+    const rates: Record<string, number> = {};
     for (const point of serie.data) {
       const place = bucketPlace(point.date, previousStart, interval);
-      rates.set(place, point.rate);
       lastPlace = Math.max(lastPlace, place);
+      const date = dateByPlace.get(place);
+      if (date && point.rate > 0) {
+        rates[date] = point.rate;
+      }
     }
-    ratesById.set(serie.id, rates);
-  }
-
-  const dates = new Set(
-    current.flatMap((serie) => serie.data.map((point) => point.date))
-  );
-  const comparableBuckets = [...dates]
-    .map((date) => ({ date, place: bucketPlace(date, currentStart, interval) }))
-    .filter(({ place }) => place <= lastPlace);
-
-  const result = new Map<string, Record<string, number>>();
-  for (const { id } of current) {
-    const rates = ratesById.get(id);
-    if (rates) {
-      result.set(
-        id,
-        Object.fromEntries(
-          comparableBuckets.map(({ date, place }) => [
-            date,
-            rates.get(place) ?? 0,
-          ])
-        )
-      );
+    if (serie.data.length > 0 && currentIds.has(serie.id)) {
+      byId.set(serie.id, rates);
     }
   }
-  return result;
+
+  const comparableDates = [...dateByPlace]
+    .filter(([place]) => place <= lastPlace)
+    .map(([, date]) => date)
+    .sort();
+  return { until: comparableDates.at(-1) ?? null, byId };
 }
 
 /** Applies the limit to the previous series, keeping those the current chart shows. */

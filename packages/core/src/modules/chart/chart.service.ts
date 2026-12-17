@@ -24,9 +24,11 @@ import type {
 import type { IServiceReport } from '../report/report.service';
 import { getChartStartEndDate } from '../report/src/chart-dates';
 import { mergeGlobalFilters, onlyReportEvents } from '../report/src/series';
+import { previousRateOn } from './chart.constants';
 import {
   createConversionService,
-  getConversionWithTotals,
+  readConversion,
+  withPointContext,
 } from './conversion.service';
 import {
   createFunnelService,
@@ -494,7 +496,7 @@ export async function getConversionChart(
   const interval = chartInput.interval;
 
   const [current, previous] = await Promise.all([
-    getConversionWithTotals(deps, {
+    readConversion(deps, {
       ...chartInput,
       ...currentPeriod,
       interval,
@@ -502,7 +504,7 @@ export async function getConversionChart(
     }),
     // Unlimited: the limit could drop a breakdown the current period shows.
     chartInput.previous
-      ? getConversionWithTotals(deps, {
+      ? readConversion(deps, {
           ...chartInput,
           ...previousPeriod,
           limit: undefined,
@@ -521,21 +523,29 @@ export async function getConversionChart(
   });
 
   return {
-    current: current.series.map((serie) => {
-      const previousRateByDate = previousRates.get(serie.id);
+    current: withPointContext(current.series).map((serie) => {
+      const previousRateByDate = previousRates.byId.get(serie.id);
       return {
         ...serie,
         // Also covers the dates only other series have data on.
         previousRateByDate,
         data: serie.data.map((point) => ({
           ...point,
-          previousRate: previousRateByDate?.[point.date],
+          previousRate: previousRateOn(
+            point.date,
+            previousRateByDate,
+            previousRates.until
+          ),
         })),
       };
     }),
     previous:
       previous &&
-      limitPrevious(previous.series, current.series, chartInput.limit),
+      withPointContext(
+        limitPrevious(previous.series, current.series, chartInput.limit)
+      ),
+    /** The last date to compare: up to here, a date missing from `previousRateByDate` is 0. */
+    previousUntil: previousRates.until,
     totals: {
       current: current.totals,
       previous: previous?.totals ?? null,
