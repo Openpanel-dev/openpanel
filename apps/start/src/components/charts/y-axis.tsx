@@ -7,6 +7,8 @@ import { useChartStable } from './chart-context';
 export interface YAxisProps {
   /** Number of ticks to show. Default: 5 */
   numTicks?: number;
+  /** Exact values to label, instead of the scale's own ticks. */
+  tickValues?: number[];
   /** Format large numbers (e.g. 1000 as "1k"). Default: true */
   formatLargeNumbers?: boolean;
   /** Custom formatter for tick labels (e.g. USD). Overrides formatLargeNumbers when set. */
@@ -45,6 +47,7 @@ export function YAxis(props: YAxisProps) {
 
 const YAxisInner = memo(function YAxisInner({
   numTicks = 5,
+  tickValues,
   formatLargeNumbers = true,
   formatValue,
   container,
@@ -52,13 +55,20 @@ const YAxisInner = memo(function YAxisInner({
   const { yScale, margin } = useChartStable();
 
   const ticks = useMemo(() => {
-    const tickValues = yScale.ticks(numTicks);
-    return tickValues.map((value) => ({
+    const values = tickValues ?? yScale.ticks(numTicks);
+    return values.map((value) => ({
       value,
       y: (yScale(value) ?? 0) + margin.top,
       label: formatLabel(value, formatLargeNumbers, formatValue),
     }));
-  }, [yScale, margin.top, numTicks, formatLargeNumbers, formatValue]);
+  }, [
+    yScale,
+    margin.top,
+    numTicks,
+    tickValues,
+    formatLargeNumbers,
+    formatValue,
+  ]);
 
   return createPortal(
     <div
