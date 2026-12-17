@@ -1,4 +1,4 @@
-import { average, sum } from '@openpanel/shared';
+import { average } from '@openpanel/shared';
 import { useMemo } from 'react';
 import { getPreviousMetric } from '../../../utils/previous-metric';
 import { PreviousDiffIndicatorPure } from '../common/previous-diff-indicator';
@@ -40,21 +40,15 @@ export function Summary({ data }: Props) {
     .join(' → ');
 
   const stats = useMemo(() => {
-    const conversions = sumOf(data.current, 'conversions');
-    const opportunities = sumOf(data.current, 'total');
-    const previousConversions = data.previous?.length
-      ? sumOf(data.previous, 'conversions')
-      : null;
-    const previousOpportunities = data.previous?.length
-      ? sumOf(data.previous, 'total')
-      : null;
+    // From the server: the series here stop at the report's breakdown limit.
+    const { conversions, total: opportunities } = data.totals.current;
+    const previousTotals = data.previous?.length ? data.totals.previous : null;
     // Conversions over opportunities, not a mean of daily rates: a day with
     // one visitor should not weigh as much as a day with a hundred.
     const rate = overallRate(conversions, opportunities);
-    const previousRate =
-      previousConversions === null || previousOpportunities === null
-        ? null
-        : overallRate(previousConversions, previousOpportunities);
+    const previousRate = previousTotals
+      ? overallRate(previousTotals.conversions, previousTotals.total)
+      : null;
     const days = data.current.flatMap((serie) =>
       serie.data
         .filter((point) => point.total > 0)
@@ -67,7 +61,7 @@ export function Summary({ data }: Props) {
       rate,
       previousRate,
       conversions,
-      previousConversions,
+      previousConversions: previousTotals?.conversions ?? null,
       opportunities,
       bestDay: maxBy(days, (day) => day.point.rate),
       worstDay: minBy(days, (day) => day.point.rate),
@@ -161,13 +155,6 @@ function Breakdown({ serie }: { serie: Serie }) {
       <span className="truncate">{serie.breakdowns.join(' › ')}</span>
     </>
   );
-}
-
-function sumOf(
-  series: { data: { conversions: number; total: number }[] }[],
-  key: 'conversions' | 'total'
-) {
-  return sum(series.flatMap((serie) => serie.data.map((item) => item[key])));
 }
 
 function overallRate(conversions: number, opportunities: number) {

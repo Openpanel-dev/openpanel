@@ -85,3 +85,15 @@ export const JOINABLE_PROFILE_COLUMNS = [
   'created_at',
   'last_seen_at',
 ];
+
+/** A series' previous rate on a date, or undefined when there is nothing to compare with. */
+export function previousRateOn(
+  date: string,
+  rates: Record<string, number> | undefined,
+  until: string | null
+): number | undefined {
+  if (!(rates && until) || date > until) {
+    return;
+  }
+  return rates[date] ?? 0;
+}
