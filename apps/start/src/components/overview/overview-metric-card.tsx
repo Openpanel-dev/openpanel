@@ -178,7 +178,8 @@ export function MetricCardShell({
         'group relative flex flex-col overflow-hidden text-left',
         'shadow-[0_0_0_0.5px] shadow-border transition-colors',
         active ? 'bg-def-100' : 'bg-card hover:bg-def-100/50',
-        onClick && 'cursor-pointer',
+        // The cards sit edge to edge in a clipped grid, so the ring goes inside.
+        onClick && 'cursor-pointer focus-visible:-outline-offset-2',
         className
       )}
       onClick={onClick}
