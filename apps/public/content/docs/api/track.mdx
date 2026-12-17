@@ -5,7 +5,7 @@ description: How to send events, identify users, and manage groups via the HTTP 
 
 ## Good to know
 
-- Pass the `x-client-ip` header to enable geo location tracking
+- Pass the `x-client-ip` header to enable geo location tracking. See [Location and IP address](#location-and-ip-address) for when you don't have the visitor's IP address
 - Pass the `user-agent` header to enable device detection
 
 ## Authentication
@@ -39,5 +39,65 @@ The `/track` endpoint accepts a `type` field that determines what gets recorded:
 ### Groups and events
 
 Groups are never auto-populated on events — even after `assign_group`. Pass `groups` explicitly on each `track` call where you need group data.
+
+## Location and IP address
+
+OpenPanel looks up an event's location from the IP address of the request. When your backend sends the event, that is the IP address of your server, so the event gets your server's location. To avoid that:
+
+| Your backend has | Do this |
+|------|-------------|
+| The visitor's IP address | Send it in the `x-client-ip` header, or as `__ip` in the properties of a `track` call |
+| No IP address, for example in a cron job or a webhook | Set `__geo: false` in the properties to skip the location lookup |
+
+With a plain HTTP request:
+
+```bash
+curl -X POST https://api.openpanel.dev/track \
+  -H "content-type: application/json" \
+  -H "openpanel-client-id: YOUR_CLIENT_ID" \
+  -H "openpanel-client-secret: YOUR_CLIENT_SECRET" \
+  -d '{
+    "type": "track",
+    "payload": {
+      "name": "subscription_renewed",
+      "profileId": "user_123",
+      "properties": { "plan": "pro", "__geo": false }
+    }
+  }'
+```
+
+With the [Node SDK](/docs/sdks/javascript):
+
+```ts
+// You know the visitor's IP address
+op.track('order_placed', { profileId: 'user_123', __ip: '203.0.113.7' });
+
+// You don't
+op.track('subscription_renewed', { profileId: 'user_123', __geo: false });
+```
+
+### `__ip`
+
+- Works on `track` only. For `identify` and `ai`, send the `x-client-ip` header.
+- Replaces the IP address of the request for the location lookup, the [device ID](/docs/how-it-works#device-id) and bot detection.
+- Is stored with the event as a property. The `x-client-ip` header is not stored.
+- Is not validated. An empty value falls back to the IP address of the request. Any other value that is not an IP address gives an event without a location.
+- Can be set by any client, with or without a client secret.
+
+### `__geo`
+
+- Works on `track`, `identify` and `ai`.
+- Only the boolean `false` turns the lookup off. With `"false"`, `0` or `null` the lookup still runs.
+- Turns off the location lookup and nothing else. The device ID and bot detection still use the IP address.
+- Is removed before the event or profile is stored.
+- Does nothing inside `__identify`. Set it next to `__identify`, and it covers both the event and the profile.
+- Needs OpenPanel 3.37.0 or later if you self-host.
+
+The deprecated `/event` endpoint supports neither property.
+
+### Sessions and known profiles
+
+- **Active session**: a [server event](/docs/how-it-works#server-events) or an `ai` call with a `profileId` takes the location of that profile's active session, even if you send `__ip` or `__geo: false`. Events backdated by more than 15 minutes do not.
+- **Known profile**: `identify` with `__geo: false` keeps the location the profile already has. It does not clear it.
 
 For full request/response schemas for every event type, see the [API Reference](/docs/api-reference/track/postTrack).

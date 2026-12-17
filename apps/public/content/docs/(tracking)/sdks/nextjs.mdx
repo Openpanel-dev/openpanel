@@ -283,6 +283,8 @@ opServer.event('my_server_event', { ok: '✅' });
 opServer.event('my_server_event', { profileId: '123', ok: '✅' });
 ```
 
+Events sent from your backend get the location of your server by default. See [Location and IP address](/docs/api/track#location-and-ip-address) to use the visitor's location or none at all.
+
 ### Serverless & Vercel
 
 If you log events in a serverless environment like Vercel, you can use `waitUntil` to ensure the event is logged before the function is done.
