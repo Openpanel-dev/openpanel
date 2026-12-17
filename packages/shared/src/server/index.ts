@@ -15,6 +15,14 @@ export {
   isEncrypted,
 } from './encryption';
 export {
+  isSensitiveKey,
+  REDACTED,
+  redactLogArguments,
+  redactSensitive,
+  redactUrlCredentials,
+  SENSITIVE_KEY_PATTERNS,
+} from './log-redaction';
+export {
   getDevice,
   parseUserAgent,
   type UserAgentInfo,

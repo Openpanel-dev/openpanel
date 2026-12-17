@@ -1,7 +1,6 @@
 import { expect, test } from 'bun:test';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { testCoreConfig } from '../../test/config-fixture';
 import {
   capturingLogger,
   stubHttpCtx,
@@ -44,10 +43,7 @@ function report(overrides: Partial<TrpcErrorReport> = {}): TrpcErrorReport {
 test('UNAUTHORIZED on organization.list is dropped', () => {
   const logger = capturingLogger();
 
-  createTrpcOnError(
-    logger,
-    testCoreConfig().ipHeaders
-  )(
+  createTrpcOnError(logger)(
     report({
       error: new TRPCError({ code: 'UNAUTHORIZED' }),
       path: 'organization.list',
@@ -60,10 +56,7 @@ test('UNAUTHORIZED on organization.list is dropped', () => {
 test('the drop is scoped to that one path', () => {
   const logger = capturingLogger();
 
-  createTrpcOnError(
-    logger,
-    testCoreConfig().ipHeaders
-  )(
+  createTrpcOnError(logger)(
     report({
       error: new TRPCError({ code: 'UNAUTHORIZED' }),
       path: 'organization.get',
@@ -77,10 +70,9 @@ test('the drop is scoped to that one path', () => {
 test('TOO_MANY_REQUESTS logs at warn as "trpc rate limited"', () => {
   const logger = capturingLogger();
 
-  createTrpcOnError(
-    logger,
-    testCoreConfig().ipHeaders
-  )(report({ error: new TRPCError({ code: 'TOO_MANY_REQUESTS' }) }));
+  createTrpcOnError(logger)(
+    report({ error: new TRPCError({ code: 'TOO_MANY_REQUESTS' }) })
+  );
 
   expect(logger.lines).toHaveLength(1);
   expect(logger.lines[0]?.level).toBe('warn');
@@ -91,7 +83,7 @@ test('everything else logs at error as "trpc error", with the expected fields', 
   const logger = capturingLogger();
   const failure = report();
 
-  createTrpcOnError(logger, testCoreConfig().ipHeaders)(failure);
+  createTrpcOnError(logger)(failure);
 
   expect(logger.lines).toHaveLength(1);
   const [line] = logger.lines;
@@ -100,65 +92,64 @@ test('everything else logs at error as "trpc error", with the expected fields', 
   expect(line?.payload).toEqual({
     err: failure.error,
     path: 'report.get',
-    input: { projectId: 'p1' },
     type: 'query',
-    session: undefined,
-    ip: '203.0.113.7',
-    ipHeader: 'cf-connecting-ip',
-    userAgent: 'op-test/1.0',
+    code: 'INTERNAL_SERVER_ERROR',
+    userId: undefined,
   });
 });
 
-test('the request logger is preferred and the resolved session is carried', async () => {
+test('the input, session, ip and user agent never reach the log line', async () => {
+  const { ctx, logger } = stubHttpCtx();
+  const trpcCtx = await makeTrpcContext(ctx, new Headers(), {
+    cookieOptions: COOKIE_OPTIONS,
+  });
+
+  createTrpcOnError(logger)(
+    report({
+      ctx: trpcCtx,
+      input: { url: 'https://hooks.example/T0/SENTINEL_WEBHOOK_TOKEN' },
+      req: new Request('https://api.openpanel.dev/trpc/report.get', {
+        headers: {
+          'user-agent': 'SENTINEL_USER_AGENT',
+          'x-forwarded-for': '203.0.113.99',
+          'cf-connecting-ip': '203.0.113.99',
+        },
+      }),
+    })
+  );
+
+  const logged = JSON.stringify(logger.lines);
+  expect(logged).not.toContain('SENTINEL_WEBHOOK_TOKEN');
+  expect(logged).not.toContain('SENTINEL_USER_AGENT');
+  expect(logged).not.toContain('203.0.113.99');
+  expect(logged).not.toContain('carl@openpanel.dev');
+  expect((logger.lines[0]?.payload as { userId: unknown }).userId).toBe(
+    TEST_SESSION.userId
+  );
+});
+
+test('the request logger is preferred', async () => {
   const bootLogger = capturingLogger();
   const { ctx, logger: requestLogger } = stubHttpCtx();
   const trpcCtx = await makeTrpcContext(ctx, new Headers(), {
     cookieOptions: COOKIE_OPTIONS,
   });
 
-  createTrpcOnError(
-    bootLogger,
-    testCoreConfig().ipHeaders
-  )(report({ ctx: trpcCtx }));
+  createTrpcOnError(bootLogger)(report({ ctx: trpcCtx }));
 
   expect(bootLogger.lines).toHaveLength(0);
   expect(requestLogger.lines).toHaveLength(1);
-  expect(
-    (requestLogger.lines[0]?.payload as { session: unknown }).session
-  ).toEqual(TEST_SESSION);
 });
 
 test('a ctx-less failure (createContext threw) logs through the boot logger', () => {
   const bootLogger = capturingLogger();
 
   expect(() =>
-    createTrpcOnError(
-      bootLogger,
-      testCoreConfig().ipHeaders
-    )(report({ ctx: undefined }))
+    createTrpcOnError(bootLogger)(report({ ctx: undefined }))
   ).not.toThrow();
 
   expect(bootLogger.lines).toHaveLength(1);
   expect(bootLogger.lines[0]?.message).toBe('trpc error');
-});
-
-test('an untrusted forwarded ip is ignored', () => {
-  const logger = capturingLogger();
-
-  createTrpcOnError(
-    logger,
-    testCoreConfig().ipHeaders
-  )(
-    report({
-      req: new Request('https://api.openpanel.dev/trpc/report.get', {
-        headers: { 'x-client-ip': '198.51.100.9' },
-      }),
-    })
-  );
-
-  const payload = logger.lines[0]?.payload as { ip: string; ipHeader: string };
-  expect(payload.ip).toBe('');
-  expect(payload.ipHeader).toBe('');
 });
 
 const router = createTRPCRouter({
@@ -183,7 +174,6 @@ function mount() {
     router,
     logger,
     cookieOptions: COOKIE_OPTIONS,
-    ipHeaders: testCoreConfig().ipHeaders,
   });
   return { logger, call: (request: Request) => handler(request, ctx) };
 }
@@ -296,7 +286,6 @@ function mountCancellable() {
     router: slowRouter,
     logger,
     cookieOptions: COOKIE_OPTIONS,
-    ipHeaders: testCoreConfig().ipHeaders,
     deadlineMs: SHORT_DEADLINE_MS,
   });
   return {
@@ -350,7 +339,6 @@ test('a call that finishes in time disarms the deadline', async () => {
     router,
     logger,
     cookieOptions: COOKIE_OPTIONS,
-    ipHeaders: testCoreConfig().ipHeaders,
     deadlineMs: SHORT_DEADLINE_MS,
   });
 

@@ -18,6 +18,10 @@ import {
 } from '../../../../shared/parse-referrer';
 import { generateDeviceId } from '../../../../shared/profileId';
 import type { IClickhouseEvent } from '../../../event/event.service';
+import {
+  sanitizeTrackedUrl,
+  toOriginAndPath,
+} from '../../../ingest/src/tracked-url';
 import type { IUmamiImportConfig } from '../../import.constants';
 import { BaseImportProvider } from '../base-provider';
 
@@ -274,14 +278,14 @@ export class UmamiProvider extends BaseImportProvider<UmamiRawEvent> {
           .filter(Boolean)
           .join('')}`
       : '';
-    const { path, query, origin } = parsePath(url);
+    const { path, query, origin } = parsePath(sanitizeTrackedUrl(url));
     const referrerUrl = rawEvent.referrer_domain
       ? `https://${rawEvent.referrer_domain}${rawEvent.referrer_path || ''}`
       : '';
 
     const referrer = isSameDomain(referrerUrl, url)
       ? null
-      : parseReferrer(referrerUrl);
+      : parseReferrer(toOriginAndPath(referrerUrl));
 
     const utmReferrer = getReferrerWithQuery(query);
 
