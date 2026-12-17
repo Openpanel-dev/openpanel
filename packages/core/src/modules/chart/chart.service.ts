@@ -24,7 +24,10 @@ import type {
 import type { IServiceReport } from '../report/report.service';
 import { getChartStartEndDate } from '../report/src/chart-dates';
 import { mergeGlobalFilters, onlyReportEvents } from '../report/src/series';
-import { createConversionService, getConversion } from './conversion.service';
+import {
+  createConversionService,
+  getConversionWithTotals,
+} from './conversion.service';
 import {
   createFunnelService,
   getFunnel,
@@ -40,6 +43,7 @@ import {
   getSankey,
 } from './sankey.service';
 import { mapWithConcurrency } from './src/concurrency';
+import { limitPrevious, previousRatesBySerie } from './src/conversion-previous';
 import { formatClickhouseDate } from './src/dates';
 import { executeAggregateChart, executeChart } from './src/engine/execute';
 import { eventNamesOf, matchesEveryEvent } from './src/event-match';
@@ -490,31 +494,52 @@ export async function getConversionChart(
   const interval = chartInput.interval;
 
   const [current, previous] = await Promise.all([
-    getConversion(deps, {
+    getConversionWithTotals(deps, {
       ...chartInput,
       ...currentPeriod,
       interval,
       timezone,
     }),
+    // Unlimited: the limit could drop a breakdown the current period shows.
     chartInput.previous
-      ? getConversion(deps, {
+      ? getConversionWithTotals(deps, {
           ...chartInput,
           ...previousPeriod,
+          limit: undefined,
           interval,
           timezone,
         })
       : Promise.resolve(null),
   ]);
 
+  const previousRates = previousRatesBySerie({
+    current: current.series,
+    previous: previous?.series ?? [],
+    currentStart: currentPeriod.startDate,
+    previousStart: previousPeriod.startDate,
+    interval,
+  });
+
   return {
-    current: current.map((serie, serieIndex) => ({
-      ...serie,
-      data: serie.data.map((point, pointIndex) => ({
-        ...point,
-        previousRate: previous?.[serieIndex]?.data?.[pointIndex]?.rate,
-      })),
-    })),
-    previous,
+    current: current.series.map((serie) => {
+      const previousRateByDate = previousRates.get(serie.id);
+      return {
+        ...serie,
+        // Also covers the dates only other series have data on.
+        previousRateByDate,
+        data: serie.data.map((point) => ({
+          ...point,
+          previousRate: previousRateByDate?.[point.date],
+        })),
+      };
+    }),
+    previous:
+      previous &&
+      limitPrevious(previous.series, current.series, chartInput.limit),
+    totals: {
+      current: current.totals,
+      previous: previous?.totals ?? null,
+    },
   };
 }
 

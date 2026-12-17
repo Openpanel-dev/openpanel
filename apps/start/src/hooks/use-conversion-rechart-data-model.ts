@@ -1,43 +1,45 @@
 import { useMemo } from 'react';
 import type { RouterOutputs } from '@/trpc/client';
 
-export function useConversionRechartDataModel(
-  series: RouterOutputs['chart']['conversion']['current']
+type ConversionSeries = RouterOutputs['chart']['conversion']['current'];
+
+/** Every date any series has data on, in order. The server leaves out a series' empty dates. */
+export function getConversionDates(
+  series: { data: { date: string }[] }[]
+): string[] {
+  return [
+    ...new Set(series.flatMap((serie) => serie.data.map((item) => item.date))),
+  ].sort();
+}
+
+export function toConversionRechartData(
+  series: ConversionSeries,
+  dates: string[]
 ) {
-  return useMemo(() => {
-    if (!(series.length && series[0]?.data.length)) {
-      return [];
+  const seriesWithLookup = series.map((serie) => ({
+    serie,
+    pointByDate: new Map(serie.data.map((item) => [item.date, item])),
+  }));
+
+  return dates.map((date) => {
+    const dataPoint: Record<string, string | number | undefined> = {
+      date,
+      timestamp: new Date(date).getTime(),
+    };
+    for (const { serie, pointByDate } of seriesWithLookup) {
+      const point = pointByDate.get(date);
+      dataPoint[`${serie.id}:rate`] = point?.rate ?? 0;
+      dataPoint[`${serie.id}:previousRate`] = serie.previousRateByDate?.[date];
+      dataPoint[`${serie.id}:total`] = point?.total ?? 0;
+      dataPoint[`${serie.id}:conversions`] = point?.conversions ?? 0;
     }
+    return dataPoint;
+  });
+}
 
-    // Get all unique dates from the first series (all series should have same dates)
-    const dates = series[0].data.map((item) => item.date);
-
-    return dates.map((date) => {
-      const baseItem = series[0].data.find((item) => item.date === date);
-      if (!baseItem) {
-        return {
-          date,
-          timestamp: new Date(date).getTime(),
-        };
-      }
-
-      // Build data object with all series values
-      const dataPoint: Record<string, any> = {
-        date,
-        timestamp: new Date(date).getTime(),
-      };
-
-      series.forEach((serie) => {
-        const item = serie.data.find((d) => d.date === date);
-        if (item) {
-          dataPoint[`${serie.id}:rate`] = item.rate;
-          dataPoint[`${serie.id}:previousRate`] = item.previousRate;
-          dataPoint[`${serie.id}:total`] = item.total;
-          dataPoint[`${serie.id}:conversions`] = item.conversions;
-        }
-      });
-
-      return dataPoint;
-    });
-  }, [series]);
+export function useConversionRechartDataModel(
+  series: ConversionSeries,
+  dates: string[]
+) {
+  return useMemo(() => toConversionRechartData(series, dates), [series, dates]);
 }

@@ -1,4 +1,5 @@
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import { sum } from '@openpanel/shared';
 import { omit } from 'ramda';
 import type { ServiceDeps, Services } from '../../services';
 import { expandCustomEvents } from '../custom-event/custom-event.service';
@@ -110,7 +111,8 @@ function stepWhere(
   return joinFilterClauses(firstTime ? { ...filters, firstTime } : filters);
 }
 
-export async function getConversion(
+/** The series within the limit, and the totals of every series before it. */
+export async function getConversionWithTotals(
   deps: ServiceDeps,
   {
     projectId,
@@ -214,16 +216,34 @@ export async function getConversion(
     timezone
   );
 
-  return toSeries(results, knownBreakdowns, limit).map((serie, serieIndex) => ({
-    ...serie,
-    data: serie.data.map((point, index) => ({
-      ...point,
-      timestamp: new Date(point.date).getTime(),
-      serieIndex,
-      index,
-      serie: omit(['data'], serie),
-    })),
-  }));
+  const limitedSeries = toSeries(results, knownBreakdowns, limit).map(
+    (serie, serieIndex) => ({
+      ...serie,
+      data: serie.data.map((point, index) => ({
+        ...point,
+        timestamp: new Date(point.date).getTime(),
+        serieIndex,
+        index,
+        serie: omit(['data'], serie),
+      })),
+    })
+  );
+
+  return {
+    series: limitedSeries,
+    totals: {
+      total: sum(results.map((row) => row.total_first)),
+      conversions: sum(results.map((row) => row.conversions)),
+    },
+  };
+}
+
+export async function getConversion(
+  deps: ServiceDeps,
+  input: ConversionChartInput
+) {
+  const { series } = await getConversionWithTotals(deps, input);
+  return series;
 }
 
 function toPoint(row: ConversionRow): ConversionSeriePoint {
