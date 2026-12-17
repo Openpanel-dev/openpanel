@@ -257,6 +257,11 @@ body {
     @apply outline-2 outline-offset-2 outline-highlight;
   }
 
+  /* A container that clips its children would cut off a ring drawn outside them. */
+  :where(.overflow-hidden > :is(a, button, [role="button"])):focus-visible {
+    @apply -outline-offset-2;
+  }
+
   body {
     @apply bg-background text-foreground;
   }
