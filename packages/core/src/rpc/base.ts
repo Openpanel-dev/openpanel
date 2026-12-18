@@ -11,7 +11,8 @@ import { classifyDriverError } from '../shared/driver-errors';
 import { BadRequestError } from '../shared/errors';
 import { EMPTY_SESSION } from '../shared/session';
 import { cancelledCallError, raceCancellation } from './deadline';
-import { TRPCForbiddenError } from './errors';
+import { TRPCBadRequestError, TRPCForbiddenError } from './errors';
+import { findNonPlainInput } from './input-guard';
 
 /**
  * Per-procedure metadata consulted by `enforceAccess`.
@@ -117,8 +118,18 @@ const mapCallerErrors = t.middleware(async ({ next }) => {
   throw new TRPCError({ code: failure.trpc, message: failure.message });
 });
 
+/** Runs first, so every later middleware reads plain input. */
+const rejectNonPlainInput = t.middleware(async ({ next, getRawInput }) => {
+  const problem = findNonPlainInput(await getRawInput());
+  if (problem) {
+    throw new TRPCBadRequestError(problem);
+  }
+  return next();
+});
+
 /** The bare procedure. It authenticates NOTHING; prefer the builders below. */
 export const procedure = t.procedure
+  .use(rejectNonPlainInput)
   .use(stopWhenCancelled)
   .use(mapCallerErrors);
 
@@ -154,6 +165,27 @@ const enforceUserIsAuthed = t.middleware(async ({ ctx, next }) => {
   }
 });
 
+/**
+ * The id the handler will see, read the way the input parser reads it.
+ * A value that is present but not a string is refused rather than ignored.
+ */
+function readScopeId(
+  rawInput: unknown,
+  key: 'projectId' | 'organizationId'
+): string | undefined {
+  if (rawInput === null || typeof rawInput !== 'object') {
+    return undefined;
+  }
+  const value: unknown = (rawInput as Record<string, unknown>)[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new TRPCBadRequestError(`${key} must be a string`);
+  }
+  return value;
+}
+
 const enforceAccess = t.middleware(
   async ({ ctx, next, type, meta, getRawInput }) => {
     const sessionId = ctx.session?.session?.id ?? null;
@@ -165,22 +197,24 @@ const enforceAccess = t.middleware(
         );
       }
 
-      if (has('projectId', rawInput)) {
+      const projectId = readScopeId(rawInput, 'projectId');
+      if (projectId !== undefined) {
         // Fails closed: any procedure with a top-level projectId needs write
         // access to mutate, including ones added later.
         const needsWrite = type === 'mutation' && !meta?.readOnlyMutation;
 
         await ctx.services.auth.requireProjectAccess({
           userId: ctx.session.userId as string,
-          projectId: rawInput.projectId as string,
+          projectId,
           level: needsWrite ? 'write' : 'read',
         });
       }
 
-      if (has('organizationId', rawInput)) {
+      const organizationId = readScopeId(rawInput, 'organizationId');
+      if (organizationId !== undefined) {
         const access = await ctx.services.auth.getOrganizationAccess({
           userId: ctx.session.userId as string,
-          organizationId: rawInput.organizationId as string,
+          organizationId,
         });
 
         if (!access) {
