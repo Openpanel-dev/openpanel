@@ -671,13 +671,13 @@ test('templates show zero and false values', () => {
   ).toBe(expected);
 });
 
-test('templates fill the innermost braces of a placeholder', () => {
-  const rule = makeRule({ id: 'r1', template: '{{{country}}} {{{' });
-  const event = { name: 'checkout', country: 'SE' } as never;
+test('templates read property keys that contain a brace', () => {
+  const rule = makeRule({ id: 'r1', template: '{{properties.a{b}} {{{' });
+  const event = { name: 'checkout', properties: { 'a{b': 'yes' } } as never;
 
   expect(
     subject.notificationTemplateFunnel({ events: [event], rule: rule as never })
-  ).toBe('{SE} {{{');
+  ).toBe('yes {{{');
 });
 
 test('templates insert event text literally', () => {
