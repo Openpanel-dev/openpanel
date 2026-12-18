@@ -11,7 +11,8 @@ import { classifyDriverError } from '../shared/driver-errors';
 import { BadRequestError } from '../shared/errors';
 import { EMPTY_SESSION } from '../shared/session';
 import { cancelledCallError, raceCancellation } from './deadline';
-import { TRPCForbiddenError } from './errors';
+import { TRPCBadRequestError, TRPCForbiddenError } from './errors';
+import { findNonPlainInput } from './input-guard';
 
 /**
  * Per-procedure metadata consulted by `enforceAccess`.
@@ -117,6 +118,18 @@ const mapCallerErrors = t.middleware(async ({ next }) => {
   throw new TRPCError({ code: failure.trpc, message: failure.message });
 });
 
+/**
+ * Each builder runs it ahead of every middleware that reads input, but after
+ * authentication, so a signed-out caller still gets UNAUTHORIZED.
+ */
+const rejectNonPlainInput = t.middleware(async ({ next, getRawInput }) => {
+  const problem = findNonPlainInput(await getRawInput());
+  if (problem) {
+    throw new TRPCBadRequestError(problem);
+  }
+  return next();
+});
+
 /** The bare procedure. It authenticates NOTHING; prefer the builders below. */
 export const procedure = t.procedure
   .use(stopWhenCancelled)
@@ -154,6 +167,27 @@ const enforceUserIsAuthed = t.middleware(async ({ ctx, next }) => {
   }
 });
 
+/**
+ * The id the handler will see, read the way the input parser reads it.
+ * A value that is present but not a string is refused rather than ignored.
+ */
+function readScopeId(
+  rawInput: unknown,
+  key: 'projectId' | 'organizationId'
+): string | undefined {
+  if (rawInput === null || typeof rawInput !== 'object') {
+    return undefined;
+  }
+  const value: unknown = (rawInput as Record<string, unknown>)[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== 'string') {
+    throw new TRPCBadRequestError(`${key} must be a string`);
+  }
+  return value;
+}
+
 const enforceAccess = t.middleware(
   async ({ ctx, next, type, meta, getRawInput }) => {
     const sessionId = ctx.session?.session?.id ?? null;
@@ -165,22 +199,25 @@ const enforceAccess = t.middleware(
         );
       }
 
-      if (has('projectId', rawInput)) {
+      const projectId = readScopeId(rawInput, 'projectId');
+      const organizationId = readScopeId(rawInput, 'organizationId');
+
+      if (projectId !== undefined) {
         // Fails closed: any procedure with a top-level projectId needs write
         // access to mutate, including ones added later.
         const needsWrite = type === 'mutation' && !meta?.readOnlyMutation;
 
         await ctx.services.auth.requireProjectAccess({
           userId: ctx.session.userId as string,
-          projectId: rawInput.projectId as string,
+          projectId,
           level: needsWrite ? 'write' : 'read',
         });
       }
 
-      if (has('organizationId', rawInput)) {
+      if (organizationId !== undefined) {
         const access = await ctx.services.auth.getOrganizationAccess({
           userId: ctx.session.userId as string,
-          organizationId: rawInput.organizationId as string,
+          organizationId,
         });
 
         if (!access) {
@@ -237,11 +274,13 @@ const sessionScopeMiddleware = t.middleware(async ({ ctx, next }) => {
 
 /** Anyone, signed in or not. Still session-scoped and mutation-logged. */
 export const publicProcedure = procedure
+  .use(rejectNonPlainInput)
   .use(loggerMiddleware)
   .use(sessionScopeMiddleware);
 /** Signed in, plus the project/organization check on the raw input. */
 export const protectedProcedure = procedure
   .use(enforceUserIsAuthed)
+  .use(rejectNonPlainInput)
   .use(enforceAccess)
   .use(loggerMiddleware)
   .use(sessionScopeMiddleware);
@@ -250,6 +289,7 @@ export const protectedProcedure = procedure
 // may not belong to).
 export const protectedProcedureWithoutAccess = procedure
   .use(enforceUserIsAuthed)
+  .use(rejectNonPlainInput)
   .use(loggerMiddleware)
   .use(sessionScopeMiddleware);
 
