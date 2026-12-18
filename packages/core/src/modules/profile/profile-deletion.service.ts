@@ -77,6 +77,9 @@ const MAX_PAUSE_MS = 2 * 60 * 1000;
  * next run picks up what is still marked.
  */
 const MAX_PURGE_MS = 12 * 60 * 60 * 1000;
+/** A deletion run can hold the lock for a while; the purge has a month to wait. */
+const MAX_PURGE_LOCK_WAIT_MS = 4 * 60 * 60 * 1000;
+const PURGE_LOCK_POLL_MS = 10_000;
 
 /** Longer than an ingest takes between reading a live session and writing it. */
 const LIVE_SESSION_SETTLE_MS = 1000;
@@ -133,10 +136,12 @@ export function createProfileDeletionService(
   _services: () => Services
 ) {
   let isLeaseLost = false;
+  /** Renewal can fail without an answer, so the lease also runs out on time. */
+  let leaseExpiresAt = 0;
 
   /** Another worker may have taken over, so this one must not delete on. */
   function assertLease(): void {
-    if (isLeaseLost) {
+    if (isLeaseLost || performance.now() >= leaseExpiresAt) {
       throw new Error('Profile deletion lock was lost');
     }
   }
@@ -197,20 +202,28 @@ export function createProfileDeletionService(
    * the passes, whose deletes would otherwise wait behind its rewrites.
    */
   async function purgeDeletedRows(): Promise<void> {
-    await whileLeased(async () => {
-      const tables = await findStorageTables(
-        deps,
-        PROJECT_TABLES.map((table) => table.name)
-      );
-      await removeMarkedRows(deps, tables.values(), {
-        deadline: deadlineIn(MAX_PURGE_MS),
-        beforeApply: assertLease,
-      });
+    const waitUntil = performance.now() + MAX_PURGE_LOCK_WAIT_MS;
+    while (!(await whileLeased(removeAllMarkedRows))) {
+      if (performance.now() >= waitUntil) {
+        throw new Error('Profile deletion lock stayed taken');
+      }
+      await new Promise((resolve) => setTimeout(resolve, PURGE_LOCK_POLL_MS));
+    }
+  }
+
+  async function removeAllMarkedRows(): Promise<void> {
+    const tables = await findStorageTables(
+      deps,
+      PROJECT_TABLES.map((table) => table.name)
+    );
+    await removeMarkedRows(deps, tables.values(), {
+      deadline: deadlineIn(MAX_PURGE_MS),
+      beforeApply: assertLease,
     });
   }
 
-  /** Runs `work` unless another worker holds the lock, which it then skips. */
-  async function whileLeased(work: () => Promise<void>): Promise<void> {
+  /** Runs `work` unless another worker holds the lock; false when it did not. */
+  async function whileLeased(work: () => Promise<void>): Promise<boolean> {
     const lockId = generateSecureId('lock');
     const acquired = await deps.redis.set(
       LOCK_KEY,
@@ -220,10 +233,12 @@ export function createProfileDeletionService(
       'NX'
     );
     if (acquired !== 'OK') {
-      return;
+      return false;
     }
     isLeaseLost = false;
+    leaseExpiresAt = performance.now() + LOCK_TTL_SECONDS * 1000;
     const renewal = setInterval(async () => {
+      const renewedAt = performance.now();
       try {
         const extended = await extendLockScript(
           deps.redis,
@@ -231,12 +246,16 @@ export function createProfileDeletionService(
           [lockId, String(LOCK_TTL_SECONDS)]
         );
         isLeaseLost ||= extended !== 1;
+        if (!isLeaseLost) {
+          leaseExpiresAt = renewedAt + LOCK_TTL_SECONDS * 1000;
+        }
       } catch (error) {
         deps.logger.warn({ err: error }, 'Profile deletion lock not renewed');
       }
     }, LOCK_RENEW_MS);
     try {
       await work();
+      return true;
     } finally {
       clearInterval(renewal);
       await releaseLockScript(deps.redis, [LOCK_KEY], [lockId]);

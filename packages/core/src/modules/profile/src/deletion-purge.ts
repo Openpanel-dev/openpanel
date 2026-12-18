@@ -40,7 +40,7 @@ export async function removeMarkedRows(
         partitions: partitions.length,
         durationMs: Math.round(performance.now() - startedAt),
       },
-      'Deleted rows removed from disk'
+      'Hidden rows rewritten out of their parts'
     );
   }
 }

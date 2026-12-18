@@ -21,6 +21,7 @@ import { createProfileDeletionService } from './profile-deletion.service';
 const PROJECT_PREFIX = 'profile-deletion-purge-';
 const LOCK_KEY = 'lock:profile-deletion';
 const TEST_TIMEOUT_MS = 120_000;
+const LOCK_HELD_MS = 2000;
 // Months nothing else writes to, so no merge takes the rows off disk first.
 const FIRST_YEAR = 2001;
 const MONTHS = ['01', '02'];
@@ -43,11 +44,11 @@ const eventsStorage = () =>
     ? sql`clusterAllReplicas('{cluster}', currentDatabase(), events_replicated)`
     : sql`events`;
 
-/** Rows on disk, hidden ones included. */
+/** Rows on disk, hidden ones included; a row on two replicas counts once. */
 async function storedRows(profileId: string): Promise<number> {
   const [row] = await chQuery<{ rows: number }>(
     deps,
-    sql`SELECT count() AS rows FROM ${eventsStorage()}
+    sql`SELECT uniqExact(id) AS rows FROM ${eventsStorage()}
       WHERE project_id = ${sql.string(projectId)} AND profile_id = ${sql.string(profileId)}
       SETTINGS apply_deleted_mask = 0`
   );
@@ -196,15 +197,19 @@ describe('purging deleted rows', () => {
   );
 
   it(
-    'leaves the rows to the worker that holds the lock',
+    'waits for the worker that holds the lock',
     async () => {
       await seedAndHide();
       await deps.redis.set(LOCK_KEY, 'another-worker', 'EX', 60);
 
-      await (await service()).purgeDeletedRows();
-
+      const purge = (await service()).purgeDeletedRows();
+      await new Promise((resolve) => setTimeout(resolve, LOCK_HELD_MS));
       expect(await storedRows(GONE)).toBe(MONTHS.length);
       expect(await deps.redis.get(LOCK_KEY)).toBe('another-worker');
+
+      await deps.redis.del(LOCK_KEY);
+      await purge;
+      expect(await storedRows(GONE)).toBe(0);
     },
     TEST_TIMEOUT_MS
   );
