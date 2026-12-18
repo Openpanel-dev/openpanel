@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createConcurrencyLimit } from './concurrency-limit';
+import { createConcurrencyLimit } from '../concurrency-limit';
 import { SANDBOX_EXIT_CODE } from './sandbox-protocol';
 import { validate } from './validate';
 

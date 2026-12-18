@@ -123,15 +123,77 @@ export const zSlackConfig = z.object({
 });
 export type ISlackConfig = z.infer<typeof zSlackConfig>;
 
+export const WEBHOOK_JSONATA_TEMPLATE_MAX_LENGTH = 10_000;
+
+export const WEBHOOK_JSONATA_TEMPLATE_REQUIRED_ERROR =
+  'Write a JSONata expression for the custom payload';
+
+/**
+ * `javascript` stays so stored webhooks still parse; it is never run and
+ * cannot be saved.
+ */
+export const WEBHOOK_PAYLOAD_MODES = [
+  'message',
+  'raw',
+  'jsonata',
+  'javascript',
+] as const;
+export type IWebhookPayloadMode = (typeof WEBHOOK_PAYLOAD_MODES)[number];
+
 export const zWebhookConfig = z.object({
   type: z.literal('webhook'),
   url: z.string().url(),
   headers: z.record(z.string(), z.string()),
   payload: z.record(z.string(), z.unknown()).optional(),
-  mode: z.enum(['message', 'javascript']).default('message'),
+  mode: z.enum(WEBHOOK_PAYLOAD_MODES).default('message'),
+  jsonataTemplate: z
+    .string()
+    .max(
+      WEBHOOK_JSONATA_TEMPLATE_MAX_LENGTH,
+      `The expression can be at most ${WEBHOOK_JSONATA_TEMPLATE_MAX_LENGTH} characters`
+    )
+    .optional(),
   javascriptTemplate: z.string().optional(),
 });
 export type IWebhookConfig = z.infer<typeof zWebhookConfig>;
+
+export const zPreviewWebhookPayload = z.object({
+  projectId: z.string().min(1),
+  // The length limit is checked with the expression, so the preview reports it.
+  expression: z.string(),
+});
+
+/** What a custom payload's expression is evaluated against when previewed in the dashboard. */
+export const WEBHOOK_SAMPLE_EVENT = {
+  id: 'f2b1c3d4-0000-4000-8000-000000000001',
+  name: 'sign_up',
+  projectId: 'my-project',
+  deviceId: 'dev_8f3a',
+  profileId: 'usr_123',
+  sessionId: 'ses_456',
+  createdAt: '2026-01-15T09:30:00.000Z',
+  path: '/signup',
+  origin: 'https://example.com',
+  referrer: 'https://www.google.com/',
+  referrerName: 'Google',
+  referrerType: 'search',
+  country: 'SE',
+  city: 'Stockholm',
+  region: 'Stockholm County',
+  device: 'desktop',
+  os: 'macOS',
+  osVersion: '15.2',
+  browser: 'Chrome',
+  browserVersion: '131.0',
+  properties: { plan: 'pro', method: 'google', utm_source: 'newsletter' },
+  profile: {
+    id: 'usr_123',
+    firstName: 'Ada',
+    lastName: 'Lovelace',
+    email: 'ada@example.com',
+    properties: { company: 'Analytical Engines' },
+  },
+} as const;
 
 export const zDiscordConfig = z.object({
   type: z.literal('discord'),
@@ -392,9 +454,19 @@ const zCreateIntegrationBase = z.object({
 
 export const zCreateSlackIntegration = zCreateIntegrationBase;
 
-export const zCreateWebhookIntegration = zCreateIntegrationBase.extend({
-  config: zWebhookConfig,
-});
+export const zCreateWebhookIntegration = zCreateIntegrationBase
+  .extend({
+    config: zWebhookConfig,
+  })
+  .superRefine(({ config }, ctx) => {
+    if (config.mode === 'jsonata' && !config.jsonataTemplate?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['config', 'jsonataTemplate'],
+        message: WEBHOOK_JSONATA_TEMPLATE_REQUIRED_ERROR,
+      });
+    }
+  });
 
 export const zCreateDiscordIntegration = zCreateIntegrationBase.extend({
   config: zDiscordConfig,
