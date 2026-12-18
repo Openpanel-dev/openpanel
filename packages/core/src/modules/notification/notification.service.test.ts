@@ -671,6 +671,15 @@ test('templates show zero and false values', () => {
   ).toBe(expected);
 });
 
+test('templates fill the innermost braces of a placeholder', () => {
+  const rule = makeRule({ id: 'r1', template: '{{{country}}} {{{' });
+  const event = { name: 'checkout', country: 'SE' } as never;
+
+  expect(
+    subject.notificationTemplateFunnel({ events: [event], rule: rule as never })
+  ).toBe('{SE} {{{');
+});
+
 test('templates insert event text literally', () => {
   const rule = makeRule({
     id: 'r1',

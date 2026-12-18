@@ -341,7 +341,8 @@ export function getFunnelRules(
   return rules.filter(isFunnelRule);
 }
 
-const TEMPLATE_TOKEN_REGEX = /\$EVENT_NAME|\$RULE_NAME|{{([^}]+)}}/g;
+// A placeholder holds no brace, which keeps a run of unclosed `{` linear to scan.
+const TEMPLATE_TOKEN_REGEX = /\$EVENT_NAME|\$RULE_NAME|{{([^{}]+)}}/g;
 
 type ITemplateEvent = IServiceCreateEventPayload | IServiceEvent;
 
