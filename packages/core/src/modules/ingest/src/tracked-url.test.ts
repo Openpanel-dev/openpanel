@@ -79,6 +79,7 @@ describe('isDroppedQueryParam', () => {
   it.each([
     ['email', 'ada@example.com'],
     ['u', ' ada+news@mail.example.co.uk '],
+    ['to', 'ada@example..com'],
     ['next', JWT],
   ])('drops %s when its value is %s', (name, value) => {
     expect(isDroppedQueryParam(name, value)).toBe(true);
@@ -89,6 +90,10 @@ describe('isDroppedQueryParam', () => {
     ['handle', '@ada'],
     ['v', '1.2.3'],
     ['color', 'red'],
+    ['to', 'ada@example.'],
+    ['to', 'ada@.com'],
+    ['to', 'a@b@example.com'],
+    ['to', 'ada @example.com'],
   ])('keeps %s=%s', (name, value) => {
     expect(isDroppedQueryParam(name, value)).toBe(false);
   });
@@ -137,6 +142,19 @@ describe('sanitizeTrackedUrl', () => {
       'https://app.example/?tab=1'
     );
     expect(sanitizeTrackedUrl('/x#')).toBe('/x');
+  });
+
+  it('decodes a malformed escape the way the worker parses it', () => {
+    expect(sanitizeTrackedUrl('/x?q=ada%promo%40example.com&tab=1')).toBe(
+      '/x?tab=1'
+    );
+  });
+
+  it('checks a long value without slowing down', () => {
+    const value = `a@${'a.'.repeat(50_000)}@`;
+    const started = performance.now();
+    expect(isDroppedQueryParam('q', value)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(100);
   });
 
   it('drops parameters by value and keeps attribution ones', () => {

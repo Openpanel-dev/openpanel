@@ -21,24 +21,25 @@ const KEPT_NAMES = new Set<string>(KEPT_QUERY_PARAM_NAMES);
 
 const NAME_SEPARATORS = /[_\-.\s[\]]+/g;
 const NAME_WORD_BOUNDARY = /[_\-.\s[\]]+|(?<=[a-z0-9])(?=[A-Z])/;
-const PLUS_AS_SPACE = /\+/g;
 // Through the last `@` of the authority, with or without a scheme.
 const USERINFO = /^(\s*(?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i;
 const QUERY_OR_FRAGMENT = /[?#]/;
 const JWT_VALUE = /^eyJ[\w-]*\.[\w-]+\.[\w-]*$/;
-const EMAIL_VALUE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const WHITESPACE = /\s/;
 
 const PAGE_URL_PROPERTIES = ['__path', 'path'];
 const REFERRER_PROPERTIES = ['__referrer', 'referrer'];
 const LINK_OUT_EVENT = 'link_out';
 const LINK_OUT_URL_PROPERTY = 'href';
 
-function decodeComponent(raw: string): string {
-  try {
-    return decodeURIComponent(raw.replace(PLUS_AS_SPACE, ' '));
-  } catch {
-    return raw;
+// Plain string checks rather than a regex, so a long crafted value cannot
+// make the match backtrack.
+function isEmailAddress(value: string): boolean {
+  const at = value.indexOf('@');
+  if (at < 1 || value.indexOf('@', at + 1) !== -1 || WHITESPACE.test(value)) {
+    return false;
   }
+  return value.slice(at + 2, -1).includes('.');
 }
 
 function isKeptQueryParam(lowered: string): boolean {
@@ -63,7 +64,7 @@ function isDroppedValue(value: unknown): boolean {
     return false;
   }
   const trimmed = value.trim();
-  return JWT_VALUE.test(trimmed) || EMAIL_VALUE.test(trimmed);
+  return JWT_VALUE.test(trimmed) || isEmailAddress(trimmed);
 }
 
 /**
@@ -85,13 +86,11 @@ function sanitizeQueryString(query: string): string {
       if (param === '') {
         return false;
       }
-      const equalsIndex = param.indexOf('=');
-      const rawName = equalsIndex === -1 ? param : param.slice(0, equalsIndex);
-      const rawValue = equalsIndex === -1 ? '' : param.slice(equalsIndex + 1);
-      return !isDroppedQueryParam(
-        decodeComponent(rawName),
-        decodeComponent(rawValue)
-      );
+      // Decoded as the worker decodes it, so a malformed escape cannot hide
+      // a name or value from the check and reappear once parsed.
+      const [entry] = new URLSearchParams(param);
+      const [name, value] = entry ?? [param, ''];
+      return !isDroppedQueryParam(name, value);
     })
     .join('&');
 }
