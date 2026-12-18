@@ -44,12 +44,14 @@ function isPublicIp(ip: string): boolean {
   }
 
   // IPv6 private ranges (fc00::/7 and fe80::/10)
-  if (
-    ip.startsWith('fc00:') ||
-    ip.startsWith('fd00:') ||
-    ip.startsWith('fe80:')
-  ) {
-    return false;
+  if (ip.includes(':')) {
+    const firstGroup = Number.parseInt(ip.split(':')[0] || '0', 16);
+    if (
+      (firstGroup >= 0xfc00 && firstGroup <= 0xfdff) ||
+      (firstGroup >= 0xfe80 && firstGroup <= 0xfebf)
+    ) {
+      return false;
+    }
   }
 
   // IPv4 loopback (127.0.0.0/8)
