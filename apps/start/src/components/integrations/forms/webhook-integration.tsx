@@ -46,7 +46,7 @@ const PAYLOAD_FORMAT_HINTS = {
   javascript: undefined,
 } as const;
 
-const INVALID_JSONATA_ERROR_PREFIX = 'Invalid JSONata expression';
+const INVALID_JSONATA_ERROR = 'Invalid JSONata expression';
 
 // Convert Record<string, string> to array format for form
 function headersToArray(
@@ -152,7 +152,7 @@ export function WebhookIntegrationForm({
       onError(error) {
         if (error.data?.code === 'BAD_REQUEST') {
           toast.error(error.message);
-          if (error.message.startsWith(INVALID_JSONATA_ERROR_PREFIX)) {
+          if (error.message.includes(INVALID_JSONATA_ERROR)) {
             form.setError('config.jsonataTemplate', {
               type: 'server',
               message: error.message,
