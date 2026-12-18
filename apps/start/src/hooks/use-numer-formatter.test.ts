@@ -12,4 +12,11 @@ describe('fancyMinutes', () => {
     expect(fancyMinutes(76)).toBe('1m 16s');
     expect(fancyMinutes(3 * 3600 + 120)).toBe('3h 2m');
   });
+
+  it('switches to hours at exactly one hour', () => {
+    expect(fancyMinutes(3599)).toBe('59m 59s');
+    expect(fancyMinutes(3600)).toBe('1h 0m');
+    expect(fancyMinutes(3659)).toBe('1h 0m');
+    expect(fancyMinutes(3599.6)).toBe('1h 0m');
+  });
 });
