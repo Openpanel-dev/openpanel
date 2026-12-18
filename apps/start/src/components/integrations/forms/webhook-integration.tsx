@@ -7,6 +7,7 @@ import { useEffect } from 'react';
 import { Controller, useFieldArray, useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import type { z } from 'zod';
+import { WebhookJsonataField } from './webhook-jsonata-field';
 import { InputWithLabel, WithLabel } from '@/components/forms/input-with-label';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
@@ -17,7 +18,11 @@ import type { RouterOutputs } from '@/trpc/client';
 
 type IForm = z.infer<typeof zCreateWebhookIntegration>;
 
-const MESSAGE_FORMAT = { label: 'Message', value: 'message' } as const;
+const PAYLOAD_FORMATS = [
+  { label: 'Message', value: 'message' },
+  { label: 'Raw event', value: 'raw' },
+  { label: 'Custom (JSONata)', value: 'jsonata' },
+] as const;
 // Only shown so a saved JavaScript webhook names its current format.
 const UNAVAILABLE_JAVASCRIPT_FORMAT = {
   label: 'JavaScript (not available)',
@@ -26,7 +31,22 @@ const UNAVAILABLE_JAVASCRIPT_FORMAT = {
 } as const;
 
 const JAVASCRIPT_PAYLOAD_UNAVAILABLE_NOTICE =
-  'JavaScript payloads are not available, so this webhook sends nothing. Save it with the Message format to resume deliveries.';
+  'JavaScript payloads are not available, so this webhook sends nothing. Switch it to Raw event to receive the event as it is, or to Custom (JSONata) to shape the body.';
+
+const RAW_PAYLOAD_HINT =
+  'Sends the notification payload as it is: { "type": "event", "event": { … } }, or { "type": "funnel", "funnel": [ … ] } for a funnel.';
+
+const MESSAGE_PAYLOAD_HINT =
+  'Sends the notification title and message: { "title": "…", "message": "…" }.';
+
+const PAYLOAD_FORMAT_HINTS = {
+  message: MESSAGE_PAYLOAD_HINT,
+  raw: RAW_PAYLOAD_HINT,
+  jsonata: undefined,
+  javascript: undefined,
+} as const;
+
+const INVALID_JSONATA_ERROR_PREFIX = 'Invalid JSONata expression';
 
 // Convert Record<string, string> to array format for form
 function headersToArray(
@@ -78,6 +98,7 @@ export function WebhookIntegrationForm({
           url: '',
           headers: {},
           mode: 'message' as const,
+          jsonataTemplate: undefined,
           javascriptTemplate: undefined,
         },
       },
@@ -119,10 +140,11 @@ export function WebhookIntegrationForm({
     }
   }, [watchedHeaders, form]);
 
-  const isJavascriptMode = form.watch('config.mode') === 'javascript';
+  const mode = form.watch('config.mode') ?? 'message';
+  const isJavascriptMode = mode === 'javascript';
   const formatItems = isJavascriptMode
-    ? [MESSAGE_FORMAT, UNAVAILABLE_JAVASCRIPT_FORMAT]
-    : [MESSAGE_FORMAT];
+    ? [...PAYLOAD_FORMATS, UNAVAILABLE_JAVASCRIPT_FORMAT]
+    : [...PAYLOAD_FORMATS];
   const trpc = useTRPC();
   const mutation = useMutation(
     trpc.integration.createOrUpdate.mutationOptions({
@@ -130,6 +152,12 @@ export function WebhookIntegrationForm({
       onError(error) {
         if (error.data?.code === 'BAD_REQUEST') {
           toast.error(error.message);
+          if (error.message.startsWith(INVALID_JSONATA_ERROR_PREFIX)) {
+            form.setError('config.jsonataTemplate', {
+              type: 'server',
+              message: error.message,
+            });
+          }
         } else {
           toast.error('Failed to create integration');
         }
@@ -209,6 +237,7 @@ export function WebhookIntegrationForm({
         name="config.mode"
         render={({ field }) => (
           <WithLabel
+            hint={PAYLOAD_FORMAT_HINTS[mode]}
             info="Choose how to format the webhook payload"
             label="Payload Format"
           >
@@ -228,6 +257,24 @@ export function WebhookIntegrationForm({
           </WithLabel>
         )}
       />
+
+      {mode === 'jsonata' && (
+        <Controller
+          control={form.control}
+          name="config.jsonataTemplate"
+          render={({ field, fieldState }) => (
+            <WebhookJsonataField
+              error={fieldState.error?.message}
+              onChange={(value) => {
+                field.onChange(value);
+                form.clearErrors('config.jsonataTemplate');
+              }}
+              projectId={projectId}
+              value={field.value ?? ''}
+            />
+          )}
+        />
+      )}
 
       <Button type="submit">{defaultValues?.id ? 'Update' : 'Create'}</Button>
     </form>
