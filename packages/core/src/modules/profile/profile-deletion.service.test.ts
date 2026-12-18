@@ -881,6 +881,28 @@ describe('profile deletion', () => {
     expect(await service().get('another-project', first.id)).toBeNull();
   });
 
+  it(
+    'finds the open request of a person until it is done',
+    async () => {
+      const { id } = await service().request(projectId, GONE);
+      expect(await service().findOpen(projectId, GONE)).toMatchObject({
+        id,
+        status: 'pending',
+      });
+      expect(await service().findOpen(projectId, KEPT)).toBeNull();
+
+      await service().runDue();
+      expect(await service().findOpen(projectId, GONE)).toMatchObject({
+        id,
+        status: 'hidden',
+      });
+
+      await runSecondPass();
+      expect(await service().findOpen(projectId, GONE)).toBeNull();
+    },
+    TEST_TIMEOUT_MS
+  );
+
   it('answers first requests that arrive together with one request', async () => {
     const askedAt = new Date();
     const answers = await Promise.all(

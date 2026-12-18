@@ -176,6 +176,18 @@ export function createProfileDeletionService(
     });
   }
 
+  /** A done request no longer knows the person, so only an open one is found. */
+  async function findOpen(
+    projectId: string,
+    profileId: string
+  ): Promise<ProfileDeletionView | null> {
+    return deps.db.profileDeletion.findFirst({
+      where: { projectId, profileId, status: { in: ['pending', 'hidden'] } },
+      orderBy: { requestedAt: 'desc' },
+      select: VIEW_FIELDS,
+    });
+  }
+
   /** One worker, one project at a time: every delete visits a whole table. */
   async function runDue(): Promise<void> {
     const lockId = generateSecureId('lock');
@@ -690,7 +702,7 @@ export function createProfileDeletionService(
     });
   }
 
-  return { request, get, runDue };
+  return { request, get, findOpen, runDue };
 }
 
 function sessionCutoffs(

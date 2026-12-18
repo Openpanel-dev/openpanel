@@ -4,6 +4,10 @@ import FullPageLoadingState from '@/components/full-page-loading-state';
 import { PageContainer } from '@/components/page-container';
 import { PageHeader } from '@/components/page-header';
 import { ProfileAvatar } from '@/components/profiles/profile-avatar';
+import {
+  DeleteProfileButton,
+  ProfileDeletionStatus,
+} from '@/components/profiles/profile-deletion';
 import { SerieIcon } from '@/components/report-chart/common/serie-icon';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useEntityPageContext } from '@/hooks/use-page-context-helpers';
@@ -28,7 +32,7 @@ export const Route = createFileRoute(
 
 function Component() {
   const router = useRouter();
-  const { profileId, projectId } = Route.useParams();
+  const { organizationId, profileId, projectId } = Route.useParams();
   const trpc = useTRPC();
 
   const profile = useSuspenseQuery(
@@ -58,7 +62,16 @@ function Component() {
 
   return (
     <PageContainer>
+      <ProfileDeletionStatus profileId={profileId} projectId={projectId} />
       <PageHeader
+        actions={
+          <DeleteProfileButton
+            organizationId={organizationId}
+            profile={profile.data}
+            profileId={profileId}
+            projectId={projectId}
+          />
+        }
         title={
           <div className="row min-w-0 items-center gap-4">
             <ProfileAvatar {...profile.data} />
