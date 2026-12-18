@@ -18,6 +18,7 @@ import { TABLE_NAMES } from '../../shared/ch-tables';
 import { PROJECT_TABLES } from '../../shared/project-tables';
 import { convertClickhouseDateToJs } from '../session/src/dates';
 import { suppressSessionEnd } from '../session/src/session-end';
+import { removeMarkedRows } from './src/deletion-purge';
 import {
   type CutoffById,
   candidateSessionsQuery,
@@ -70,6 +71,12 @@ const STACK_FRAME = /^\s+at .+:\d+:\d+\)?$/gm;
 // happens in one pause shares this. A delete that takes longer runs on in
 // ClickHouse, and the next attempt finds it done.
 const MAX_PAUSE_MS = 2 * 60 * 1000;
+
+/**
+ * Past this the purge stops waiting; its rewrites run on in ClickHouse and the
+ * next run picks up what is still marked.
+ */
+const MAX_PURGE_MS = 12 * 60 * 60 * 1000;
 
 /** Longer than an ingest takes between reading a live session and writing it. */
 const LIVE_SESSION_SETTLE_MS = 1000;
@@ -178,6 +185,32 @@ export function createProfileDeletionService(
 
   /** One worker, one project at a time: every delete visits a whole table. */
   async function runDue(): Promise<void> {
+    await whileLeased(async () => {
+      const run = { startedAt: new Date(), failedProjects: new Set<string>() };
+      await runPass('first', run);
+      await runPass('second', run);
+    });
+  }
+
+  /**
+   * Removes rows that light deletes only hid from disk. Shares the lock with
+   * the passes, whose deletes would otherwise wait behind its rewrites.
+   */
+  async function purgeDeletedRows(): Promise<void> {
+    await whileLeased(async () => {
+      const tables = await findStorageTables(
+        deps,
+        PROJECT_TABLES.map((table) => table.name)
+      );
+      await removeMarkedRows(deps, tables.values(), {
+        deadline: deadlineIn(MAX_PURGE_MS),
+        beforeApply: assertLease,
+      });
+    });
+  }
+
+  /** Runs `work` unless another worker holds the lock, which it then skips. */
+  async function whileLeased(work: () => Promise<void>): Promise<void> {
     const lockId = generateSecureId('lock');
     const acquired = await deps.redis.set(
       LOCK_KEY,
@@ -203,9 +236,7 @@ export function createProfileDeletionService(
       }
     }, LOCK_RENEW_MS);
     try {
-      const run = { startedAt: new Date(), failedProjects: new Set<string>() };
-      await runPass('first', run);
-      await runPass('second', run);
+      await work();
     } finally {
       clearInterval(renewal);
       await releaseLockScript(deps.redis, [LOCK_KEY], [lockId]);
@@ -690,7 +721,7 @@ export function createProfileDeletionService(
     });
   }
 
-  return { request, get, runDue };
+  return { request, get, runDue, purgeDeletedRows };
 }
 
 function sessionCutoffs(

@@ -12,6 +12,8 @@ import { TABLE_NAMES } from '../../../shared/ch-tables';
 // A small table is done in milliseconds, a large one takes most of a minute.
 const FIRST_POLL_MS = 50;
 const MAX_POLL_MS = 1000;
+/** A rewrite of a large month runs for minutes to hours. */
+const MAX_MUTATION_POLL_MS = 10_000;
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 
 /** Keeps the connection open while a large table is scanned. */
@@ -28,7 +30,7 @@ export function deadlineIn(ms: number): Deadline {
   return performance.now() + ms;
 }
 
-type StorageDeps = Pick<ServiceDeps, 'ch' | 'logger' | 'config'>;
+export type StorageDeps = Pick<ServiceDeps, 'ch' | 'logger' | 'config'>;
 
 export interface StorageTable {
   /** The name in `TABLE_NAMES`, for logs. */
@@ -131,6 +133,23 @@ export async function deleteRows(
     pollMs = Math.min(pollMs * 2, MAX_POLL_MS);
   }
   throw new Error(`Rows in ${table.name} were not deleted in time`);
+}
+
+/** Returns once no node runs a mutation on the table. */
+export async function waitForMutations(
+  deps: StorageDeps,
+  table: StorageTable,
+  deadline: Deadline
+): Promise<void> {
+  let pollMs = FIRST_POLL_MS;
+  while (await hasUnfinishedMutation(deps, table)) {
+    if (performance.now() >= deadline) {
+      throw new Error(`Mutations on ${table.name} did not finish in time`);
+    }
+    const delay = pollMs;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    pollMs = Math.min(pollMs * 2, MAX_MUTATION_POLL_MS);
+  }
 }
 
 async function issueDelete(
