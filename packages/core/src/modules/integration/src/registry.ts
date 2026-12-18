@@ -13,10 +13,6 @@ import {
 import { ProviderError } from '../../../clients/provider-error';
 import type { CoreConfig } from '../../../config';
 import {
-  execute as executeJavaScriptTemplate,
-  validate as validateJavaScriptTemplate,
-} from '../../../shared/js-runtime';
-import {
   type IIntegrationConfig,
   looksEncrypted,
 } from '../integration.constants';
@@ -27,6 +23,9 @@ import {
 } from './object-store';
 import { safeWebhookFetcher } from './safe-fetcher';
 import { sendSlackNotification } from './slack';
+
+export const JAVASCRIPT_PAYLOAD_UNAVAILABLE_ERROR =
+  'JavaScript payloads are not available. Switch the webhook to Message.';
 
 /** Narrow the integration config union to one `type`. */
 export type ConfigOf<T extends IIntegrationConfig['type']> = Extract<
@@ -68,8 +67,8 @@ export interface IServerIntegration<T extends IIntegrationConfig['type']> {
       coreConfig: CoreConfig
     ): IObjectStoreAdapter;
   };
-  // Optional synchronous config validation run before persisting (e.g. webhook
-  // JS template). Returning invalid rejects the create/update.
+  // Optional synchronous config validation run before persisting. Returning
+  // invalid rejects the create/update.
   validateConfig?(config: ConfigOf<T>): { valid: boolean; error?: string };
   // Optional pre-save connection test (used by the generic tRPC procedure).
   testConnection?(
@@ -202,42 +201,35 @@ const webhookServer: IServerIntegration<'webhook'> = {
   // per key on update, but only to the same URL. Redact-only — postWebhook
   // sends them raw.
   secretFields: [{ path: 'headers', record: true, boundTo: 'url' }],
-  validateConfig: (config) => {
-    if (config.mode === 'javascript' && config.javascriptTemplate) {
-      const result = validateJavaScriptTemplate(config.javascriptTemplate);
-      if (!result.valid) {
-        return { valid: false, error: result.error };
-      }
-    }
-    return { valid: true };
-  },
+  validateConfig: (config) =>
+    config.mode === 'javascript'
+      ? { valid: false, error: JAVASCRIPT_PAYLOAD_UNAVAILABLE_ERROR }
+      : { valid: true },
   notification: {
-    deliver: async ({ config, notification, payload }) => {
-      let body: unknown;
+    deliver: async ({ config, notification }) => {
+      // A stored template is never run; sending the plain message instead
+      // would deliver a body the receiver was not built for.
       if (config.mode === 'javascript') {
-        // We only transform event payloads for now (not funnel)
-        if (config.javascriptTemplate && payload.type === 'event') {
-          body = await executeJavaScriptTemplate(
-            config.javascriptTemplate,
-            payload.event as Record<string, unknown>
-          );
-        } else {
-          body = payload;
-        }
-      } else {
-        body = {
-          title: notification.title,
-          message: notification.message,
-        };
+        throw new ProviderError(
+          'webhook',
+          JAVASCRIPT_PAYLOAD_UNAVAILABLE_ERROR,
+          {
+            retryable: false,
+          }
+        );
       }
 
-      // The webhook URL, its headers and (in javascript mode) its body are all
-      // user-controlled, and this runs inside our network. Re-validate the
-      // destination on every send rather than trusting it from when it was
-      // saved.
-      return deliverWebhook(
+      // The webhook URL and its headers are user-controlled, and this runs
+      // inside our network. Re-validate the destination on every send rather
+      // than trusting it from when it was saved.
+      return await deliverWebhook(
         'webhook',
-        postWebhook(safeWebhookFetcher, config.url, body, config.headers ?? {})
+        postWebhook(
+          safeWebhookFetcher,
+          config.url,
+          { title: notification.title, message: notification.message },
+          config.headers ?? {}
+        )
       );
     },
   },

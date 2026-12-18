@@ -8,7 +8,6 @@ import { Controller, useFieldArray, useForm, useWatch } from 'react-hook-form';
 import { toast } from 'sonner';
 import type { z } from 'zod';
 import { InputWithLabel, WithLabel } from '@/components/forms/input-with-label';
-import { JsonEditor } from '@/components/json-editor';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Input } from '@/components/ui/input';
@@ -18,9 +17,8 @@ import type { RouterOutputs } from '@/trpc/client';
 
 type IForm = z.infer<typeof zCreateWebhookIntegration>;
 
-const DEFAULT_TRANSFORMER = `(payload) => {
-  return payload;
-}`;
+const JAVASCRIPT_PAYLOAD_UNAVAILABLE_NOTICE =
+  'JavaScript payloads are not available, so this webhook sends nothing. Save it with the Message format to resume deliveries.';
 
 // Convert Record<string, string> to array format for form
 function headersToArray(
@@ -113,23 +111,14 @@ export function WebhookIntegrationForm({
     }
   }, [watchedHeaders, form]);
 
-  const mode = form.watch('config.mode');
+  const isJavascriptMode = form.watch('config.mode') === 'javascript';
   const trpc = useTRPC();
   const mutation = useMutation(
     trpc.integration.createOrUpdate.mutationOptions({
       onSuccess,
       onError(error) {
-        // Handle validation errors from tRPC
         if (error.data?.code === 'BAD_REQUEST') {
-          const errorMessage = error.message || 'Invalid JavaScript template';
-          toast.error(errorMessage);
-          // Set form error if it's a JavaScript template error
-          if (errorMessage.includes('JavaScript template')) {
-            form.setError('config.javascriptTemplate', {
-              type: 'manual',
-              message: errorMessage,
-            });
-          }
+          toast.error(error.message);
         } else {
           toast.error('Failed to create integration');
         }
@@ -215,122 +204,19 @@ export function WebhookIntegrationForm({
             <Combobox
               {...field}
               className="w-full"
-              items={[
-                {
-                  label: 'Message',
-                  value: 'message' as const,
-                },
-                {
-                  label: 'JavaScript',
-                  value: 'javascript' as const,
-                },
-              ]}
+              items={[{ label: 'Message', value: 'message' as const }]}
               onChange={field.onChange}
               placeholder="Select format"
               value={field.value ?? 'message'}
             />
+            {isJavascriptMode && (
+              <p className="mt-1 text-destructive text-sm">
+                {JAVASCRIPT_PAYLOAD_UNAVAILABLE_NOTICE}
+              </p>
+            )}
           </WithLabel>
         )}
       />
-
-      {mode === 'javascript' && (
-        <Controller
-          control={form.control}
-          name="config.javascriptTemplate"
-          render={({ field }) => (
-            <WithLabel
-              info={
-                <div className="prose dark:prose-invert max-w-none">
-                  <p>
-                    Write a JavaScript function that transforms the event
-                    payload. The function receives <code>payload</code> as a
-                    parameter and should return an object.
-                  </p>
-                  <p className="mt-2 font-semibold text-sm">
-                    Available in payload:
-                  </p>
-                  <ul className="text-sm">
-                    <li>
-                      <code>payload.name</code> - Event name
-                    </li>
-                    <li>
-                      <code>payload.profileId</code> - User profile ID
-                    </li>
-                    <li>
-                      <code>payload.properties</code> - Full properties object
-                    </li>
-                    <li>
-                      <code>payload.properties.your.property</code> - Nested
-                      property value
-                    </li>
-                    <li>
-                      <code>payload.profile.firstName</code> - Profile property
-                    </li>
-                    <li>
-                      <div className="mt-1 flex flex-wrap gap-x-2">
-                        <code>country</code>
-                        <code>city</code>
-                        <code>device</code>
-                        <code>os</code>
-                        <code>browser</code>
-                        <code>path</code>
-                        <code>createdAt</code>
-                        and more...
-                      </div>
-                    </li>
-                  </ul>
-                  <p className="mt-2 font-semibold text-sm">
-                    Available helpers:
-                  </p>
-                  <ul className="text-sm">
-                    <li>
-                      <code>Math</code>, <code>Date</code>, <code>JSON</code>,{' '}
-                      <code>Array</code>, <code>String</code>,{' '}
-                      <code>Object</code>
-                    </li>
-                  </ul>
-                  <p className="mt-2 text-sm">
-                    <strong>Example:</strong>
-                  </p>
-                  <pre className="mt-1 overflow-x-auto rounded bg-muted p-2 text-xs">
-                    {`(payload) => ({
-  event: payload.name,
-  user: payload.profileId,
-  data: payload.properties,
-  timestamp: new Date(payload.createdAt).toISOString(),
-  location: \`\${payload.city}, \${payload.country}\`
-})`}
-                  </pre>
-                  <p className="mt-2 text-sm text-yellow-600 dark:text-yellow-400">
-                    <strong>Security:</strong> Network calls, file system
-                    access, and other dangerous operations are blocked.
-                  </p>
-                </div>
-              }
-              label="JavaScript Transform"
-            >
-              <JsonEditor
-                language="javascript"
-                minHeight="300px"
-                onChange={(value) => {
-                  field.onChange(value);
-                  // Clear error when user starts typing
-                  if (form.formState.errors.config?.javascriptTemplate) {
-                    form.clearErrors('config.javascriptTemplate');
-                  }
-                }}
-                placeholder={DEFAULT_TRANSFORMER}
-                value={field.value ?? DEFAULT_TRANSFORMER}
-              />
-              {form.formState.errors.config?.javascriptTemplate && (
-                <p className="mt-1 text-destructive text-sm">
-                  {form.formState.errors.config.javascriptTemplate.message}
-                </p>
-              )}
-            </WithLabel>
-          )}
-        />
-      )}
 
       <Button type="submit">{defaultValues?.id ? 'Update' : 'Create'}</Button>
     </form>
