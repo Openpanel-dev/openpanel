@@ -76,7 +76,6 @@ test('removeMember rejects an unauthenticated caller', async () => {
   await expect(
     caller.removeMember({
       organizationId: 'org_1',
-      userId: 'user_2',
       id: 'member_1',
     })
   ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });

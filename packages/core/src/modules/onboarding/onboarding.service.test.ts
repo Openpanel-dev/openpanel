@@ -30,7 +30,6 @@ mock.module('../organization/organization.service', () => ({
   ...realOrganizationService,
   getOrganizationById: mock(async () => null),
   getOrganizationEventsCount,
-  connectUserToOrganization: mock(async () => undefined),
 }));
 
 afterAll(() => {

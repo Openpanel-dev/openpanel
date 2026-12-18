@@ -42,6 +42,7 @@ describe('doctor on a v1 install', () => {
       'env/enabled-queues',
       'env/removed-vars',
       'caddy/bullboard-redirect',
+      'caddy/api-real-ip',
       'compose/version-key',
     ]);
   });
@@ -124,6 +125,82 @@ describe('doctor on a v1 install', () => {
     applyFixes(install);
     expect(install.caddyfile).toContain('redir / /bullboard/');
     expect(install.caddyfile).toContain('reverse_proxy op-worker:3000');
+  });
+
+  test('the api proxy in the Caddyfile sets X-Real-IP from the connection', () => {
+    const install = loadInstall(V1_FIXTURE);
+    applyFixes(install);
+    expect(install.caddyfile).toContain(
+      '        reverse_proxy op-api:3000 {\n            header_up X-Real-IP {client_ip}\n        }\n'
+    );
+  });
+
+  test('an api proxy block that already exists gains the header inside it', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile =
+      'x {\n    reverse_proxy op-api:3000 {\n        flush_interval -1\n    }\n}\n';
+    applyFixes(install);
+    expect(install.caddyfile).toBe(
+      'x {\n    reverse_proxy op-api:3000 {\n        header_up X-Real-IP {client_ip}\n        flush_interval -1\n    }\n}\n'
+    );
+  });
+
+  test('a commented-out header, or one on another proxy, does not count', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile =
+      'x {\n    reverse_proxy op-api:3000 { # API\n        # header_up X-Real-IP {client_ip}\n    }\n    reverse_proxy op-worker:3000 {\n        header_up X-Real-IP {client_ip}\n    }\n}\n';
+    applyFixes(install);
+    expect(install.caddyfile).toContain(
+      '    reverse_proxy op-api:3000 { # API\n        header_up X-Real-IP {client_ip}\n'
+    );
+    expect(runDoctor(install).map((finding) => finding.id)).not.toContain(
+      'caddy/api-real-ip'
+    );
+  });
+
+  test('a trailing comment on a one-line api proxy is kept', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile = 'x {\n    reverse_proxy op-api:3000 # API\n}\n';
+    applyFixes(install);
+    expect(install.caddyfile).toBe(
+      'x {\n    reverse_proxy op-api:3000 { # API\n        header_up X-Real-IP {client_ip}\n    }\n}\n'
+    );
+  });
+
+  test('a Caddyfile with Windows line endings is repaired and keeps them', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile = 'x {\r\n    reverse_proxy op-api:3000\r\n}\r\n';
+    applyFixes(install);
+    expect(install.caddyfile).toBe(
+      'x {\r\n    reverse_proxy op-api:3000 {\r\n        header_up X-Real-IP {client_ip}\r\n    }\r\n}\r\n'
+    );
+  });
+
+  test('the header is found after a commented nested block with Windows line endings', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile =
+      'x {\r\n    reverse_proxy op-api:3000 {\r\n        transport http { # keep\r\n            read_timeout 1m\r\n        }\r\n        header_up X-Real-IP {client_ip}\r\n    }\r\n}\r\n';
+    expect(runDoctor(install).map((finding) => finding.id)).not.toContain(
+      'caddy/api-real-ip'
+    );
+  });
+
+  test('a Caddyfile mixing line endings is repaired line by line', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile = 'x {\r\n    reverse_proxy op-api:3000\n}\n';
+    applyFixes(install);
+    expect(install.caddyfile).toBe(
+      'x {\r\n    reverse_proxy op-api:3000 {\n        header_up X-Real-IP {client_ip}\n    }\n}\n'
+    );
+  });
+
+  test('an api proxy that already sets X-Real-IP is left alone', () => {
+    const install = loadInstall(V1_FIXTURE);
+    install.caddyfile =
+      'x {\n    reverse_proxy op-api:3000 {\n        header_up X-Real-IP {http.request.header.CF-Connecting-IP}\n    }\n}\n';
+    expect(runDoctor(install).map((finding) => finding.id)).not.toContain(
+      'caddy/api-real-ip'
+    );
   });
 
   test('writing backs up originals and is idempotent', async () => {

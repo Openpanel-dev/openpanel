@@ -61,7 +61,6 @@ export function requestContext(deps: AppDeps) {
             cookies,
             session: () =>
               (session ??= resolveSession(ctx, {
-                cookies,
                 headers: request.headers,
                 setCookie: ctx.setCookie,
               })),

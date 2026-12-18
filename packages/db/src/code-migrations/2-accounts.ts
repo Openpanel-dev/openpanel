@@ -84,7 +84,6 @@ export async function up() {
       data: {
         userId: user.id,
         provider: row.password_digest ? 'email' : 'oauth',
-        providerId: null,
         password: row.password_digest ? String(row.password_digest) : null,
       },
     });

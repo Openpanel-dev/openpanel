@@ -86,7 +86,7 @@ export default function EditMember(member: EditMemberProps) {
             }
             onClick={() =>
               mutation.mutate({
-                userId: member.user!.id,
+                userId: member.userId,
                 organizationId: member.organizationId,
                 projectScope,
                 access,

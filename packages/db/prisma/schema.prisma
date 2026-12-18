@@ -71,8 +71,10 @@ model ChatMessage {
 model Organization {
   id              String           @id @default(dbgenerated("gen_random_uuid()"))
   name            String
-  // Nullable until every row is backfilled; the organization plugin needs it.
-  slug            String?          @unique
+  slug            String           @unique
+  // better-auth's organization plugin requires both columns; nothing sets them.
+  logo            String?
+  metadata        String?
   projects        Project[]
   members         Member[]
   createdByUserId String?
@@ -149,44 +151,29 @@ model Organization {
 }
 
 model User {
-  id                   String               @id @default(dbgenerated("gen_random_uuid()"))
-  email                String               @unique
+  id                   String         @id @default(dbgenerated("gen_random_uuid()"))
+  email                String         @unique
   firstName            String?
   lastName             String?
   // better-auth's user fields, backfilled from the ones above and the IdP.
   name                 String?
-  emailVerified        Boolean              @default(false)
+  emailVerified        Boolean        @default(false)
   image                String?
-  twoFactorEnabled     Boolean              @default(false)
+  twoFactorEnabled     Boolean        @default(false)
   twoFactor            TwoFactor?
-  createdOrganizations Organization[]       @relation("organizationCreatedBy")
-  subscriptions        Organization[]       @relation("subscriptionCreatedBy")
+  createdOrganizations Organization[] @relation("organizationCreatedBy")
+  subscriptions        Organization[] @relation("subscriptionCreatedBy")
   membership           Member[]
-  sentInvites          Member[]             @relation("invitedBy")
-  createdAt            DateTime             @default(now())
-  updatedAt            DateTime             @default(now()) @updatedAt
+  sentInvites          Member[]       @relation("invitedBy")
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @default(now()) @updatedAt
   deletedAt            DateTime?
   sessions             Session[]
   accounts             Account[]
   invites              Invite[]
   conversations        Conversation[]
-  totp                 UserTotp?
-  twoFactorChallenges  TwoFactorChallenge[]
 
   @@map("users")
-}
-
-model UserTotp {
-  id            String    @id @default(dbgenerated("gen_random_uuid()"))
-  userId        String    @unique
-  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  secret        String
-  recoveryCodes String[]
-  enabledAt     DateTime?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @default(now()) @updatedAt
-
-  @@map("user_totp")
 }
 
 // better-auth's twoFactor plugin. `secret` and `backupCodes` are encrypted
@@ -206,26 +193,13 @@ model TwoFactor {
   @@map("two_factor")
 }
 
-model TwoFactorChallenge {
-  id        String   @id
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-
-  @@index([userId])
-  @@map("two_factor_challenges")
-}
-
 model Account {
-  id                    String          @id @default(dbgenerated("gen_random_uuid()"))
+  id                    String    @id @default(dbgenerated("gen_random_uuid()"))
   userId                String
-  user                  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   email                 String?
   // better-auth's `providerId` ('credential', 'google', 'github').
   provider              String
-  // The IdP's user id, read by the legacy OAuth callback. better-auth reads `accountId`.
-  providerId            String?
   accountId             String?
   idToken               String?
   accessToken           String?
@@ -234,25 +208,25 @@ model Account {
   refreshTokenExpiresAt DateTime?
   scope                 String?
   password              String?
-  createdAt             DateTime        @default(now())
-  updatedAt             DateTime        @default(now()) @updatedAt
-  resetPasswords        ResetPassword[]
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @default(now()) @updatedAt
 
   @@map("accounts")
 }
 
 model Session {
-  id        String   @id
-  // What better-auth looks a session up by. A legacy row is keyed by the hash of
-  // its cookie and gets one when its first request upgrades it.
-  token     String?  @unique
-  userId    String
-  expiresAt DateTime
-  ipAddress String?
-  userAgent String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @default(now()) @updatedAt
-  user      User     @relation(references: [id], fields: [userId], onDelete: Cascade)
+  id                   String   @id
+  token                String   @unique
+  userId               String
+  expiresAt            DateTime
+  ipAddress            String?
+  userAgent            String?
+  // Written by better-auth's organization plugin; the URL carries the
+  // organization, so nothing reads it.
+  activeOrganizationId String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @default(now()) @updatedAt
+  user                 User     @relation(references: [id], fields: [userId], onDelete: Cascade)
 
   @@map("sessions")
 }
@@ -272,10 +246,8 @@ model Verification {
 model Member {
   id             String          @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   role           String
-  email          String
-  // userId is nullable because we want to allow invites to be sent to emails that are not registered
-  userId         String?
-  user           User?           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId         String
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   invitedById    String?
   invitedBy      User?           @relation("invitedBy", fields: [invitedById], references: [id], onDelete: SetNull)
   organizationId String
@@ -320,6 +292,8 @@ model Invite {
   /// [IPrismaInviteProjectAccess]
   projectAccess  Json         @default("[]")
   projectScope   ProjectScope @default(all)
+  // better-auth's invitation status: pending, accepted, rejected or canceled.
+  status         String       @default("pending")
   expiresAt      DateTime
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @default(now()) @updatedAt
@@ -779,17 +753,6 @@ model ProfileDeletion {
   @@index([projectId, profileId])
   @@index([status, requestedAt])
   @@map("profile_deletions")
-}
-
-model ResetPassword {
-  id        String   @id
-  accountId String
-  account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
-  expiresAt DateTime
-  createdAt DateTime @default(now())
-  updatedAt DateTime @default(now()) @updatedAt
-
-  @@map("reset_password")
 }
 
 enum ImportStatus {

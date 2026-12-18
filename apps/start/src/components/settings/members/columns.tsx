@@ -98,15 +98,16 @@ export function useColumns() {
         trpc.organization.removeMember.mutationOptions({
           onSuccess() {
             toast.success(
-              `${row.original.user?.firstName} has been removed from the organization`
+              `${row.original.user.firstName} has been removed from the organization`
             );
             queryClient.invalidateQueries(
               trpc.organization.members.pathFilter()
             );
           },
-          onError() {
+          onError(error) {
             toast.error(
-              `Failed to remove ${row.original.user?.firstName} from the organization`
+              `Failed to remove ${row.original.user.firstName} from the organization`,
+              { description: error.message }
             );
           },
         })
@@ -131,7 +132,6 @@ export function useColumns() {
             onClick={() => {
               revoke.mutate({
                 organizationId: row.original.organizationId,
-                userId: row.original.userId!,
                 id: row.original.id,
               });
             }}

@@ -738,6 +738,75 @@ export const caddyBullboardRedirect: Check = (install) => {
   };
 };
 
+// `{client_ip}` is the connection's address, or the visitor's when the Caddyfile
+// names the proxy in front as trusted.
+const REAL_IP_HEADER = 'header_up X-Real-IP {client_ip}';
+const API_PROXY_LINE =
+  /^(\s*)reverse_proxy[ \t]+op-api:3000[ \t]*(\{)?[ \t]*(#.*)?$/;
+const SETS_REAL_IP = /^\s*header_up\s+X-Real-IP\s/i;
+const OPENS_BLOCK = /\{\s*(#.*)?$/;
+const CLOSES_BLOCK = /^\s*\}/;
+
+const blockSetsRealIp = (lines: string[], openingLine: number): boolean => {
+  let depth = 1;
+  for (const line of lines.slice(openingLine + 1)) {
+    if (CLOSES_BLOCK.test(line)) {
+      depth -= 1;
+    } else if (depth === 1 && SETS_REAL_IP.test(line)) {
+      return true;
+    } else if (OPENS_BLOCK.test(line)) {
+      depth += 1;
+    }
+    if (depth === 0) {
+      return false;
+    }
+  }
+  return false;
+};
+
+const withApiRealIp = (caddyfile: string): string => {
+  const lines = caddyfile.split('\n');
+  const inspected = lines.map((line) => line.trimEnd());
+  return lines
+    .flatMap((line, index) => {
+      const carriageReturn = line.endsWith('\r') ? '\r' : '';
+      const match = API_PROXY_LINE.exec(inspected[index] ?? '');
+      if (!match) {
+        return [line];
+      }
+      const [, indent = '', brace, comment] = match;
+      const header = `${indent}    ${REAL_IP_HEADER}${carriageReturn}`;
+      if (brace) {
+        return blockSetsRealIp(inspected, index) ? [line] : [line, header];
+      }
+      const opening = `${indent}reverse_proxy op-api:3000 {`;
+      return [
+        `${comment ? `${opening} ${comment}` : opening}${carriageReturn}`,
+        header,
+        `${indent}}${carriageReturn}`,
+      ];
+    })
+    .join('\n');
+};
+
+// Caddy forwards a client's own X-Real-IP, which the api keys rate limits on.
+export const caddyApiRealIp: Check = (install) => {
+  const { caddyfile } = install;
+  if (caddyfile === null || withApiRealIp(caddyfile) === caddyfile) {
+    return null;
+  }
+  return {
+    id: 'caddy/api-real-ip',
+    severity: 'warn',
+    title: 'Caddy passes a client-supplied X-Real-IP to the api',
+    detail:
+      'Sign-in and API rate limits are keyed on that header, so a caller could pick their own. Caddy should set it from the connection.',
+    fix: (target) => {
+      target.caddyfile = withApiRealIp(target.caddyfile ?? '');
+    },
+  };
+};
+
 // The Compose spec dropped the top-level `version` key; Compose v2 warns about
 // it on every command.
 export const composeVersionKey: Check = (install) => {
@@ -821,5 +890,6 @@ export const checks: Check[] = [
   enabledQueues,
   removedEnvVars,
   caddyBullboardRedirect,
+  caddyApiRealIp,
   composeVersionKey,
 ];

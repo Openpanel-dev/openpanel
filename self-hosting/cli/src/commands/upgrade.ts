@@ -88,6 +88,8 @@ const updateSelf = async (
   }
 };
 
+const PROXY_SERVICE = 'op-proxy';
+
 const listFindings = (findings: Finding[]) => {
   for (const finding of findings) {
     clackLog.message(`${SEVERITY_LABEL[finding.severity]} ${finding.title}`);
@@ -258,8 +260,20 @@ export const upgrade = async (flags: UpgradeFlags): Promise<number> => {
     return pulled;
   }
   const started = await compose('up', flags.dir, ['--remove-orphans']);
-  if (started === 0) {
-    showSupportBanner(install);
+  if (started !== 0) {
+    return started;
   }
-  return started;
+  if (install.compose.hasIn(['services', PROXY_SERVICE])) {
+    // Compose does not notice a changed bind-mounted file. Not only when this run
+    // wrote it: an earlier upgrade may have failed after writing.
+    const reloaded = await compose('restart', flags.dir, [
+      '--no-deps',
+      PROXY_SERVICE,
+    ]);
+    if (reloaded !== 0) {
+      return reloaded;
+    }
+  }
+  showSupportBanner(install);
+  return 0;
 };

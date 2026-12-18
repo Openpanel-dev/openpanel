@@ -1,6 +1,6 @@
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
-import { ShieldAlertIcon, ShieldCheckIcon, ShieldOffIcon } from 'lucide-react';
+import { ShieldCheckIcon, ShieldOffIcon } from 'lucide-react';
 import FullPageLoadingState from '@/components/full-page-loading-state';
 import { Button } from '@/components/ui/button';
 import { Widget, WidgetBody, WidgetHead } from '@/components/widget';
@@ -33,23 +33,14 @@ function Component() {
         {status.data.enabled ? (
           <EnabledView />
         ) : (
-          <DisabledView
-            hasPassword={status.data.hasPassword}
-            wasReset={status.data.wasReset}
-          />
+          <DisabledView hasPassword={status.data.hasPassword} />
         )}
       </WidgetBody>
     </Widget>
   );
 }
 
-function DisabledView({
-  hasPassword,
-  wasReset,
-}: {
-  hasPassword: boolean;
-  wasReset: boolean;
-}) {
+function DisabledView({ hasPassword }: { hasPassword: boolean }) {
   if (!hasPassword) {
     return (
       <div className="col gap-2 rounded-md border border-border bg-def-100 px-4 py-3 text-sm">
@@ -67,31 +58,15 @@ function DisabledView({
   }
 
   return (
-    <>
-      {wasReset && (
-        <div className="col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
-          <div className="row items-center gap-2">
-            <ShieldAlertIcon className="size-4 text-amber-500" />
-            <span>Set up two-factor authentication again</span>
-          </div>
-          <p className="text-muted-foreground">
-            We moved sign-in to a new system, and authenticator codes set up
-            before the move no longer work there. Two-factor is off until you
-            enable it again; remove the old OpenPanel entry from your
-            authenticator app first.
-          </p>
-        </div>
-      )}
-      <div className="row items-center justify-between rounded-md border border-border bg-def-100 px-4 py-3">
-        <div className="row items-center gap-2 text-sm">
-          <ShieldOffIcon className="size-4 text-muted-foreground" />
-          <span>Two-factor authentication is disabled.</span>
-        </div>
-        <Button onClick={() => pushModal('SetupTwoFactor')} size="sm">
-          Enable
-        </Button>
+    <div className="row items-center justify-between rounded-md border border-border bg-def-100 px-4 py-3">
+      <div className="row items-center gap-2 text-sm">
+        <ShieldOffIcon className="size-4 text-muted-foreground" />
+        <span>Two-factor authentication is disabled.</span>
       </div>
-    </>
+      <Button onClick={() => pushModal('SetupTwoFactor')} size="sm">
+        Enable
+      </Button>
+    </div>
   );
 }
 

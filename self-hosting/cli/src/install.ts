@@ -7,7 +7,7 @@ import { EnvFile } from './env-file';
 
 const COMPOSE_FILE = 'docker-compose.yml';
 const ENV_FILE = '.env';
-const CADDYFILE = 'caddy/Caddyfile';
+export const CADDYFILE = 'caddy/Caddyfile';
 // Keep the user's formatting: no padding inside [..], no re-folding of long lines.
 const YAML_OUTPUT = { flowCollectionPadding: false, lineWidth: 0 } as const;
 

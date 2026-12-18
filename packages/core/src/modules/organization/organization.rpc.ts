@@ -93,6 +93,7 @@ export const organizationRouter = createTRPCRouter({
         projectScope: input.projectScope,
         access: input.access,
         invitedById: userId,
+        headers: ctx.headers,
       });
     }),
 
@@ -106,19 +107,20 @@ export const organizationRouter = createTRPCRouter({
         userId: ctx.session.userId,
         organizationId: invite.organizationId,
       });
-      return ctx.services.organization.revokeInvite(input.inviteId);
+      await ctx.services.organization.revokeInvite({
+        inviteId: input.inviteId,
+        headers: ctx.headers,
+      });
     }),
 
   removeMember: protectedProcedure
     .input(
       z.object({
         organizationId: z.string(),
-        userId: z.string(),
         id: z.string(),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const requestedByUserId = ctx.session.userId;
       await ctx.services.auth.requireOrganizationAdmin({
         userId: ctx.session.userId,
         organizationId: input.organizationId,
@@ -126,8 +128,8 @@ export const organizationRouter = createTRPCRouter({
       await ctx.services.organization.removeMember({
         organizationId: input.organizationId,
         memberId: input.id,
-        targetUserId: input.userId,
-        requestedByUserId,
+        requestedByUserId: ctx.session.userId,
+        headers: ctx.headers,
       });
     }),
 
@@ -170,14 +172,14 @@ export const organizationRouter = createTRPCRouter({
       return ctx.services.organization.invitations(input.organizationId);
     }),
 
-  // Membership-exempt: the caller is not a member yet. The service binds the
+  // Membership-exempt: the caller is not a member yet. better-auth binds the
   // invite to the session's email.
   acceptInvite: protectedProcedureWithoutAccess
     .input(z.object({ inviteId: z.string() }))
     .mutation(({ input, ctx }) =>
       ctx.services.organization.acceptInvite({
-        userId: ctx.session.userId,
         inviteId: input.inviteId,
+        headers: ctx.headers,
       })
     ),
 

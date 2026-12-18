@@ -26,7 +26,6 @@ import {
   type OrganizationContact,
   type OrganizationWithAdmins,
 } from '../organization/src/contact';
-import { getUserById } from '../user/user.service';
 import type {
   IOnboardingProject,
   IOrganizationAttribution,
@@ -120,7 +119,6 @@ async function createOrGetOnboardingOrganization(
     }),
     db.member.create({
       data: {
-        email: (await getUserById(deps, userId)).email,
         organizationId,
         role: 'owner',
         userId,

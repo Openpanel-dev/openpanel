@@ -1,5 +1,5 @@
-import type { Session } from '@openpanel/db/src/prisma-client';
 import type { CoreConfig } from '../../config';
+import type { Session } from '../../context';
 import type { ServiceDeps, Services } from '../../services';
 import {
   canWriteProject,
@@ -24,20 +24,16 @@ import {
   getAuthSession,
   type PasswordSignInResult,
   signInWithPassword,
-  upgradeLegacySession,
 } from './src/better-auth';
-import { deleteSessionTokenCookie } from './src/cookie';
 import { parseCookieDomain } from './src/cookie-domain';
-import { isOAuthClientConfigured } from './src/oauth';
+import { createDemoSession } from './src/demo-session';
+import { isOAuthClientConfigured } from './src/oauth-client';
 import { hashPassword, verifyPasswordHash } from './src/password';
-import { decodeSessionToken, hashSessionToken } from './src/token';
 
 // Re-exported from source: the imports above are also used by
 // `createAuthService`, so re-exporting them would trip `noExportedImports`.
 export { COOKIE_MAX_AGE, cookieOptions } from './src/constants';
 export { parseCookieDomain } from './src/cookie-domain';
-export type { OAuth2Tokens } from './src/oauth';
-export { Arctic, googleGscClient } from './src/oauth';
 export { hashPassword, verifyPasswordHash } from './src/password';
 
 /** The ladder contract this module binds and `createAuthService` satisfies. */
@@ -140,15 +136,11 @@ export function createAuthService(
     return getClientAccessLookup(...args);
   }
 
-  function checkSessionToken(
-    token: string | null | undefined
-  ): Promise<SessionValidationResult> {
-    return validateSessionToken(deps, token);
+  function getDemoSession(userId: string): Promise<Session> {
+    return createDemoSession(deps.db, userId);
   }
 
-  /** Both cookies: a legacy session also carries better-auth's once upgraded. */
-  function clearSessionCookies(setCookie: ISetCookie): void {
-    deleteSessionTokenCookie(deps.config, setCookie);
+  function clearSessionCookie(setCookie: ISetCookie): void {
     deleteAuthSessionCookie(deps.config, setCookie);
   }
 
@@ -162,21 +154,6 @@ export function createAuthService(
     return getAuthSession(deps.auth, deps.config, headers, setCookie);
   }
 
-  async function upgradeSession(
-    session: Session,
-    setCookie: ISetCookie
-  ): Promise<void> {
-    if (!(deps.auth && deps.config.auth.secret)) {
-      return;
-    }
-    await upgradeLegacySession(
-      deps,
-      deps.config.auth.secret,
-      session,
-      setCookie
-    );
-  }
-
   function cookieDomainForUrl(
     url: string
   ): ReturnType<typeof parseCookieDomain> {
@@ -188,17 +165,14 @@ export function createAuthService(
     requireOrganizationAdmin,
     requireProjectAdmin,
     requireLogin,
-    validateSessionToken: checkSessionToken,
+    getDemoSession,
     getAuthSession: getSession,
-    upgradeLegacySession: upgradeSession,
     getProjectAccess,
     getOrganizationAccess,
     getClientAccess,
     hashPassword,
     verifyPasswordHash,
-    decodeSessionToken,
-    hashSessionToken,
-    clearSessionCookies,
+    clearSessionCookie,
     parseCookieDomain: cookieDomainForUrl,
   };
 }
@@ -213,11 +187,6 @@ import {
   createShareAccessToken,
   shareAccessCookieName,
 } from '../../shared/share-access';
-import {
-  invalidateSession,
-  type SessionValidationResult,
-  validateSessionToken,
-} from './src/login-session';
 
 const CREDENTIAL_PROVIDER = 'credential';
 
@@ -226,10 +195,9 @@ export async function signOutUser(
   setCookie: ISetCookie,
   sessionId: string | null | undefined
 ): Promise<void> {
-  deleteSessionTokenCookie(deps.config, setCookie);
   deleteAuthSessionCookie(deps.config, setCookie);
   if (sessionId) {
-    await invalidateSession(deps, sessionId);
+    await deps.db.session.deleteMany({ where: { id: sessionId } });
   }
 }
 
@@ -288,15 +256,13 @@ export interface TwoFactorStatus {
   enabled: boolean;
   /** Two-factor is for password sign-ins; Google and GitHub run their own. */
   hasPassword: boolean;
-  /** Had two-factor before sign-in moved to better-auth, and not since. */
-  wasReset: boolean;
 }
 
 export async function getTwoFactorStatus(
   deps: ServiceDeps,
   userId: string
 ): Promise<TwoFactorStatus> {
-  const [user, credential, legacyTotp] = await Promise.all([
+  const [user, credential] = await Promise.all([
     deps.db.user.findUniqueOrThrow({
       where: { id: userId },
       select: { twoFactorEnabled: true },
@@ -305,15 +271,10 @@ export async function getTwoFactorStatus(
       where: { userId, provider: CREDENTIAL_PROVIDER },
       select: { id: true },
     }),
-    deps.db.userTotp.findUnique({
-      where: { userId },
-      select: { enabledAt: true },
-    }),
   ]);
   return {
     enabled: user.twoFactorEnabled,
     hasPassword: Boolean(credential),
-    wasReset: Boolean(legacyTotp?.enabledAt) && !user.twoFactorEnabled,
   };
 }
 

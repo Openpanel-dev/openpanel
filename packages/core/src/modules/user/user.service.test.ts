@@ -105,15 +105,6 @@ test('getUserById returns the row', async () => {
   expect(result).toMatchObject({ id: 'user_1' });
 });
 
-test('getUserAccount returns null when the matching provider account is missing', async () => {
-  userStore.set('user_1', makeUser({ id: 'user_1' }));
-  const result = await subject.getUserAccount({
-    email: 'a@example.com',
-    provider: 'google',
-  });
-  expect(result).toBeNull();
-});
-
 test('updateUserProfile updates first and last name', async () => {
   userStore.set('user_1', makeUser({ id: 'user_1' }));
   const result = await subject.updateUserProfile({

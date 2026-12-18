@@ -121,16 +121,6 @@ async function countGrants(): Promise<number> {
   return Number(rows[0]?.count ?? 0);
 }
 
-async function countOrganizationsWithoutSlug(): Promise<number> {
-  return db.organization.count({ where: { slug: null } });
-}
-
-// A slug equal to the id can never collide with another organization's;
-// new organizations get the same.
-function backfillSlugs() {
-  return db.$executeRaw`UPDATE organizations SET slug = id WHERE slug IS NULL`;
-}
-
 export async function up() {
   const isDry = getIsDry();
   const hasGrants = await hasProjectAccessTable();
@@ -145,13 +135,11 @@ export async function up() {
   const orphanLine = `project_access rows without a membership, left as is: ${orphanGrants}`;
 
   if (isDry) {
-    const slugs = await countOrganizationsWithoutSlug();
     printBoxMessage('🧪 Dry run: member project scope', [
       `Members to set to "selected": ${membersToScope}`,
       `project_access rows to copy: ${grantsToCopy}`,
       `Pending invites to set to "selected": ${invitesToScope}`,
       orphanLine,
-      `Organizations without a slug: ${slugs}`,
     ]);
     return;
   }
@@ -160,13 +148,11 @@ export async function up() {
     ? await db.$transaction([scopeMembers(), copyGrants()])
     : [0, 0];
   const invitesScoped = await scopeInvites();
-  const slugs = await backfillSlugs();
 
   printBoxMessage('✅ Member project scope', [
     `Members set to "selected": ${scoped}`,
     `member_projects rows inserted: ${copied} (of ${grantsToCopy} grants)`,
     `Pending invites set to "selected": ${invitesScoped}`,
     orphanLine,
-    `Organization slugs set: ${slugs}`,
   ]);
 }

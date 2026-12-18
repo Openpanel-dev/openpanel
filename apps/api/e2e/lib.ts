@@ -428,7 +428,7 @@ export async function ensureFixtures() {
   try {
     await db.organization.upsert({
       where: { id: ORG_ID },
-      create: { id: ORG_ID, name: 'OpenPanel Dev' },
+      create: { id: ORG_ID, name: 'OpenPanel Dev', slug: ORG_ID },
       update: {},
     });
     await db.project.upsert({

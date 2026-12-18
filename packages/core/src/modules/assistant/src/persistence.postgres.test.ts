@@ -17,7 +17,12 @@ beforeAll(async () => {
   deps = await testServiceDeps();
   await deps.db.organization.upsert({
     where: { id: ORGANIZATION_ID },
-    create: { id: ORGANIZATION_ID, name: 'Chat org', timezone: 'UTC' },
+    create: {
+      id: ORGANIZATION_ID,
+      name: 'Chat org',
+      slug: ORGANIZATION_ID,
+      timezone: 'UTC',
+    },
     update: {},
   });
   await deps.db.project.upsert({

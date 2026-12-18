@@ -1,6 +1,6 @@
 import { applyFixes, type Finding, runDoctor, smtpStartTls } from '../doctor';
 import { checkHost } from '../host';
-import { isInstallDir, loadInstall, writeInstall } from '../install';
+import { CADDYFILE, isInstallDir, loadInstall, writeInstall } from '../install';
 import { bold, dim, green, log, red, SEVERITY_LABEL } from '../ui';
 
 interface DoctorOptions {
@@ -90,6 +90,9 @@ export const doctor = async ({
   );
   if (written.length > 0) {
     log(dim('Originals saved next to each file as <name>.bak.'));
+  }
+  if (written.includes(CADDYFILE)) {
+    log('Run `openpanel restart` so Caddy loads the new Caddyfile.');
   }
   const manual = findings.filter((finding) => !finding.fix);
   if (manual.length > 0) {

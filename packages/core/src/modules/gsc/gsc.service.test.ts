@@ -150,7 +150,6 @@ const validateAuthorizationCode = mock(async () => ({
 // not a local one — under bare `bun test` (AGENTS.md) it silently breaks any
 // other code path that imports this same module for an export this file's
 // chain doesn't happen to need.
-const actualAuthService = await import('../auth/auth.service');
 const requireProjectAccess = mock(
   async ({ userId }: { userId: string; projectId: string; level: string }) => {
     if (userId !== 'u_writer') {
@@ -158,10 +157,15 @@ const requireProjectAccess = mock(
     }
   }
 );
+const actualAuthService = await import('../auth/auth.service');
 mock.module('../auth/auth.service', () => ({
   ...actualAuthService,
-  googleGscClient: () => ({ validateAuthorizationCode }),
   getAccessChecks: async () => ({ requireProjectAccess }),
+}));
+const actualOAuth = await import('./src/oauth');
+mock.module('./src/oauth', () => ({
+  ...actualOAuth,
+  googleGscClient: () => ({ validateAuthorizationCode }),
 }));
 
 const getSettingsForProject = mock(

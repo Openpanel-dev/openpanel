@@ -18,7 +18,7 @@ export const userRouter = createTRPCRouter({
   delete: protectedProcedure.mutation(async ({ ctx }) => {
     const userId = ctx.session.userId;
     await ctx.services.user.deleteUserAccount(userId);
-    ctx.services.auth.clearSessionCookies(ctx.setCookie);
+    ctx.services.auth.clearSessionCookie(ctx.setCookie);
     return true;
   }),
 

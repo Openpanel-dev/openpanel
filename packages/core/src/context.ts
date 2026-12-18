@@ -1,10 +1,13 @@
+import type {
+  Session as SessionRow,
+  User,
+} from '@openpanel/db/src/prisma-client';
 import type { Buffers } from './buffers/create-buffers';
 import { bindReadsToSignal } from './ch-abortable';
 import type { CoreConfig } from './config';
 import type { QueueProducerHandle, QueueProducers } from './jobs.registry';
 import type { Logger } from './logger';
 import type { Auth } from './modules/auth/src/better-auth';
-import type { SessionValidationResult } from './modules/auth/src/login-session';
 import { createServices, type Services } from './services';
 import type { CookieJar, CookieOptions } from './shared/cookie';
 
@@ -48,7 +51,10 @@ export function unscopedDb(): Promise<Db> {
 
 export type { Buffers } from './buffers/create-buffers';
 
-export type Session = SessionValidationResult;
+/** Who a request is signed in as; the `null` branch is nobody. */
+export type Session =
+  | { session: SessionRow; user: User; userId: string }
+  | { session: null; user: null; userId: null };
 
 export type { CoreConfig } from './config';
 
