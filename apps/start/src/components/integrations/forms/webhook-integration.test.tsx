@@ -70,6 +70,9 @@ describe('WebhookIntegrationForm payload format', () => {
     expect(
       screen.getByText(/JavaScript payloads are not available/)
     ).toBeTruthy();
+    expect(screen.getByRole('combobox').textContent).toBe(
+      'JavaScript (not available)'
+    );
     expect(screen.queryByText('JavaScript Transform')).toBeNull();
   });
 });

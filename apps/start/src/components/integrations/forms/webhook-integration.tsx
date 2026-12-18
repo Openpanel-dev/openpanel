@@ -17,6 +17,14 @@ import type { RouterOutputs } from '@/trpc/client';
 
 type IForm = z.infer<typeof zCreateWebhookIntegration>;
 
+const MESSAGE_FORMAT = { label: 'Message', value: 'message' } as const;
+// Only shown so a saved JavaScript webhook names its current format.
+const UNAVAILABLE_JAVASCRIPT_FORMAT = {
+  label: 'JavaScript (not available)',
+  value: 'javascript',
+  disabled: true,
+} as const;
+
 const JAVASCRIPT_PAYLOAD_UNAVAILABLE_NOTICE =
   'JavaScript payloads are not available, so this webhook sends nothing. Save it with the Message format to resume deliveries.';
 
@@ -112,6 +120,9 @@ export function WebhookIntegrationForm({
   }, [watchedHeaders, form]);
 
   const isJavascriptMode = form.watch('config.mode') === 'javascript';
+  const formatItems = isJavascriptMode
+    ? [MESSAGE_FORMAT, UNAVAILABLE_JAVASCRIPT_FORMAT]
+    : [MESSAGE_FORMAT];
   const trpc = useTRPC();
   const mutation = useMutation(
     trpc.integration.createOrUpdate.mutationOptions({
@@ -204,7 +215,7 @@ export function WebhookIntegrationForm({
             <Combobox
               {...field}
               className="w-full"
-              items={[{ label: 'Message', value: 'message' as const }]}
+              items={formatItems}
               onChange={field.onChange}
               placeholder="Select format"
               value={field.value ?? 'message'}
