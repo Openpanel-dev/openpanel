@@ -351,7 +351,7 @@ function getPlaceholderValue(
   event: ITemplateEvent | undefined
 ) {
   const value = pathOr('', placeholder.split('.'), event);
-  if (value || !placeholder.startsWith(PROPERTIES_PREFIX)) {
+  if (value !== '' || !placeholder.startsWith(PROPERTIES_PREFIX)) {
     return value;
   }
   const propertyKey = placeholder.slice(PROPERTIES_PREFIX.length);
@@ -379,8 +379,8 @@ function fillTemplate({
       if (token === '$RULE_NAME' || placeholder === 'rule_name') {
         return ruleName;
       }
-      const value = placeholder && getPlaceholderValue(placeholder, event);
-      if (!value) {
+      const value = placeholder ? getPlaceholderValue(placeholder, event) : '';
+      if (value === '') {
         return token;
       }
       return typeof value === 'object' ? JSON.stringify(value) : String(value);

@@ -651,6 +651,26 @@ test('notificationTemplateFunnel keeps the placeholder when the last event has n
   expect(result).toBe('Visitor from {{city}}');
 });
 
+test('templates show zero and false values', () => {
+  const rule = makeRule({
+    id: 'r1',
+    template: '{{revenue}} {{properties.trial}} {{properties.seats}}',
+  });
+  const event = {
+    name: 'checkout',
+    revenue: 0,
+    properties: { trial: false, seats: '' },
+  } as never;
+  const expected = '0 false {{properties.seats}}';
+
+  expect(
+    subject.notificationTemplateEvent({ payload: event, rule: rule as never })
+  ).toBe(expected);
+  expect(
+    subject.notificationTemplateFunnel({ events: [event], rule: rule as never })
+  ).toBe(expected);
+});
+
 test('templates insert event text literally', () => {
   const rule = makeRule({
     id: 'r1',
