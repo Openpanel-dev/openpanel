@@ -23,7 +23,7 @@ const router = createTRPCRouter({
   organization: organizationRouter,
 });
 
-function mount() {
+function mount(session?: unknown) {
   const reached = mock((_scope: string) => undefined);
   const services = {
     auth: {
@@ -68,10 +68,10 @@ function mount() {
       },
     },
   };
-  const { ctx, logger } = stubHttpCtx({
-    services,
-    db,
-  } as unknown as Parameters<typeof stubHttpCtx>[0]);
+  const { ctx, logger } = stubHttpCtx(
+    { services, db } as unknown as Parameters<typeof stubHttpCtx>[0],
+    session
+  );
   const handler = createTrpcFetchHandler({
     router,
     logger,
@@ -167,5 +167,29 @@ test('rejects a projectId that is not a string', async () => {
   const response = await query('dashboard.list', '{"projectId":["proj_own"]}');
 
   expect(response.status).toBe(400);
+  expect(reached).not.toHaveBeenCalled();
+});
+
+test('rejects a non-string organizationId even when the project is not accessible', async () => {
+  const { query, reached } = mount();
+
+  const response = await query(
+    'dashboard.list',
+    `{"projectId":"${OTHER_PROJECT}","organizationId":[]}`
+  );
+
+  expect(response.status).toBe(400);
+  expect(reached).not.toHaveBeenCalled();
+});
+
+test('a signed-out caller gets 401 even when the input is not plain', async () => {
+  const { query, reached } = mount({ session: null, user: null, userId: null });
+
+  const response = await query(
+    'dashboard.list',
+    `{"projectId":"${OWN_PROJECT}","constructor":{}}`
+  );
+
+  expect(response.status).toBe(401);
   expect(reached).not.toHaveBeenCalled();
 });

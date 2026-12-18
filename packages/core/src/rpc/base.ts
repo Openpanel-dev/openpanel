@@ -118,7 +118,10 @@ const mapCallerErrors = t.middleware(async ({ next }) => {
   throw new TRPCError({ code: failure.trpc, message: failure.message });
 });
 
-/** Runs first, so every later middleware reads plain input. */
+/**
+ * Each builder runs it ahead of every middleware that reads input, but after
+ * authentication, so a signed-out caller still gets UNAUTHORIZED.
+ */
 const rejectNonPlainInput = t.middleware(async ({ next, getRawInput }) => {
   const problem = findNonPlainInput(await getRawInput());
   if (problem) {
@@ -129,7 +132,6 @@ const rejectNonPlainInput = t.middleware(async ({ next, getRawInput }) => {
 
 /** The bare procedure. It authenticates NOTHING; prefer the builders below. */
 export const procedure = t.procedure
-  .use(rejectNonPlainInput)
   .use(stopWhenCancelled)
   .use(mapCallerErrors);
 
@@ -198,6 +200,8 @@ const enforceAccess = t.middleware(
       }
 
       const projectId = readScopeId(rawInput, 'projectId');
+      const organizationId = readScopeId(rawInput, 'organizationId');
+
       if (projectId !== undefined) {
         // Fails closed: any procedure with a top-level projectId needs write
         // access to mutate, including ones added later.
@@ -210,7 +214,6 @@ const enforceAccess = t.middleware(
         });
       }
 
-      const organizationId = readScopeId(rawInput, 'organizationId');
       if (organizationId !== undefined) {
         const access = await ctx.services.auth.getOrganizationAccess({
           userId: ctx.session.userId as string,
@@ -271,11 +274,13 @@ const sessionScopeMiddleware = t.middleware(async ({ ctx, next }) => {
 
 /** Anyone, signed in or not. Still session-scoped and mutation-logged. */
 export const publicProcedure = procedure
+  .use(rejectNonPlainInput)
   .use(loggerMiddleware)
   .use(sessionScopeMiddleware);
 /** Signed in, plus the project/organization check on the raw input. */
 export const protectedProcedure = procedure
   .use(enforceUserIsAuthed)
+  .use(rejectNonPlainInput)
   .use(enforceAccess)
   .use(loggerMiddleware)
   .use(sessionScopeMiddleware);
@@ -284,6 +289,7 @@ export const protectedProcedure = procedure
 // may not belong to).
 export const protectedProcedureWithoutAccess = procedure
   .use(enforceUserIsAuthed)
+  .use(rejectNonPlainInput)
   .use(loggerMiddleware)
   .use(sessionScopeMiddleware);
 
