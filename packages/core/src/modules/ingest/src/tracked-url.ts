@@ -1,7 +1,7 @@
-// Tracked URLs routinely carry credentials: password-reset and magic-link
-// tokens, OAuth codes, `#access_token=` from implicit flows, checkout session
-// ids. These helpers strip them before an event is queued, again in the worker
-// for messages queued before, and in the importers. All of them are idempotent.
+// Analytics only reads the origin, path and attribution parameters of a URL.
+// These helpers drop the rest (fragments, userinfo, parameters such as reset
+// tokens or OAuth codes) before an event is queued, again in the worker for
+// messages queued before, and in the importers. All of them are idempotent.
 
 import {
   decodeSerializedBuffer,
@@ -9,45 +9,73 @@ import {
   parseSearchParams,
 } from '@openpanel/shared';
 import {
-  SECRET_QUERY_PARAM_NAMES,
-  SECRET_QUERY_PARAM_WORDS,
+  DROPPED_QUERY_PARAM_NAMES,
+  DROPPED_QUERY_PARAM_WORDS,
+  KEPT_QUERY_PARAM_NAMES,
+  KEPT_QUERY_PARAM_PREFIX,
 } from '../ingest.constants';
 
-const SECRET_WORDS = new Set<string>(SECRET_QUERY_PARAM_WORDS);
-const SECRET_NAMES = new Set<string>(SECRET_QUERY_PARAM_NAMES);
+const DROPPED_WORDS = new Set<string>(DROPPED_QUERY_PARAM_WORDS);
+const DROPPED_NAMES = new Set<string>(DROPPED_QUERY_PARAM_NAMES);
+const KEPT_NAMES = new Set<string>(KEPT_QUERY_PARAM_NAMES);
 
 const NAME_SEPARATORS = /[_\-.\s[\]]+/g;
 const NAME_WORD_BOUNDARY = /[_\-.\s[\]]+|(?<=[a-z0-9])(?=[A-Z])/;
 const PLUS_AS_SPACE = /\+/g;
 // Through the last `@` of the authority, with or without a scheme.
 const USERINFO = /^(\s*(?:[a-z][a-z0-9+.-]*:)?\/\/)[^/?#]*@/i;
-const FRAGMENT_PARAMETERS = /[=&]/;
 const QUERY_OR_FRAGMENT = /[?#]/;
+const JWT_VALUE = /^eyJ[\w-]*\.[\w-]+\.[\w-]*$/;
+const EMAIL_VALUE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const PAGE_URL_PROPERTIES = ['__path', 'path'];
 const REFERRER_PROPERTIES = ['__referrer', 'referrer'];
 const LINK_OUT_EVENT = 'link_out';
 const LINK_OUT_URL_PROPERTY = 'href';
 
-function decodeName(rawName: string): string {
+function decodeComponent(raw: string): string {
   try {
-    return decodeURIComponent(rawName.replace(PLUS_AS_SPACE, ' '));
+    return decodeURIComponent(raw.replace(PLUS_AS_SPACE, ' '));
   } catch {
-    return rawName;
+    return raw;
   }
 }
 
-export function isSecretQueryParam(name: string): boolean {
+function isKeptQueryParam(lowered: string): boolean {
+  return KEPT_NAMES.has(lowered) || lowered.startsWith(KEPT_QUERY_PARAM_PREFIX);
+}
+
+function isDroppedName(name: string): boolean {
   const lowered = name.toLowerCase();
-  if (SECRET_NAMES.has(lowered)) {
+  if (DROPPED_NAMES.has(lowered)) {
     return true;
   }
-  if (SECRET_WORDS.has(lowered.replace(NAME_SEPARATORS, ''))) {
+  if (DROPPED_WORDS.has(lowered.replace(NAME_SEPARATORS, ''))) {
     return true;
   }
   return name
     .split(NAME_WORD_BOUNDARY)
-    .some((word) => SECRET_WORDS.has(word.toLowerCase()));
+    .some((word) => DROPPED_WORDS.has(word.toLowerCase()));
+}
+
+function isDroppedValue(value: unknown): boolean {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const trimmed = value.trim();
+  return JWT_VALUE.test(trimmed) || EMAIL_VALUE.test(trimmed);
+}
+
+/**
+ * Whether a query parameter is left out of what is stored: its name is in the
+ * dropped lists, or its value is a JWT or an email address. Attribution
+ * parameters (utm_*, ref, click ids) are always kept.
+ */
+export function isDroppedQueryParam(name: string, value?: unknown): boolean {
+  if (isKeptQueryParam(name.toLowerCase())) {
+    return false;
+  }
+  return isDroppedName(name) || isDroppedValue(value);
 }
 
 function sanitizeQueryString(query: string): string {
@@ -59,28 +87,19 @@ function sanitizeQueryString(query: string): string {
       }
       const equalsIndex = param.indexOf('=');
       const rawName = equalsIndex === -1 ? param : param.slice(0, equalsIndex);
-      return !isSecretQueryParam(decodeName(rawName));
+      const rawValue = equalsIndex === -1 ? '' : param.slice(equalsIndex + 1);
+      return !isDroppedQueryParam(
+        decodeComponent(rawName),
+        decodeComponent(rawValue)
+      );
     })
     .join('&');
 }
 
 /**
- * A plain anchor (`#pricing`) or a hash route (`#/settings`) stays; anything
- * that carries parameters (`#access_token=…`, `#/cb?code=…`) is cut back to
- * the route, or dropped.
- */
-export function sanitizeUrlFragment(fragment: string): string {
-  const route = fragment.split('?')[0] ?? '';
-  if (route === '#' || FRAGMENT_PARAMETERS.test(route)) {
-    return '';
-  }
-  return route;
-}
-
-/**
- * The page URL without secret query parameters, parameter-carrying fragments
- * and userinfo. Works on absolute URLs, paths and named routes alike, and
- * leaves every other byte as it was.
+ * The page URL without its fragment, userinfo and dropped query parameters.
+ * Works on absolute URLs, paths and named routes alike, and leaves every other
+ * byte as it was.
  */
 export function sanitizeTrackedUrl(url: string): string {
   if (!(url.includes('?') || url.includes('#') || url.includes('@'))) {
@@ -89,8 +108,6 @@ export function sanitizeTrackedUrl(url: string): string {
 
   const hashIndex = url.indexOf('#');
   const beforeHash = hashIndex === -1 ? url : url.slice(0, hashIndex);
-  const fragment =
-    hashIndex === -1 ? '' : sanitizeUrlFragment(url.slice(hashIndex));
 
   const queryIndex = beforeHash.indexOf('?');
   const base = queryIndex === -1 ? beforeHash : beforeHash.slice(0, queryIndex);
@@ -99,7 +116,7 @@ export function sanitizeTrackedUrl(url: string): string {
       ? ''
       : sanitizeQueryString(beforeHash.slice(queryIndex + 1));
 
-  return `${base.replace(USERINFO, '$1')}${query ? `?${query}` : ''}${fragment}`;
+  return `${base.replace(USERINFO, '$1')}${query ? `?${query}` : ''}`;
 }
 
 /**
@@ -134,7 +151,7 @@ export function sanitizeQueryRecord<T>(
 ): Record<string, T> {
   const sanitized: Record<string, T> = {};
   for (const [name, value] of Object.entries(query)) {
-    if (!isSecretQueryParam(name)) {
+    if (!isDroppedQueryParam(name, value)) {
       sanitized[name] = value;
     }
   }
@@ -161,8 +178,9 @@ function urlText(value: unknown): string | undefined {
 
 /**
  * The event's properties with every URL the SDKs put in them sanitized: the
- * page URL, the referrer, a client-sent `__query` / `__hash`, and the target of
- * an outgoing link. Other properties are left alone.
+ * page URL, the referrer, a client-sent `__query`, and the target of an
+ * outgoing link. A client-sent `__hash` is dropped. Other properties are left
+ * alone.
  */
 export function sanitizeTrackedProperties<
   T extends Record<string, unknown> | null | undefined,
@@ -185,7 +203,8 @@ export function sanitizeTrackedProperties<
     }
   }
   // `__query` as text (or a serialized Buffer of it) becomes the record the
-  // worker merges, so a secret cannot ride through as one opaque value.
+  // worker merges, so a dropped parameter cannot ride through inside one
+  // opaque value.
   const queryText = urlText(sanitized.__query);
   const query =
     queryText === undefined
@@ -196,9 +215,8 @@ export function sanitizeTrackedProperties<
   } else if (queryText !== undefined) {
     sanitized.__query = undefined;
   }
-  const hash = urlText(sanitized.__hash);
-  if (hash !== undefined) {
-    sanitized.__hash = sanitizeUrlFragment(hash) || undefined;
+  if ('__hash' in sanitized) {
+    sanitized.__hash = undefined;
   }
   const href = urlText(sanitized[LINK_OUT_URL_PROPERTY]);
   if (eventName === LINK_OUT_EVENT && href !== undefined) {

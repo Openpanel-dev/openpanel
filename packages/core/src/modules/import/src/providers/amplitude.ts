@@ -322,7 +322,6 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
     );
     let path = '';
     let origin = '';
-    let hash = '';
     let query: Record<string, string> = {};
     // Names what to strip from the properties below; only the sanitized query
     // is stored.
@@ -331,7 +330,6 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
       const parsed = parsePath(sanitizeTrackedUrl(rawUrl));
       path = parsed.path || '';
       origin = parsed.origin || '';
-      hash = parsed.hash || '';
       query = parsed.query || {};
       rawQuery = parsePath(rawUrl).query || {};
     } else if (this.config.mapScreenViewProperty) {
@@ -361,9 +359,6 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
     }
     if (raw.version_name) {
       properties.__version = raw.version_name;
-    }
-    if (hash) {
-      properties.__hash = hash;
     }
     if (Object.keys(query).length > 0) {
       properties.__query = query;

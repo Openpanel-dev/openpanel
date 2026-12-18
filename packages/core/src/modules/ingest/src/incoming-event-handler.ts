@@ -360,7 +360,7 @@ async function ingestIncomingEvent(
   const createdAt = new Date(body.timestamp);
   const isTimestampFromThePast = body.isTimestampFromThePast;
   const url = getProperty('__path');
-  const { path, hash, query, origin } = parsePath(url);
+  const { path, query, origin } = parsePath(url);
   const referrer = isSameDomain(getProperty('__referrer'), url)
     ? null
     : parseReferrer(getProperty('__referrer'));
@@ -372,7 +372,6 @@ async function ingestIncomingEvent(
   // literal keys the spread would otherwise infer.
   const eventProperties: Record<string, unknown> = {
     ...properties,
-    __hash: hash,
     __query: clientQuery || query ? { ...clientQuery, ...query } : undefined,
   };
   const sdkName = headers['openpanel-sdk-name'];

@@ -315,7 +315,7 @@ describe('ingestTrack — events transport', () => {
     expect(partitionKey).toBe(DEVICE_ID);
   });
 
-  it('strips URL credentials before the event is produced', async () => {
+  it('tidies the page URL and referrer before the event is produced', async () => {
     const produce = mock(async () => undefined);
 
     await ingestTrack(
