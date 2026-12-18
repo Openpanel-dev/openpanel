@@ -67,7 +67,7 @@ The answer has the same shape as above. An unknown request id answers `404`.
 
 ### When the data is gone from disk
 
-Deleted rows are hidden at once but stay in the database files until they are rewritten. On the 1st of every month OpenPanel rewrites every part of the database that holds deleted rows, so the data is gone from disk at most a month after the request is `done`.
+Deleted rows are hidden at once but stay in the database files until they are rewritten. On the 1st of every month OpenPanel rewrites every part of the database that holds deleted rows, and the database removes the old files a few minutes after. So the data is normally gone from disk by the first clean-up after the request is `done`, about a month at most. If that clean-up fails, the next month's picks it up.
 
 This applies to OpenPanel Cloud and to self-hosted installs alike: the worker runs it, nothing needs to be set up.
 
