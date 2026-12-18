@@ -30,7 +30,13 @@ interface Rule {
 interface Integration {
   id: string;
   name: string;
-  config: { type: string; url?: string; headers?: Record<string, string> };
+  config: {
+    type: string;
+    url?: string;
+    headers?: Record<string, string>;
+    mode?: string;
+    jsonataTemplate?: string;
+  };
 }
 
 const TRIGGER_EVENT = 'e2e_rule_trigger';
@@ -391,6 +397,66 @@ test.describe('webhook integration', () => {
 
   test.afterAll(() => {
     listener.close();
+  });
+
+  test('a webhook builds, previews and saves a custom JSONata payload', async ({
+    page,
+  }) => {
+    const issues = recordPageIssues(page);
+    const name = 'E2E JSONata webhook';
+    await gotoHydrated(page, projectPath('integrations/available'), (target) =>
+      target.getByRole('button', { name: 'Connect' }).first()
+    );
+    await page.getByRole('button', { name: 'Connect' }).nth(2).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Name').fill(name);
+    await dialog.getByLabel('URL').fill('https://example.com/hook');
+
+    await dialog.getByRole('combobox').click();
+    await expect(page.getByRole('option')).toHaveText([
+      'Message',
+      'Raw event',
+      'Custom (JSONata)',
+    ]);
+    await page.getByRole('option', { name: 'Custom (JSONata)' }).click();
+
+    const editor = dialog.locator('.cm-content');
+    await editor.fill('{ "event": ');
+    await dialog.getByRole('button', { name: 'Create' }).click();
+    await expect(
+      dialog.getByText(/Invalid JSONata expression: Expected "}"/)
+    ).toBeVisible(SLOW_ASSERT);
+
+    await dialog.getByRole('button', { name: 'Rename fields' }).click();
+    await dialog
+      .getByRole('button', { name: 'Preview with a sample event' })
+      .click();
+    const preview = dialog.getByLabel('Payload preview');
+    await expect(preview).toContainText('"event": "sign_up"', SLOW_ASSERT);
+    await expect(preview).toContainText('"userId": "usr_123"');
+    await screenshot(page, 'webhook-jsonata-preview');
+
+    await dialog.getByRole('button', { name: 'Create' }).click();
+    await expect(page.getByText('Integration created')).toBeVisible(
+      SLOW_ASSERT
+    );
+    const listed = await trpcQuery<Integration[]>(api, 'integration.list', {
+      projectId: project.id,
+    });
+    const webhook = listed.data?.find(
+      (integration) => integration.name === name
+    );
+    expect(webhook?.config).toMatchObject({
+      type: 'webhook',
+      mode: 'jsonata',
+      jsonataTemplate: expect.stringContaining('"userId": profileId'),
+    });
+
+    const card = page.locator('.card').filter({ hasText: name });
+    await card.getByRole('button', { name: 'Delete' }).click();
+    await dialog.getByRole('button', { name: 'Yes' }).click();
+    await expect(card).toBeHidden(SLOW_ASSERT);
+    issues.expectNone();
   });
 
   test('a webhook is created, hides its header value, is edited and deleted', async ({
