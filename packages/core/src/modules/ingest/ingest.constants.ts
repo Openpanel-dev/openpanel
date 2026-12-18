@@ -11,13 +11,13 @@ export {
 export const RESERVED_EVENT_NAMES = ['session_start', 'session_end'] as const;
 
 /**
- * Query parameters dropped from every tracked URL (page URL, `__query`,
- * referrer) before anything is queued or stored. A parameter is dropped when
+ * Query parameters dropped from the page URL and `__query` before anything is
+ * queued or stored. A parameter is dropped when
  * one word of its name (split on `_`, `-`, `.` and camelCase) is in this list,
  * so `reset_token`, `accessToken` and `api-key` all match while `keyword` does
  * not.
  */
-export const SECRET_QUERY_PARAM_WORDS = [
+export const DROPPED_QUERY_PARAM_WORDS = [
   'token',
   'accesstoken',
   'idtoken',
@@ -41,13 +41,40 @@ export const SECRET_QUERY_PARAM_WORDS = [
   'sessionid',
   'sid',
   'nonce',
+  'magic',
+  'reset',
+  'invite',
 ] as const;
 
 /**
  * Parameter names dropped only as a whole name: as one word of a longer name
- * they are usually harmless (`promo_code`, `zip_code`).
+ * they are usually harmless (`country_code`, `us_state`, `boarding_pass`).
  */
-export const SECRET_QUERY_PARAM_NAMES = ['code'] as const;
+export const DROPPED_QUERY_PARAM_NAMES = ['code', 'state', 'pass'] as const;
+
+/**
+ * Name starts dropped even without a separator (`resettoken`, `magiclink`,
+ * `invitecode`). A start rather than anywhere in the name, so `preset` stays.
+ */
+export const DROPPED_QUERY_PARAM_PREFIXES = [
+  'reset',
+  'magic',
+  'invite',
+] as const;
+
+/**
+ * Attribution parameters kept whatever their name or value looks like, so
+ * campaign and click-id reports never lose them.
+ */
+export const KEPT_QUERY_PARAM_NAMES = [
+  'ref',
+  'gclid',
+  'fbclid',
+  'msclkid',
+  'ttclid',
+  'li_fat_id',
+] as const;
+export const KEPT_QUERY_PARAM_PREFIX = 'utm_';
 
 const MAX_EVENT_LENGTH = 80;
 

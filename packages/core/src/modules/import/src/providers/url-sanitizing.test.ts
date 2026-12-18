@@ -1,6 +1,5 @@
-// Imported events go through the same URL rules as tracked ones: no secret
-// query parameters, no parameter-carrying fragments, referrers cut to origin
-// and path.
+// Imported events go through the same URL rules as tracked ones: no dropped
+// query parameters, no fragments, referrers cut to origin and path.
 import { describe, expect, it } from 'bun:test';
 import { AmplitudeProvider } from './amplitude';
 import { MixpanelProvider } from './mixpanel';
@@ -10,7 +9,7 @@ const PAGE_URL =
   'https://shop.example/checkout/success?session_id=cs_SENTINEL&utm_source=mail#access_token=SENTINEL_FRAGMENT';
 const REFERRER = 'https://accounts.example/oauth/authorize?code=SENTINEL_CODE';
 
-describe('importers strip URL credentials', () => {
+describe('importers keep only the URL parts analytics uses', () => {
   it('mixpanel', () => {
     const provider = new MixpanelProvider('pid', {
       from: '2025-01-01',

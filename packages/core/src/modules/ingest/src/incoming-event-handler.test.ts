@@ -849,7 +849,7 @@ describe('incomingEvent logging', () => {
 
 describe('incomingEvent URL sanitizing', () => {
   // Messages queued before the producer sanitized still carry raw URLs.
-  test('the stored event, session_start and its referrer carry no URL credentials', async () => {
+  test('the stored event, session_start and its referrer keep only the URL parts analytics uses', async () => {
     const { deps, createEvent, ingest } = ctx;
     ingest.mockResolvedValueOnce({
       kind: 'new',
@@ -893,7 +893,7 @@ describe('incomingEvent URL sanitizing', () => {
     ).toBeUndefined();
   });
 
-  test('a plain anchor is still stored as __hash', async () => {
+  test('a plain anchor is not stored either', async () => {
     const { deps, createEvent } = ctx;
 
     await incomingEvent(
@@ -909,7 +909,10 @@ describe('incomingEvent URL sanitizing', () => {
     );
 
     const [event] = createdEvents(createEvent);
-    expect(event?.properties).toMatchObject({ __hash: '#plans' });
+    expect(event?.path).toBe('/pricing');
+    expect(
+      (event?.properties as Record<string, unknown>).__hash
+    ).toBeUndefined();
   });
 
   test('a referrer inherited from a session stored before the upgrade is cut', async () => {

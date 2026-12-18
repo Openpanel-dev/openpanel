@@ -235,7 +235,7 @@ export function buildSessionRows(rng: Rng, input: SessionInput): SessionRows {
 
   for (const [index, event] of input.events.entries()) {
     const isLanding = index === 0;
-    const { path, origin, query, hash } = parsePath(
+    const { path, origin, query } = parsePath(
       eventUrl(archetype, event, utm, isLanding)
     );
     if (isLanding) {
@@ -247,11 +247,10 @@ export function buildSessionRows(rng: Rng, input: SessionInput): SessionRows {
       createdAt: event.at,
       path,
       origin,
-      // `__path` / `__referrer` never reach the row; `__hash` and `__query` are added by the handler.
+      // `__path` / `__referrer` never reach the row; `__query` is added by the handler.
       properties: {
         ...event.properties,
         __title: event.title || undefined,
-        __hash: hash,
         __query: query,
       },
       duration: 0,
