@@ -222,6 +222,7 @@ describe('requestLogging', () => {
       .get('/healthz/live', () => 'ok')
       .get('/trpc/report.list', () => 'ok')
       .post('/track', ({ body }) => body)
+      .delete('/manage/projects/:id/profiles/:profileId', () => 'ok')
       .get('/export/events', () => 'ok');
     return { app, ...stub };
   };
@@ -257,6 +258,25 @@ describe('requestLogging', () => {
       clientIpHeader: '',
       userAgent: '',
     });
+  });
+
+  test('hides a profile id, also one that looks like a trpc path', async () => {
+    const stub = build();
+
+    for (const profileId of ['ada@example.test', 'trpc@example.test']) {
+      await stub.app.handle(
+        new Request(
+          `http://localhost/manage/projects/p1/profiles/${profileId}`,
+          {
+            method: 'DELETE',
+          }
+        )
+      );
+    }
+    await settled();
+
+    expect(lines(stub)).toHaveLength(2);
+    expect(JSON.stringify(lines(stub))).not.toContain('example.test');
   });
 
   // This hook is global, so it also fires for a request that matched no route,

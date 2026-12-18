@@ -5,6 +5,7 @@
 // There is deliberately no not-found handler: an unmatched route keeps the
 // framework's answer.
 
+import { redactPath } from '@openpanel/shared/server';
 import { Elysia } from 'elysia';
 import type { AppDeps } from '../context';
 import { HttpError, normalizeError } from '../shared/errors';
@@ -84,7 +85,7 @@ export function errorHandler(deps: AppDeps, options: ErrorHandlerOptions) {
             : 'request error';
         const req = {
           id: ctx?.requestId,
-          url: path,
+          url: redactPath(path),
           method: request.method,
           headers: pickHeaders(request.headers, LOGGED_ERROR_HEADERS),
         };

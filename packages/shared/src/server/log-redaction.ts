@@ -107,6 +107,13 @@ export function redactUrlCredentials(text: string): string {
   return redacted;
 }
 
+const PROFILE_ID_SEGMENT = /^(\/manage\/projects\/[^/]+\/profiles\/)[^/]+/;
+
+/** A profile id can be an email address, so the path that names one is cut. */
+export function redactPath(path: string): string {
+  return path.replace(PROFILE_ID_SEGMENT, `$1${REDACTED}`);
+}
+
 function redactError(error: Error, depth: number): Record<string, unknown> {
   const fields = error as unknown as Record<string, unknown>;
   const result: Record<string, unknown> = {};

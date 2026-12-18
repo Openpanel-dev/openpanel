@@ -4,6 +4,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   REDACTED,
   redactLogArguments,
+  redactPath,
   redactSensitive,
   redactUrlCredentials,
 } from '@openpanel/shared/server';
@@ -192,4 +193,13 @@ describe('redactSensitive', () => {
     const deep = { a: { b: { c: { d: { e: { secretish: 'x' } } } } } };
     expect(JSON.stringify(redactSensitive(deep))).not.toContain('secretish');
   });
+});
+
+it('redactPath hides the profile id and nothing else', () => {
+  expect(redactPath('/manage/projects/p1/profiles/ada%40example.test')).toBe(
+    `/manage/projects/p1/profiles/${REDACTED}`
+  );
+  expect(redactPath('/manage/projects/p1/dashboards/d1')).toBe(
+    '/manage/projects/p1/dashboards/d1'
+  );
 });

@@ -18,6 +18,7 @@ export {
   isSensitiveKey,
   REDACTED,
   redactLogArguments,
+  redactPath,
   redactSensitive,
   redactUrlCredentials,
   SENSITIVE_KEY_PATTERNS,

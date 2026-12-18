@@ -117,7 +117,32 @@ export interface SessionEndDeps extends SessionRuntime {
   };
 }
 
-function claimKey(session: IClickhouseSession): string {
+/**
+ * Takes the `session_end` claim of a deleted session, so a close that is
+ * already queued writes no event and no profile. The TTL is the idle window:
+ * a returning visitor can get the same session id, and that session cannot
+ * close before the window has passed.
+ */
+export async function suppressSessionEnd(
+  redis: SessionRuntime['redis'],
+  session: ClaimedSession,
+  idleTimeoutMs: number
+): Promise<void> {
+  await redis.set(
+    claimKey(session),
+    '1',
+    'EX',
+    Math.ceil(idleTimeoutMs / 1000),
+    'NX'
+  );
+}
+
+type ClaimedSession = Pick<
+  IClickhouseSession,
+  'id' | 'project_id' | 'device_id'
+>;
+
+function claimKey(session: ClaimedSession): string {
   return `session:end:emitted:${session.project_id}:${session.device_id}:${session.id}`;
 }
 

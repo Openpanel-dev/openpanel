@@ -3,6 +3,7 @@ import { getRedisCache, type Redis } from '@openpanel/redis';
 import { deepMergeObjects, getSafeJson } from '@openpanel/shared';
 import { omit, uniq } from 'ramda';
 import type { IClickhouseProfile } from '../modules/profile/profile.service';
+import { convertClickhouseDateToJs } from '../shared/ch-dates';
 import { TABLE_NAMES } from '../shared/ch-tables';
 import { BaseBuffer, type BufferDeps } from './base-buffer';
 
@@ -104,6 +105,30 @@ export class ProfileBuffer extends BaseBuffer {
       'EX',
       this.ttlInSeconds
     );
+  }
+
+  /**
+   * Drops the cached profiles and what is queued for them from before each
+   * cut-off. Inside `whileFlushPaused`, or a flush could cache them again.
+   */
+  async forget(
+    projectId: string,
+    cutoffByProfile: ReadonlyMap<string, Date>
+  ): Promise<void> {
+    await this.redis.del(
+      ...[...cutoffByProfile.keys()].map((profileId) =>
+        this.getProfileCacheKey({ projectId, profileId })
+      )
+    );
+    await this.removeQueued((line) => {
+      const row = getSafeJson<IClickhouseProfile>(line);
+      const cutoff = row && cutoffByProfile.get(row.id);
+      return Boolean(
+        cutoff &&
+          row.project_id === projectId &&
+          convertClickhouseDateToJs(row.created_at) <= cutoff
+      );
+    });
   }
 
   async add(profile: IClickhouseProfile, isFromEvent = false) {

@@ -7,6 +7,8 @@ import { defineJob } from '../../jobs/define';
 
 const FLUSH_PROFILES_INTERVAL_MS = 10_000;
 const FLUSH_PROFILE_BACKFILL_INTERVAL_MS = 30_000;
+// A delete visits every part of a table, so requests are collected first.
+const PROFILE_DELETION_CRON = '15 */6 * * *';
 
 /** This module's fragment of the `cron` queue's jobs. */
 export const profileCronJobs = {
@@ -22,6 +24,13 @@ export const profileCronJobs = {
     cron: { every: FLUSH_PROFILE_BACKFILL_INTERVAL_MS },
     handler: async ({ ctx }) => {
       await ctx.buffers.profileBackfill.tryFlush({ trigger: 'cron' });
+    },
+  }),
+  profileDeletion: defineJob({
+    payload: z.null(),
+    cron: { pattern: PROFILE_DELETION_CRON },
+    handler: async ({ ctx }) => {
+      await ctx.services.profileDeletion.runDue();
     },
   }),
 };

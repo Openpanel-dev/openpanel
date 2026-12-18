@@ -12,11 +12,16 @@ import {
   RoundRobinPicker,
   withRoundRobinRetry,
 } from './round-robin';
-import { type SqlFragment, toStatement } from './sql';
+import {
+  PERSONAL_DATA_QUERY_SETTINGS,
+  type SqlFragment,
+  toStatement,
+} from './sql';
 
 export { createClient } from '@clickhouse/client';
 
-const logger = createLogger({ name: 'clickhouse' });
+export const clickhouseLogger = createLogger({ name: 'clickhouse' });
+const logger = clickhouseLogger;
 
 import type { Logger } from '@clickhouse/client';
 
@@ -28,7 +33,31 @@ interface LogParams {
 type ErrorLogParams = LogParams & { err: Error };
 type WarnLogParams = LogParams & { err?: Error };
 
-class CustomLogger implements Logger {
+const PERSONAL_DATA_QUERY_ID_PREFIX = 'personal-data-';
+
+/**
+ * Marks the query by its id: an error that arrives while the result streams is
+ * logged with the id and without the settings.
+ */
+export function markPersonalData<
+  T extends { query_id?: string; clickhouse_settings?: ClickHouseSettings },
+>(params: T): T & { query_id?: string } {
+  const isPersonal =
+    params.clickhouse_settings?.log_comment ===
+    PERSONAL_DATA_QUERY_SETTINGS.log_comment;
+  return isPersonal
+    ? {
+        ...params,
+        query_id: `${PERSONAL_DATA_QUERY_ID_PREFIX}${crypto.randomUUID()}`,
+      }
+    : params;
+}
+
+function hasPersonalData(args: LogParams['args']): boolean {
+  return String(args?.query_id).startsWith(PERSONAL_DATA_QUERY_ID_PREFIX);
+}
+
+export class CustomLogger implements Logger {
   trace({ message, args }: LogParams) {
     logger.debug({ args }, message);
   }
@@ -45,6 +74,11 @@ class CustomLogger implements Logger {
     logger.warn({ args }, message);
   }
   error({ message, args, err }: ErrorLogParams) {
+    if (hasPersonalData(args)) {
+      const { code, type } = err as { code?: string; type?: string };
+      logger.error({ errorCode: code, errorType: type, args }, message);
+      return;
+    }
     logger.error({ err, args }, message);
   }
 }
@@ -275,8 +309,10 @@ const chTarget = {
       };
       return client.insert(params);
     }),
-  command: (params: any) => withRetry((client) => client.command(params)),
-  query: (params: any) => withRetry((client) => client.query(params)),
+  command: (params: any) =>
+    withRetry((client) => client.command(markPersonalData(params))),
+  query: (params: any) =>
+    withRetry((client) => client.query(markPersonalData(params))),
 };
 
 export const ch = new Proxy(chTarget as unknown as ClickHouseClient, {

@@ -3,6 +3,7 @@
 // and the derive still runs once per request. The first registration wins, so
 // every module must be built from the same `AppDeps`.
 
+import { redactPath } from '@openpanel/shared/server';
 import { Elysia } from 'elysia';
 import {
   type AppDeps,
@@ -108,7 +109,7 @@ export function requestLogging(
         if (path.includes('trpc')) {
           ctx.logger.info(
             {
-              url: path,
+              url: redactPath(path),
               method: request.method,
               elapsed,
             },
@@ -122,7 +123,7 @@ export function requestLogging(
 
         ctx.logger.info(
           {
-            url: path,
+            url: redactPath(path),
             method: request.method,
             elapsed,
             headers: pickHeaders(request.headers, LOGGED_INGEST_HEADERS),

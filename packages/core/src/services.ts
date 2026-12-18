@@ -28,6 +28,7 @@ import { createOrganizationService } from './modules/organization/organization.s
 import { createOverviewService } from './modules/overview/overview.service';
 import { createPagesService } from './modules/overview/pages.service';
 import { createProfileService } from './modules/profile/profile.service';
+import { createProfileDeletionService } from './modules/profile/profile-deletion.service';
 import { createProjectService } from './modules/project/project.service';
 import { createRealtimeService } from './modules/realtime/realtime.service';
 import { createReferenceService } from './modules/reference/reference.service';
@@ -73,6 +74,7 @@ export interface Services {
   customEvent: ReturnType<typeof createCustomEventService>;
   event: ReturnType<typeof createEventService>;
   profile: ReturnType<typeof createProfileService>;
+  profileDeletion: ReturnType<typeof createProfileDeletionService>;
   group: ReturnType<typeof createGroupService>;
   ai: ReturnType<typeof createAiService>;
   chart: ReturnType<typeof createChartService>;
@@ -124,6 +126,7 @@ export function createServices(deps: ServiceDeps): Services {
     customEvent: createCustomEventService(deps, services),
     event: createEventService(deps, services),
     profile: createProfileService(deps, services),
+    profileDeletion: createProfileDeletionService(deps, services),
     group: createGroupService(deps, services),
     ai: createAiService(deps, services),
     chart: createChartService(deps, services),

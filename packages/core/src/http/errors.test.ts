@@ -16,7 +16,14 @@ function build() {
     })
     .get('/boom', () => {
       throw new HttpError('boom', { status: 500 });
-    });
+    })
+    .delete(
+      '/manage/projects/:id/profiles/:profileId',
+      () => {
+        throw new HttpError('boom', { status: 500 });
+      },
+      { params: z.object({ id: z.string(), profileId: z.string().max(40) }) }
+    );
   return { app, ...stub };
 }
 
@@ -80,5 +87,25 @@ describe('errorHandler logging', () => {
     expect(
       Object.keys((line?.payload as { req: { headers: object } }).req.headers)
     ).toEqual(['content-type', 'openpanel-sdk-name']);
+  });
+
+  test('hides a profile id in the path, for a failure and for an invalid id', async () => {
+    const stub = build();
+    const tooLong = `${'a'.repeat(40)}@example.test`;
+
+    for (const profileId of ['ada@example.test', tooLong]) {
+      await stub.app.handle(
+        new Request(
+          `http://localhost/manage/projects/p1/profiles/${profileId}`,
+          { method: 'DELETE' }
+        )
+      );
+    }
+
+    expect(stub.logger.lines.map(({ level }) => level)).toEqual([
+      'error',
+      'warn',
+    ]);
+    expect(JSON.stringify(stub.logger.lines)).not.toContain('example.test');
   });
 });

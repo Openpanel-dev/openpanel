@@ -372,6 +372,7 @@ model Project {
   cohorts           Cohort[]
   exportWatermarks  ExportWatermark[]
   integrations      Integration[]
+  profileDeletions  ProfileDeletion[]
 
   // When deleteAt > now(), the project will be deleted
   deleteAt DateTime?
@@ -746,6 +747,38 @@ model ExportWatermark {
   @@unique([projectId, integrationId])
   @@index([integrationId])
   @@map("export_watermarks")
+}
+
+enum ProfileDeletionStatus {
+  pending
+  hidden
+  done
+}
+
+// A request to delete one person. `requestedAt` is the cut-off: data created
+// after it belongs to someone who came back and is kept.
+model ProfileDeletion {
+  id            String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  project       Project               @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId     String
+  // Cleared when the request is done: nothing may keep the id after that.
+  profileId     String?
+  status        ProfileDeletionStatus @default(pending)
+  requestedAt   DateTime              @default(now())
+  // The person's sessions, kept between the passes: replays and anonymous
+  // events carry no profile id, and the rows that name it are gone by then.
+  sessionIds    String[]              @default([])
+  // Failed runs of the current pass. A failed request waits before the next.
+  attempts      Int                   @default(0)
+  nextAttemptAt DateTime?
+  hiddenAt      DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @default(now()) @updatedAt
+
+  @@index([projectId, profileId])
+  @@index([status, requestedAt])
+  @@map("profile_deletions")
 }
 
 model ResetPassword {
