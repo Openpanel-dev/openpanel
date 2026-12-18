@@ -74,7 +74,7 @@ export function ProfileDeletionStatus({
           Deletion was requested on {requestedAt}. Everything up to then is
           hidden from every report. A second pass, about a day after the first,
           removes anything from before then that arrived late. Anything sent
-          after the request is kept.
+          after the request may be kept.
         </AlertDescription>
       </Alert>
     );
@@ -87,7 +87,7 @@ export function ProfileDeletionStatus({
         Deletion was requested on {requestedAt}. The profile, its events,
         sessions and session replays up to then will be hidden within about 6
         hours, and fully removed by a second pass a day later. Anything sent
-        after the request is kept.
+        after the request may be kept.
       </AlertDescription>
     </Alert>
   );

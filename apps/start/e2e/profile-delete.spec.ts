@@ -31,7 +31,7 @@ test('an admin confirms by typing who is deleted', async ({ page }) => {
   await deleteButton(page).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText(
-    'together with all of their events, sessions and session replays up to now. Anything they send after this is kept. This cannot be undone.'
+    'together with all of their events, sessions and session replays up to now. Anything they send after this may be kept. This cannot be undone.'
   );
   const confirm = dialog.getByRole('button', { name: 'Delete profile' });
   await expect(confirm).toBeDisabled();
