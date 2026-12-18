@@ -225,6 +225,8 @@ export function createProfileDeletionService(
   /** Runs `work` unless another worker holds the lock; false when it did not. */
   async function whileLeased(work: () => Promise<void>): Promise<boolean> {
     const lockId = generateSecureId('lock');
+    // The lock may have been granted at any moment of the round trip.
+    const requestedAt = performance.now();
     const acquired = await deps.redis.set(
       LOCK_KEY,
       lockId,
@@ -236,7 +238,7 @@ export function createProfileDeletionService(
       return false;
     }
     isLeaseLost = false;
-    leaseExpiresAt = performance.now() + LOCK_TTL_SECONDS * 1000;
+    leaseExpiresAt = requestedAt + LOCK_TTL_SECONDS * 1000;
     const renewal = setInterval(async () => {
       const renewedAt = performance.now();
       try {

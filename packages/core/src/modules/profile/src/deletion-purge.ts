@@ -12,37 +12,57 @@ import {
 } from './deletion-storage';
 
 /**
- * Applies every mark on `tables`, one table at a time. Anything a killed run
- * left behind is either still running, and waited for, or still marked, and
- * applied again.
+ * Applies every mark on `tables`, one table at a time. A table that fails does
+ * not hold up the others; the first failure is thrown at the end. Anything a
+ * killed run left behind is either still running, and waited for, or still
+ * marked, and applied again.
  */
 export async function removeMarkedRows(
   deps: StorageDeps,
   tables: Iterable<StorageTable>,
   { deadline, beforeApply }: { deadline: Deadline; beforeApply: () => void }
 ): Promise<void> {
+  let failure: unknown;
   for (const table of tables) {
-    if ((await markedPartitions(deps, table)).length === 0) {
-      continue;
-    }
-    // A delete or a killed run's rewrite may still be at work on it.
-    await waitForMutations(deps, table, deadline);
-    const partitions = await markedPartitions(deps, table);
-    const startedAt = performance.now();
-    for (const partitionId of partitions) {
+    try {
+      await removeFromTable(deps, table, { deadline, beforeApply });
+    } catch (error) {
+      // Goes on only while this worker may still rewrite.
       beforeApply();
-      await applyMarks(deps, table, partitionId);
+      failure ??= error;
+      deps.logger.error({ table: table.name }, 'Hidden rows not rewritten');
     }
-    await waitForMutations(deps, table, deadline);
-    deps.logger.info(
-      {
-        table: table.name,
-        partitions: partitions.length,
-        durationMs: Math.round(performance.now() - startedAt),
-      },
-      'Hidden rows rewritten out of their parts'
-    );
   }
+  if (failure) {
+    throw failure;
+  }
+}
+
+async function removeFromTable(
+  deps: StorageDeps,
+  table: StorageTable,
+  { deadline, beforeApply }: { deadline: Deadline; beforeApply: () => void }
+): Promise<void> {
+  if ((await markedPartitions(deps, table)).length === 0) {
+    return;
+  }
+  // A delete or a killed run's rewrite may still be at work on it.
+  await waitForMutations(deps, table, deadline);
+  const partitions = await markedPartitions(deps, table);
+  const startedAt = performance.now();
+  for (const partitionId of partitions) {
+    beforeApply();
+    await applyMarks(deps, table, partitionId);
+  }
+  await waitForMutations(deps, table, deadline);
+  deps.logger.info(
+    {
+      table: table.name,
+      partitions: partitions.length,
+      durationMs: Math.round(performance.now() - startedAt),
+    },
+    'Hidden rows rewritten out of their parts'
+  );
 }
 
 /** Partitions with a marked part on any node. */
