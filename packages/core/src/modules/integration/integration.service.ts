@@ -3,12 +3,17 @@
 // assertions live here with the business logic.
 
 import { z } from 'zod';
+import { ProviderError } from '../../clients/provider-error';
 import { TRPCBadRequestError, TRPCForbiddenError } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
 import { getOrganizationAccess } from '../../shared/access-lookups';
 import { getAccessChecks } from '../auth/auth.service';
 import { BASE_INTEGRATIONS } from '../notification/notification.service';
-import type { IIntegrationConfig, ISlackConfig } from './integration.constants';
+import {
+  type IIntegrationConfig,
+  type ISlackConfig,
+  WEBHOOK_SAMPLE_EVENT,
+} from './integration.constants';
 import {
   carryOverConfigSecrets,
   encryptConfigSecrets,
@@ -16,6 +21,8 @@ import {
   findMissingSecretFields,
   getServerIntegration,
   redactIntegration,
+  renderJsonataPayload,
+  validateJsonataTemplate,
 } from './src/registry';
 import { safeWebhookFetcher } from './src/safe-fetcher';
 import {
@@ -350,6 +357,41 @@ export async function testExportIntegrationConnection(
       deps.config
     )) ?? { success: false, error: 'Unknown export type' }
   );
+}
+
+export type WebhookPayloadPreview =
+  | { ok: true; body: unknown }
+  | { ok: false; error: string };
+
+/** Builds a custom payload from the sample event, exactly as a delivery would. */
+export async function previewWebhookPayload(
+  _deps: ServiceDeps,
+  userId: string,
+  input: { projectId: string; expression: string }
+): Promise<WebhookPayloadPreview> {
+  const { requireProjectAccess } = await getAccessChecks();
+  await requireProjectAccess({
+    userId,
+    projectId: input.projectId,
+    level: 'write',
+  });
+
+  const validation = validateJsonataTemplate(input.expression);
+  if (!validation.valid) {
+    return { ok: false, error: validation.error };
+  }
+  try {
+    const body = await renderJsonataPayload(input.expression, {
+      type: 'event',
+      event: WEBHOOK_SAMPLE_EVENT,
+    });
+    return { ok: true, body };
+  } catch (error) {
+    if (error instanceof ProviderError) {
+      return { ok: false, error: error.message };
+    }
+    throw error;
+  }
 }
 
 export async function deleteIntegration(

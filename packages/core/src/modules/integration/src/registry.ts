@@ -13,8 +13,16 @@ import {
 import { ProviderError } from '../../../clients/provider-error';
 import type { CoreConfig } from '../../../config';
 import {
+  evaluatePayloadTemplate,
+  PayloadTemplateError,
+  validatePayloadTemplate,
+} from '../../../shared/payload-template';
+import {
   type IIntegrationConfig,
+  type IWebhookConfig,
   looksEncrypted,
+  WEBHOOK_JSONATA_TEMPLATE_MAX_LENGTH,
+  WEBHOOK_JSONATA_TEMPLATE_REQUIRED_ERROR,
 } from '../integration.constants';
 import {
   createGCSAdapter,
@@ -25,7 +33,10 @@ import { safeWebhookFetcher } from './safe-fetcher';
 import { sendSlackNotification } from './slack';
 
 export const JAVASCRIPT_PAYLOAD_UNAVAILABLE_ERROR =
-  'JavaScript payloads are not available. Switch the webhook to Message.';
+  'JavaScript payloads are not available. Switch the webhook to Raw event or Custom (JSONata).';
+
+export const JSONATA_PAYLOAD_EMPTY_ERROR =
+  'The custom payload expression returned nothing';
 
 /** Narrow the integration config union to one `type`. */
 export type ConfigOf<T extends IIntegrationConfig['type']> = Extract<
@@ -194,6 +205,88 @@ const discordServer: IServerIntegration<'discord'> = {
   },
 };
 
+/** What a custom payload's expression reads: the event itself, or the funnel's events in order. */
+function payloadTemplateInput(payload: INotificationDeliverPayload): unknown {
+  return payload.type === 'event' ? payload.event : payload.funnel;
+}
+
+export function validateJsonataTemplate(
+  expression: string
+): { valid: true } | { valid: false; error: string } {
+  if (expression.trim() === '') {
+    return { valid: false, error: WEBHOOK_JSONATA_TEMPLATE_REQUIRED_ERROR };
+  }
+  if (expression.length > WEBHOOK_JSONATA_TEMPLATE_MAX_LENGTH) {
+    return {
+      valid: false,
+      error: `The expression can be at most ${WEBHOOK_JSONATA_TEMPLATE_MAX_LENGTH} characters`,
+    };
+  }
+  const parsed = validatePayloadTemplate(expression);
+  return parsed.valid
+    ? parsed
+    : { valid: false, error: `Invalid JSONata expression: ${parsed.error}` };
+}
+
+function validateWebhookConfig(config: IWebhookConfig): {
+  valid: boolean;
+  error?: string;
+} {
+  if (config.mode === 'javascript') {
+    return { valid: false, error: JAVASCRIPT_PAYLOAD_UNAVAILABLE_ERROR };
+  }
+  if (config.mode === 'jsonata') {
+    return validateJsonataTemplate(config.jsonataTemplate ?? '');
+  }
+  return { valid: true };
+}
+
+/**
+ * Evaluates a custom payload. A failing expression fails the same way on
+ * every retry, so it is a permanent refusal.
+ */
+export async function renderJsonataPayload(
+  expression: string,
+  payload: INotificationDeliverPayload
+): Promise<unknown> {
+  try {
+    const body = await evaluatePayloadTemplate(
+      expression,
+      payloadTemplateInput(payload)
+    );
+    if (body === undefined) {
+      throw new PayloadTemplateError(JSONATA_PAYLOAD_EMPTY_ERROR);
+    }
+    return body;
+  } catch (error) {
+    if (error instanceof PayloadTemplateError) {
+      throw new ProviderError('webhook', error.message, { retryable: false });
+    }
+    throw error;
+  }
+}
+
+function buildWebhookBody({
+  config,
+  notification,
+  payload,
+}: INotificationDeliverArgs<'webhook'>): Promise<unknown> | unknown {
+  switch (config.mode) {
+    case 'raw':
+      return payload;
+    case 'jsonata':
+      return renderJsonataPayload(config.jsonataTemplate ?? '', payload);
+    case 'javascript':
+      // A stored template is never run; sending another body instead would
+      // deliver one the receiver was not built for.
+      throw new ProviderError('webhook', JAVASCRIPT_PAYLOAD_UNAVAILABLE_ERROR, {
+        retryable: false,
+      });
+    default:
+      return { title: notification.title, message: notification.message };
+  }
+}
+
 const webhookServer: IServerIntegration<'webhook'> = {
   type: 'webhook',
   // Header VALUES routinely carry an Authorization bearer. Keys stay visible so
@@ -201,34 +294,20 @@ const webhookServer: IServerIntegration<'webhook'> = {
   // per key on update, but only to the same URL. Redact-only — postWebhook
   // sends them raw.
   secretFields: [{ path: 'headers', record: true, boundTo: 'url' }],
-  validateConfig: (config) =>
-    config.mode === 'javascript'
-      ? { valid: false, error: JAVASCRIPT_PAYLOAD_UNAVAILABLE_ERROR }
-      : { valid: true },
+  validateConfig: validateWebhookConfig,
   notification: {
-    deliver: async ({ config, notification }) => {
-      // A stored template is never run; sending the plain message instead
-      // would deliver a body the receiver was not built for.
-      if (config.mode === 'javascript') {
-        throw new ProviderError(
-          'webhook',
-          JAVASCRIPT_PAYLOAD_UNAVAILABLE_ERROR,
-          {
-            retryable: false,
-          }
-        );
-      }
-
-      // The webhook URL and its headers are user-controlled, and this runs
-      // inside our network. Re-validate the destination on every send rather
-      // than trusting it from when it was saved.
+    deliver: async (args) => {
+      const body = await buildWebhookBody(args);
+      // The webhook URL, its headers and its body are user-controlled, and
+      // this runs inside our network. Re-validate the destination on every
+      // send rather than trusting it from when it was saved.
       return await deliverWebhook(
         'webhook',
         postWebhook(
           safeWebhookFetcher,
-          config.url,
-          { title: notification.title, message: notification.message },
-          config.headers ?? {}
+          args.config.url,
+          body,
+          args.config.headers ?? {}
         )
       );
     },

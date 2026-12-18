@@ -4,12 +4,14 @@ description: "Get notified in Slack, Discord, or via webhook when users complete
 difficulty: beginner
 timeToComplete: 10
 date: 2026-02-27
-updated: 2026-02-27
+updated: 2026-12-18
 cover: /content/cover-default.jpg
 team: OpenPanel Team
 steps:
   - name: "Create an integration"
     anchor: "create-integration"
+  - name: "Choose a webhook payload"
+    anchor: "webhook-payloads"
   - name: "Create a notification rule"
     anchor: "create-rule"
   - name: "Event rules"
@@ -47,6 +49,95 @@ Fill in the required details and save. The integration is now available to all p
 
 <Callout>Soon we have integrations for S3 and GCS to export your events to your own storage.</Callout>
 
+## Choose a webhook payload [#webhook-payloads]
+
+A webhook integration sends an HTTP `POST` with a JSON body. Pick its shape under **Payload Format**:
+
+| Format | Body |
+|--------|------|
+| **Message** | The rule's title and message: `{ "title": "…", "message": "…" }` |
+| **Raw event** | The event as OpenPanel stored it: `{ "type": "event", "event": { … } }`, or `{ "type": "funnel", "funnel": [ … ] }` for a funnel rule |
+| **Custom (JSONata)** | Whatever your [JSONata](https://docs.jsonata.org/overview) expression builds from the event |
+
+### Custom payloads with JSONata
+
+JSONata is a small query and transformation language for JSON. The expression reads the event, and its result is the request body. For a funnel rule it reads the funnel's events, in order.
+
+The fields you can use:
+
+| Field | What it holds |
+|-------|---------------|
+| `name` | Event name |
+| `profileId`, `sessionId` | Profile and session id |
+| `createdAt` | When the event happened (ISO 8601) |
+| `properties.*` | Event properties, for example `properties.plan` |
+| `profile.*` | Profile fields (`firstName`, `lastName`, `email`, `properties`), when the rule's message uses a `{{profile.…}}` field |
+| `country`, `city`, `region` | Location |
+| `device`, `os`, `browser` | Device |
+| `path`, `origin`, `referrer` | Page |
+
+Click **Preview with a sample event** in the form to see the body your expression builds before you save. The expression is checked when you save, so a typo is reported with its position.
+
+**Rename fields**
+
+```js
+{
+  "event": name,
+  "userId": profileId,
+  "timestamp": createdAt,
+  "data": properties
+}
+```
+
+**Flatten everything into properties**
+
+```js
+{
+  "name": name ? name : "identify",
+  "profileId": profileId,
+  "timestamp": createdAt,
+  "properties": $merge([properties, {
+    "country": country,
+    "city": city,
+    "device": device,
+    "os": os,
+    "browser": browser,
+    "path": path,
+    "email": profile.email
+  }])
+}
+```
+
+**Build a chat message**
+
+Optional parts are left out when the event does not have them.
+
+```js
+(
+  $parts := [
+    properties.utm_source,
+    $join([city, country], ", "),
+    $join([browser, os], " / ")
+  ][$ != ""];
+  {
+    "chat_id": "YOUR_CHAT_ID",
+    "text": "New " & name
+      & ($count($parts) > 0 ? " · " & $join($parts, " · ") : "")
+  }
+)
+```
+
+**Send a fixed body**
+
+```js
+{
+  "type": "signup",
+  "timestamp": $millis()
+}
+```
+
+<Callout>An expression that fails, returns nothing, or runs too long fails that delivery, and it is not retried. `$eval` is not available.</Callout>
+
 ## Step 2: Go to your project's notification rules [#create-rule]
 
 Integrations alone don't do anything. To start receiving alerts, open the project you want to monitor, click **Notifications** in the left sidebar, and switch to the **Rules** tab.
@@ -78,7 +169,7 @@ In the rule editor:
 
 Click **Update** to save the rule.
 
-<Callout>Templates will not be used if you have Javascript transformer in your integration.</Callout>
+<Callout>The template is not used by a webhook set to **Raw event** or **Custom (JSONata)**; they build their own body.</Callout>
 
 ## Funnel rules [#funnel-rules]
 
@@ -99,7 +190,7 @@ In the rule editor:
 Click **Update** to save.
 
 <Callout type="warning">**Important:** Funnel rule notifications are sent after the session ends, not immediately when the last step fires. OpenPanel waits until the session is complete before evaluating the funnel sequence.</Callout>
-<Callout>Templates will not be used if you have Javascript transformer in your integration.</Callout>
+<Callout>The template is not used by a webhook set to **Raw event** or **Custom (JSONata)**; they build their own body.</Callout>
 
 ## View notifications [#view-notifications]
 
