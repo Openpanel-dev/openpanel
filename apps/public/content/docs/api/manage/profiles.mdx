@@ -15,7 +15,7 @@ Requires a `root` client. See the [Authentication](/docs/api/authentication) gui
 | `GET` | `/manage/projects/{projectId}/profile-deletions/{requestId}` | Status of a deletion |
 
 <Callout type="warn">
-A deletion cannot be undone. There is no grace period: the data is hidden at the next run, at most 6 hours after the request.
+A deletion cannot be undone. There is no grace period: the data is hidden at the next run, normally within 6 hours of the request.
 </Callout>
 
 ## Delete a profile
@@ -61,7 +61,7 @@ The answer has the same shape as above. An unknown request id answers `404`.
 
 | Status | Means | When |
 |--------|-------|------|
-| `pending` | Waiting for the first pass | Deletions run every 6 hours, so normally within 6 hours of the request. A run that fails is tried again 6 to 24 hours later. |
+| `pending` | Waiting for the first pass | Deletions run every 6 hours, so normally within 6 hours of the request. A run can be held back while the monthly disk clean-up works, and a run that fails is tried again 6 to 24 hours later. |
 | `hidden` | The data is gone from every chart, list, export and API answer. `hiddenAt` says when. | After the first pass |
 | `done` | A second pass has removed data that arrived late, for example events that were still queued at the time of the request. `completedAt` says when. | At least 24 hours after `hidden`, so normally 30 to 36 hours after the request |
 
