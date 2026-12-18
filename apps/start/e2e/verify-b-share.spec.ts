@@ -75,13 +75,11 @@ const REPORTS: Record<string, Record<string, unknown>> = {
 const reportName = (chartType: string) => `E2E verify-b ${chartType}`;
 
 async function createDashboardWith(page: Page, chartTypes: string[]) {
+  const name = `E2E verify-b share ${Date.now()}`;
   const dashboard = await trpcMutation<{ id: string }>(
     page,
     'dashboard.create',
-    {
-      name: `E2E verify-b share ${Date.now()}`,
-      projectId: SHOP,
-    }
+    { name, projectId: SHOP }
   );
   const reportIds: Record<string, string> = {};
   for (const chartType of chartTypes) {
@@ -95,7 +93,7 @@ async function createDashboardWith(page: Page, chartTypes: string[]) {
     });
     reportIds[chartType] = created.id;
   }
-  return { id: dashboard.id, reportIds };
+  return { id: dashboard.id, name, reportIds };
 }
 
 function deleteDashboard(page: Page, id: string) {
@@ -209,6 +207,12 @@ test('a shared dashboard renders every chart type for an anonymous visitor', asy
     await expect(
       visitor.page.getByText(reportName('linear'), { exact: true })
     ).toBeVisible({ timeout: 45_000 });
+    const heading = visitor.page.getByRole('heading', {
+      name: dashboard.name,
+      exact: true,
+    });
+    await expect(heading).toBeVisible();
+    await expect(visitor.page.getByText('Acme Shop · Acme')).toBeVisible();
     await scrollThroughCards(visitor.page, chartTypes);
     await shot(visitor.page, 'item4-shared-dashboard-all-types');
 
@@ -229,6 +233,16 @@ test('a shared dashboard renders every chart type for an anonymous visitor', asy
     await expect(card(visitor.page, 'retention')).toContainText(
       'Weighted Average'
     );
+
+    // An embed that hides the header gets no title either.
+    await openShareClientSide(
+      visitor.page,
+      `/share/dashboard/${share.id}?header=0`
+    );
+    await expect(
+      visitor.page.getByText(reportName('linear'), { exact: true })
+    ).toBeVisible({ timeout: 45_000 });
+    await expect(heading).toHaveCount(0);
   } finally {
     await visitor.context.close();
     await deleteDashboard(page, dashboard.id);

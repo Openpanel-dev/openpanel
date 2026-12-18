@@ -140,6 +140,9 @@ test('public share: create from the modal, open logged out, then make private', 
     await expect(
       visitor.page.getByRole('link', { name: 'Settings' })
     ).toHaveCount(0);
+    await expect(
+      visitor.page.getByRole('heading', { name: 'Acme Web', exact: true })
+    ).toBeVisible();
     await shot(visitor.page, 'share-public-anonymous');
 
     // range switch works for a visitor
