@@ -52,6 +52,9 @@ async function removeFromTable(
   const startedAt = performance.now();
   for (const partitionId of partitions) {
     beforeApply();
+    if (performance.now() >= deadline) {
+      throw new Error(`Purge of ${table.name} ran out of time`);
+    }
     await applyMarks(deps, table, partitionId);
   }
   await waitForMutations(deps, table, deadline);
