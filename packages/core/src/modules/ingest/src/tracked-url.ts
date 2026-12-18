@@ -10,6 +10,7 @@ import {
 } from '@openpanel/shared';
 import {
   DROPPED_QUERY_PARAM_NAMES,
+  DROPPED_QUERY_PARAM_PREFIXES,
   DROPPED_QUERY_PARAM_WORDS,
   KEPT_QUERY_PARAM_NAMES,
   KEPT_QUERY_PARAM_PREFIX,
@@ -51,7 +52,13 @@ function isDroppedName(name: string): boolean {
   if (DROPPED_NAMES.has(lowered)) {
     return true;
   }
-  if (DROPPED_WORDS.has(lowered.replace(NAME_SEPARATORS, ''))) {
+  const joined = lowered.replace(NAME_SEPARATORS, '');
+  if (DROPPED_WORDS.has(joined)) {
+    return true;
+  }
+  if (
+    DROPPED_QUERY_PARAM_PREFIXES.some((prefix) => joined.startsWith(prefix))
+  ) {
     return true;
   }
   return name
@@ -88,7 +95,8 @@ function sanitizeQueryString(query: string): string {
       }
       // Decoded as the worker decodes it, so a malformed escape cannot hide
       // a name or value from the check and reappear once parsed.
-      const [entry] = new URLSearchParams(param);
+      // The `&` keeps a literal leading `?` in the name, as the worker sees it.
+      const [entry] = new URLSearchParams(`&${param}`);
       const [name, value] = entry ?? [param, ''];
       return !isDroppedQueryParam(name, value);
     })

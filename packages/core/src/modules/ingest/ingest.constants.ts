@@ -53,6 +53,16 @@ export const DROPPED_QUERY_PARAM_WORDS = [
 export const DROPPED_QUERY_PARAM_NAMES = ['code', 'state', 'pass'] as const;
 
 /**
+ * Name starts dropped even without a separator (`resettoken`, `magiclink`,
+ * `invitecode`). A start rather than anywhere in the name, so `preset` stays.
+ */
+export const DROPPED_QUERY_PARAM_PREFIXES = [
+  'reset',
+  'magic',
+  'invite',
+] as const;
+
+/**
  * Attribution parameters kept whatever their name or value looks like, so
  * campaign and click-id reports never lose them.
  */

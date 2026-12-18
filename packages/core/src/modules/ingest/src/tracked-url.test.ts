@@ -47,6 +47,9 @@ describe('isDroppedQueryParam', () => {
     'password_reset',
     'invite',
     'invite_code',
+    'resettoken',
+    'magiclink',
+    'invitecode',
     'sid',
   ])('drops %s', (name) => {
     expect(isDroppedQueryParam(name)).toBe(true);
@@ -66,6 +69,7 @@ describe('isDroppedQueryParam', () => {
     'country_code',
     'us_state',
     'boarding_pass',
+    'preset',
     'tab',
     'id',
     'monkey',
@@ -148,6 +152,14 @@ describe('sanitizeTrackedUrl', () => {
     expect(sanitizeTrackedUrl('/x?q=ada%promo%40example.com&tab=1')).toBe(
       '/x?tab=1'
     );
+  });
+
+  it('keeps a literal ? in the name, as the worker parses it', () => {
+    expect(
+      sanitizeTrackedUrl(
+        '/x?tab=1&?ref=ada%40example.com&?utm_source=ada%40example.com'
+      )
+    ).toBe('/x?tab=1');
   });
 
   it('checks a long value without slowing down', () => {
