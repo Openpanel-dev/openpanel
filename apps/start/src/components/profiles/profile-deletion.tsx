@@ -19,10 +19,10 @@ function getPersonLabel(
   profile: IServiceProfile | null | undefined,
   profileId: string
 ) {
-  const name = [profile?.firstName, profile?.lastName]
+  const name = [profile?.firstName?.trim(), profile?.lastName?.trim()]
     .filter(Boolean)
     .join(' ');
-  return name || profile?.email || profileId;
+  return name || profile?.email?.trim() || profileId;
 }
 
 export function DeleteProfileButton({
@@ -71,9 +71,10 @@ export function ProfileDeletionStatus({
       <Alert className="mb-6" variant="destructive">
         <AlertTitle>Profile deleted</AlertTitle>
         <AlertDescription>
-          Deletion was requested on {requestedAt}. The profile and its data are
-          hidden from every report. A second pass removes anything that arrived
-          late, about a day after the first.
+          Deletion was requested on {requestedAt}. Everything up to then is
+          hidden from every report. A second pass, about a day after the first,
+          removes anything from before then that arrived late. Anything sent
+          after the request is kept.
         </AlertDescription>
       </Alert>
     );
@@ -84,8 +85,9 @@ export function ProfileDeletionStatus({
       <AlertTitle>Profile deletion queued</AlertTitle>
       <AlertDescription>
         Deletion was requested on {requestedAt}. The profile, its events,
-        sessions and session replays will be hidden within about 6 hours, and
-        fully removed by a second pass a day later.
+        sessions and session replays up to then will be hidden within about 6
+        hours, and fully removed by a second pass a day later. Anything sent
+        after the request is kept.
       </AlertDescription>
     </Alert>
   );

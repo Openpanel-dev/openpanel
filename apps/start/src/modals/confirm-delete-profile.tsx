@@ -30,22 +30,23 @@ export default function ConfirmDeleteProfile({
       onSuccess: () => {
         toast.success('Profile deletion queued', {
           description:
-            'The profile and its data will be hidden within about 6 hours, and fully removed by a second pass a day later.',
+            'Their data up to now will be hidden within about 6 hours, and fully removed by a second pass a day later. Anything they send from now on is kept.',
         });
         queryClient.invalidateQueries(
           trpc.profile.openDeletion.queryFilter({ projectId, profileId })
         );
-        popModal();
+        popModal('ConfirmDeleteProfile');
       },
     })
   );
 
-  const canDelete = confirmation.trim() === personLabel.trim();
+  const typed = confirmation.trim();
+  const canDelete = typed !== '' && typed === personLabel.trim();
 
   return (
     <ModalContent>
       <ModalHeader
-        text={`${personLabel} will be permanently deleted, together with all of their events, sessions and session replays. This cannot be undone.`}
+        text={`${personLabel} will be permanently deleted, together with all of their events, sessions and session replays up to now. Anything they send after this is kept. This cannot be undone.`}
         title="Delete profile"
       />
       <div className="col gap-2">
