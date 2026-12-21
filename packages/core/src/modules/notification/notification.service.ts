@@ -341,6 +341,56 @@ export function getFunnelRules(
   return rules.filter(isFunnelRule);
 }
 
+// A placeholder never contains `{{`, so a scan stops at the next one and a
+// run of unclosed braces stays linear.
+const TEMPLATE_TOKEN_REGEX =
+  /\$EVENT_NAME|\$RULE_NAME|{{((?:[^{}]|{(?!{))+)}}/g;
+
+type ITemplateEvent = IServiceCreateEventPayload | IServiceEvent;
+
+/** Events read back from ClickHouse keep nested properties under dotted keys. */
+function getPlaceholderValue(
+  placeholder: string,
+  event: ITemplateEvent | undefined
+) {
+  const value = pathOr('', placeholder.split('.'), event);
+  if (value !== '' || !placeholder.startsWith(PROPERTIES_PREFIX)) {
+    return value;
+  }
+  const propertyKey = placeholder.slice(PROPERTIES_PREFIX.length);
+  return pathOr('', ['properties', propertyKey], event);
+}
+
+function fillTemplate({
+  template,
+  eventName,
+  ruleName,
+  event,
+}: {
+  template: string;
+  eventName: string;
+  ruleName: string;
+  event: ITemplateEvent | undefined;
+}): string {
+  // One pass, so text inserted from an event is never read as a placeholder.
+  return template.replace(
+    TEMPLATE_TOKEN_REGEX,
+    (token, placeholder?: string) => {
+      if (token === '$EVENT_NAME') {
+        return eventName;
+      }
+      if (token === '$RULE_NAME' || placeholder === 'rule_name') {
+        return ruleName;
+      }
+      const value = placeholder ? getPlaceholderValue(placeholder, event) : '';
+      if (value === '') {
+        return token;
+      }
+      return typeof value === 'object' ? JSON.stringify(value) : String(value);
+    }
+  );
+}
+
 export function notificationTemplateEvent({
   payload,
   rule,
@@ -351,27 +401,15 @@ export function notificationTemplateEvent({
   if (!rule.template) {
     return `You received a new "${payload.name}" event`;
   }
-  let template = rule.template
-    .replaceAll('$EVENT_NAME', payload.name)
-    .replaceAll('$RULE_NAME', rule.name)
-    .replaceAll('{{rule_name}}', rule.name);
-
-  const placeholderMatches = template.match(/{{[^}]+}}/g) || [];
-  for (const match of placeholderMatches) {
-    const path = match.slice(2, -2);
-    const value = pathOr('', path.split('.'), payload);
-
-    if (value) {
-      template = template.replaceAll(
-        match,
-        typeof value === 'object' ? JSON.stringify(value) : value
-      );
-    }
-  }
-
-  return template;
+  return fillTemplate({
+    template: rule.template,
+    eventName: payload.name,
+    ruleName: rule.name,
+    event: payload,
+  });
 }
 
+/** `events` must be in funnel order: placeholders read the completing event. */
 export function notificationTemplateFunnel({
   events,
   rule,
@@ -382,9 +420,12 @@ export function notificationTemplateFunnel({
   if (!rule.template) {
     return `Funnel "${rule.name}" completed`;
   }
-  return rule.template
-    .replaceAll('$EVENT_NAME', events.map((e) => e.name).join(' -> '))
-    .replaceAll('$RULE_NAME', rule.name);
+  return fillTemplate({
+    template: rule.template,
+    eventName: events.map((event) => event.name).join(' -> '),
+    ruleName: rule.name,
+    event: events.at(-1),
+  });
 }
 
 /** `Prisma.JsonNull`/`DbNull` don't narrow through `!==`; this predicate does. */

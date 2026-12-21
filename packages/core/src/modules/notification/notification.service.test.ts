@@ -612,6 +612,144 @@ test('notificationTemplateFunnel joins matched event names with an arrow', () =>
   expect(result).toBe('Funnel "Rule" completed');
 });
 
+test('notificationTemplateFunnel fills placeholders from the last event', () => {
+  const rule = makeRule({
+    id: 'r1',
+    name: 'Signup',
+    template:
+      '$RULE_NAME/{{rule_name}}: $EVENT_NAME, {{name}} from {{country}} on {{properties.plan.tier}}',
+  });
+  const result = subject.notificationTemplateFunnel({
+    events: [
+      {
+        name: 'view',
+        country: 'US',
+        properties: { 'plan.tier': 'free' },
+      },
+      {
+        name: 'checkout',
+        country: 'SE',
+        properties: { 'plan.tier': 'pro' },
+      },
+    ] as never,
+    rule: rule as never,
+  });
+  expect(result).toBe(
+    'Signup/Signup: view -> checkout, checkout from SE on pro'
+  );
+});
+
+test('notificationTemplateFunnel keeps the placeholder when the last event has no value', () => {
+  const rule = makeRule({ id: 'r1', template: 'Visitor from {{city}}' });
+  const result = subject.notificationTemplateFunnel({
+    events: [
+      { name: 'view', city: 'Stockholm' },
+      { name: 'checkout' },
+    ] as never,
+    rule: rule as never,
+  });
+  expect(result).toBe('Visitor from {{city}}');
+});
+
+test('templates show zero and false values', () => {
+  const rule = makeRule({
+    id: 'r1',
+    template: '{{revenue}} {{properties.trial}} {{properties.seats}}',
+  });
+  const event = {
+    name: 'checkout',
+    revenue: 0,
+    properties: { trial: false, seats: '' },
+  } as never;
+  const expected = '0 false {{properties.seats}}';
+
+  expect(
+    subject.notificationTemplateEvent({ payload: event, rule: rule as never })
+  ).toBe(expected);
+  expect(
+    subject.notificationTemplateFunnel({ events: [event], rule: rule as never })
+  ).toBe(expected);
+});
+
+test('templates read property keys that contain a brace', () => {
+  const rule = makeRule({ id: 'r1', template: '{{properties.a{b}} {{{' });
+  const event = { name: 'checkout', properties: { 'a{b': 'yes' } } as never;
+
+  expect(
+    subject.notificationTemplateFunnel({ events: [event], rule: rule as never })
+  ).toBe('yes {{{');
+});
+
+test('templates insert event text literally', () => {
+  const rule = makeRule({
+    id: 'r1',
+    template: '$EVENT_NAME on {{path}} in {{city}}',
+  });
+  const event = {
+    name: 'view {{country}}',
+    path: "/$&/$'/{{country}}",
+    city: '$RULE_NAME',
+    country: 'SE',
+  } as never;
+  const expected = "view {{country}} on /$&/$'/{{country}} in $RULE_NAME";
+
+  expect(
+    subject.notificationTemplateEvent({ payload: event, rule: rule as never })
+  ).toBe(expected);
+  expect(
+    subject.notificationTemplateFunnel({ events: [event], rule: rule as never })
+  ).toBe(expected);
+});
+
+test('a funnel completed in a session reads placeholders from its last step, whatever order the events come in', async () => {
+  const { checkNotificationRulesForSessionEnd } = await import(
+    './src/notification-dispatch'
+  );
+  ruleStore.set(
+    'rule_1',
+    makeRule({
+      id: 'rule_1',
+      sendToEmail: true,
+      template: '$EVENT_NAME from {{country}}',
+      config: {
+        type: 'funnel',
+        events: [
+          { name: 'view', filters: [] },
+          { name: 'checkout', filters: [] },
+        ] as never,
+      },
+    })
+  );
+  const add = mock(async (_job: { notification: { title: string } }) => null);
+  const sessionEvent = (name: string, country: string, second: number) => ({
+    name,
+    country,
+    projectId: 'proj_1',
+    createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, second)),
+  });
+
+  await checkNotificationRulesForSessionEnd(
+    {
+      ...deps,
+      db: {
+        notificationRule,
+        project: { findUnique: async () => ({ name: 'Project' }) },
+      },
+      queues: { notification: { sendNotification: { add } } },
+    } as never,
+    [
+      sessionEvent('session_end', 'NO', 3),
+      sessionEvent('checkout', 'S\u0000E', 2),
+      sessionEvent('view', 'US', 1),
+    ] as never
+  );
+
+  expect(add).toHaveBeenCalledTimes(1);
+  expect(add.mock.calls[0]?.[0].notification.title).toBe(
+    'view -> checkout from SE'
+  );
+});
+
 test('listNotificationRules merges the app/email pseudo-integrations onto real ones', async () => {
   ruleStore.set(
     'rule_1',
