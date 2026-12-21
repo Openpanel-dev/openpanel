@@ -505,19 +505,15 @@ describe('profile deletion', () => {
           at: now.toISOString(),
         });
       const events = 'event_buffer:queue:dead';
-      const replays = 'replay-buffer:dead';
       const gone = deadLetter({ profile_id: GONE, session_id: 'refused' });
       // An event's own id names no person.
       const kept = deadLetter({ id: GONE, profile_id: KEPT });
       await deps.redis.rpush(events, gone, kept);
-      // Known to be the person's only through the refused event.
-      await deps.redis.rpush(replays, deadLetter({ session_id: 'refused' }));
 
       await service().request(projectId, GONE);
       await service().runDue();
 
       expect(await deps.redis.lrange(events, 0, -1)).toEqual([kept]);
-      expect(await deps.redis.llen(replays)).toBe(0);
     },
     TEST_TIMEOUT_MS
   );

@@ -47,11 +47,12 @@ interface DeadLetterIdentity {
   session: string[];
 }
 
-/** The string values of `fields` in a queued row; none when it does not parse. */
-function fieldValues(row: string, fields: string[]): string[] {
-  const parsed = getSafeJson<Record<string, unknown>>(row);
+function stringValues(
+  row: Record<string, unknown>,
+  fields: string[]
+): string[] {
   return fields
-    .map((field) => parsed?.[field])
+    .map((field) => row[field])
     .filter((value): value is string => typeof value === 'string');
 }
 
@@ -64,22 +65,22 @@ function namesDeleted(
   projectId: string,
   identity: DeadLetterIdentity,
   profiles: CutoffById,
-  sessionIds: ReadonlySet<string>
+  sessions: CutoffById
 ): boolean {
   const parsed = getSafeJson<Record<string, unknown>>(row);
   if (!parsed) {
-    return [...profiles.keys(), ...sessionIds].some((id) =>
+    return [...profiles.keys(), ...sessions.keys()].some((id) =>
       row.includes(JSON.stringify(id))
     );
   }
   if (parsed.project_id !== projectId) {
     return false;
   }
-  const namesProfile = fieldValues(row, identity.profile).some((id) =>
+  const namesProfile = stringValues(parsed, identity.profile).some((id) =>
     profiles.has(id)
   );
-  const namesSession = fieldValues(row, identity.session).some((id) =>
-    sessionIds.has(id)
+  const namesSession = stringValues(parsed, identity.session).some((id) =>
+    sessions.has(id)
   );
   return namesProfile || namesSession;
 }
@@ -502,15 +503,14 @@ export function createProfileDeletionService(
   /**
    * Rows ClickHouse refused wait in each buffer's dead-letter list. Every one
    * that names a deleted person or one of their sessions goes, whatever its
-   * time: they are kept for diagnosis only. A replay names only its session,
-   * which may be known only from a refused session or event row.
+   * time. One this misses, such as a replay of a session ClickHouse refused
+   * too, expires with the list's retention.
    */
   async function deleteDeadLetters(
     projectId: string,
     profiles: CutoffById,
     sessions: CutoffById
   ): Promise<void> {
-    const sessionIds = new Set(sessions.keys());
     const { event, profile, session, aiEvent, replay } = deps.buffers;
     const owned: [
       Pick<typeof event, 'removeDeadLetters'>,
@@ -520,26 +520,13 @@ export function createProfileDeletionService(
       [session, { profile: ['profile_id'], session: ['id'] }],
       [event, { profile: ['profile_id'], session: ['session_id'] }],
       [aiEvent, { profile: ['profile_id'], session: ['session_id'] }],
+      [replay, { profile: [], session: ['session_id'] }],
     ];
     for (const [buffer, identity] of owned) {
-      const removed = await buffer.removeDeadLetters((row) =>
-        namesDeleted(row, projectId, identity, profiles, sessionIds)
+      await buffer.removeDeadLetters((row) =>
+        namesDeleted(row, projectId, identity, profiles, sessions)
       );
-      for (const row of removed) {
-        for (const id of fieldValues(row, identity.session)) {
-          sessionIds.add(id);
-        }
-      }
     }
-    await replay.removeDeadLetters((row) =>
-      namesDeleted(
-        row,
-        projectId,
-        { profile: [], session: ['session_id'] },
-        profiles,
-        sessionIds
-      )
-    );
   }
 
   async function findNotReturned(

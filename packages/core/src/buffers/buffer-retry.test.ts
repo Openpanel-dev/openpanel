@@ -380,6 +380,63 @@ describe('rows ClickHouse rejects', () => {
     await clear(listKey);
   });
 
+  it('remembers rows an earlier run set aside when the batch is retried', async () => {
+    const rows = Array.from({ length: CHUNK_SIZE * 2 }, (_, index) =>
+      cases[1]!.row(index)
+    );
+    rows[0] = { ...rows[0], id: 'bad-0' };
+    const failingChunkFirstId = rows[CHUNK_SIZE]!.id;
+    let hasFailed = false;
+    const client = {
+      async insert(options: { values: unknown }) {
+        const lines = await serialize(options.values);
+        if (lines.some((line) => line.includes('"id":"bad-'))) {
+          throw Object.assign(new Error('Cannot parse'), { code: '25' });
+        }
+        const isFailingChunk = lines[0]?.includes(`"${failingChunkFirstId}"`);
+        if (isFailingChunk && !hasFailed) {
+          hasFailed = true;
+          throw Object.assign(new Error('socket hang up'), {
+            code: 'ECONNRESET',
+          });
+        }
+      },
+      query() {
+        return Promise.resolve({ json: () => Promise.resolve({ data: [] }) });
+      },
+    };
+    const profiles = new ProfileBuffer(bufferDepsWithCh(client, sizedConfig()));
+    await redis.del('profile-buffer', 'profile-cache:p1:bad-0');
+    await enqueue('profile-buffer', rows);
+
+    await profiles.tryFlush();
+    await profiles.tryFlush();
+
+    expect(hasFailed).toBe(true);
+    expect(await profiles.getBufferSize()).toBe(0);
+    expect(await profiles.fetchFromCache('bad-0', 'p1')).toBeNull();
+    expect(
+      await profiles.fetchFromCache(String(rows[1]!.id), 'p1')
+    ).not.toBeNull();
+    await clear('profile-buffer');
+  });
+
+  it('keeps a rejected row for a limited time only', async () => {
+    const expired = JSON.stringify({ row: '{}', atMs: 1 });
+    await redis.rpush(`${listKey}:dead`, expired);
+    const { client } = rejectingClient();
+    const buffer = new AiEventBuffer(bufferDepsWithCh(client, sizedConfig()));
+    await enqueue(listKey, [{ id: 'bad-0', project_id: 'p1' }]);
+
+    await buffer.tryFlush();
+
+    const entries = await redis.lrange(`${listKey}:dead`, 0, -1);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toContain('bad-0');
+    expect(await redis.ttl(`${listKey}:dead`)).toBeGreaterThan(0);
+    await clear(listKey);
+  });
+
   it('keeps the chunk queued when its rows cannot be set aside', async () => {
     const rows = [
       { id: 'bad-0', project_id: 'p1' },

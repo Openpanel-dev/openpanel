@@ -119,7 +119,9 @@ return redis.call("del", KEYS[2])
 /**
  * KEYS: the flush lock, the in-flight hash, the dead-letter list. ARGV: the
  * lock's owner ('' when the caller holds none), the batch id, the list's cap,
- * then the entries. Writes nothing for a flush that no longer owns its batch.
+ * the oldest `atMs` to keep, the list's TTL in seconds, the number of in-flight
+ * fields to mark, those fields, then the entries. Writes nothing for a flush
+ * that no longer owns its batch.
  */
 export const setAsideScript = defineRedisScript(`
 if ARGV[1] ~= "" and redis.call("get", KEYS[1]) ~= ARGV[1] then
@@ -128,7 +130,26 @@ end
 if redis.call("hget", KEYS[2], "id") ~= ARGV[2] then
   return 0
 end
-redis.call("rpush", KEYS[3], unpack(ARGV, 4))
+local fieldCount = tonumber(ARGV[6])
+for i = 7, 6 + fieldCount do
+  redis.call("hset", KEYS[2], ARGV[i], 1)
+end
+redis.call("rpush", KEYS[3], unpack(ARGV, 7 + fieldCount))
 redis.call("ltrim", KEYS[3], -tonumber(ARGV[3]), -1)
+while true do
+  local head = redis.call("lindex", KEYS[3], 0)
+  if not head then
+    break
+  end
+  local ok, entry = pcall(cjson.decode, head)
+  local isExpired = ok and type(entry) == "table"
+    and tonumber(entry.atMs) ~= nil
+    and tonumber(entry.atMs) < tonumber(ARGV[4])
+  if not isExpired then
+    break
+  end
+  redis.call("lpop", KEYS[3])
+end
+redis.call("expire", KEYS[3], ARGV[5])
 return 1
 `);

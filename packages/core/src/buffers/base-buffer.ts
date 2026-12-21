@@ -71,6 +71,11 @@ const QUEUE_SCAN_SLICE = 1000;
 /** Newest rejected rows kept per buffer; a replay row can be 1 MB. */
 const DEAD_LETTER_CAP = 1000;
 /**
+ * A rejected row is kept this long at most, twice that once its list goes
+ * quiet: within the month a profile deletion promises, whatever it matched.
+ */
+const DEAD_LETTER_RETENTION_MS = 14 * 24 * 60 * 60 * 1000;
+/**
  * More rejected rows than this in one chunk is not a bad row but a systemic
  * refusal (code ahead of a migration): stall and alert, quarantine nothing.
  */
@@ -143,6 +148,8 @@ export interface CommittedBatch<Row> {
 
 interface RejectedRow {
   row: unknown;
+  /** Its position among the batch's rows. */
+  index: number;
   error: unknown;
 }
 
@@ -521,6 +528,12 @@ export class BaseBuffer {
     const pending = chunks
       .map((_, index) => index)
       .filter((index) => !batch.done.has(`done:${index}`));
+    // Rows an earlier run set aside, in chunks this run skips.
+    for (const field of batch.done) {
+      if (field.startsWith('rejected:')) {
+        rejected.add(rows[Number(field.slice('rejected:'.length))] as Row);
+      }
+    }
     const transformMs = performance.now() - transformStart;
 
     const chStart = performance.now();
@@ -646,7 +659,10 @@ export class BaseBuffer {
     }
     const done = new Set(
       Object.keys(fields).filter(
-        (field) => field.startsWith('done:') || field.startsWith('part:')
+        (field) =>
+          field.startsWith('done:') ||
+          field.startsWith('part:') ||
+          field.startsWith('rejected:')
       )
     );
     return {
@@ -735,7 +751,11 @@ export class BaseBuffer {
         throw error;
       }
       if (rows.length === 1) {
-        chunk.rejected.push({ row: rows[0], error });
+        chunk.rejected.push({
+          row: rows[0],
+          index: chunk.chunkIndex * chunk.batch.chunkSize + offset,
+          error,
+        });
         if (chunk.rejected.length > MAX_REJECTED_ROWS_PER_CHUNK) {
           throw error;
         }
@@ -789,18 +809,30 @@ export class BaseBuffer {
     batchId: string,
     rejected: RejectedRow[]
   ): Promise<void> {
-    const at = new Date().toISOString();
+    const atMs = Date.now();
+    const at = new Date(atMs).toISOString();
     const entries = rejected.map(({ row, error }) =>
       JSON.stringify({
         row: typeof row === 'string' ? row : JSON.stringify(row),
         error: error instanceof Error ? error.message : String(error),
         at,
+        atMs,
       })
     );
+    const fields = rejected.map(({ index }) => `rejected:${index}`);
     const written = await setAsideScript(
       getRedisCache(),
       [this.lockKey, this.inflightKey, this.deadLetterKey],
-      [this.activeLockId, batchId, String(DEAD_LETTER_CAP), ...entries]
+      [
+        this.activeLockId,
+        batchId,
+        String(DEAD_LETTER_CAP),
+        String(atMs - DEAD_LETTER_RETENTION_MS),
+        String(DEAD_LETTER_RETENTION_MS / 1000),
+        String(fields.length),
+        ...fields,
+        ...entries,
+      ]
     );
     if (written !== 1) {
       throw new Error(`${this.name}: batch ${batchId} is no longer in flight`);
