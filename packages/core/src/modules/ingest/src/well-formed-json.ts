@@ -7,10 +7,17 @@ function wellFormedReplacer(_key: string, value: unknown): unknown {
     return value.toWellFormed();
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const entries = Object.entries(value).map(
-      ([key, nested]) => [key.toWellFormed(), nested] as const
-    );
-    return Object.fromEntries(entries);
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, nested] of Object.entries(value)) {
+      const wellFormedKey = key.toWellFormed();
+      // A key that was already well formed wins over one cleaned into it.
+      const collidesWithRealKey =
+        wellFormedKey !== key && Object.hasOwn(value, wellFormedKey);
+      if (!collidesWithRealKey) {
+        cleaned[wellFormedKey] = nested;
+      }
+    }
+    return cleaned;
   }
   return value;
 }

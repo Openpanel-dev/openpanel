@@ -21,6 +21,17 @@ describe('stringifyWellFormed', () => {
     });
   });
 
+  it('keeps a real key over a malformed key cleaned into the same text', () => {
+    const payload = JSON.parse('{"\\ud800":"bad","\uFFFD":"keep"}');
+    expect(JSON.parse(stringifyWellFormed(payload))).toEqual({
+      '\uFFFD': 'keep',
+    });
+    const reversed = JSON.parse('{"\uFFFD":"keep","\\ud800":"bad"}');
+    expect(JSON.parse(stringifyWellFormed(reversed))).toEqual({
+      '\uFFFD': 'keep',
+    });
+  });
+
   it('keeps complete emoji and ordinary payloads byte for byte', () => {
     const payload = { name: 'Signed up 🎉', properties: { count: 2 } };
     expect(stringifyWellFormed(payload)).toBe(JSON.stringify(payload));
