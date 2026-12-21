@@ -65,31 +65,33 @@ export class ReplayBuffer extends BaseBuffer {
 
   async processBuffer() {
     const deadline = performance.now() + DRAIN_TIME_BUDGET_MS;
-    let rowsProcessed = 0;
-    const phases = { lrangeMs: 0, chInsertMs: 0, trimMs: 0 };
-
+    const ch = this.resolveCh();
     while (performance.now() < deadline) {
-      const lrangeStart = performance.now();
-      const { items, reachedEnd } = await this.readBatch();
-      phases.lrangeMs += performance.now() - lrangeStart;
-
-      if (items.length > 0) {
-        const chStart = performance.now();
-        await this.insert(items);
-        phases.chInsertMs += performance.now() - chStart;
-
-        const trimStart = performance.now();
-        await getRedisCache().ltrim(this.redisKey, items.length, -1);
-        phases.trimMs += performance.now() - trimStart;
-        rowsProcessed += items.length;
-      }
-
+      // A frozen batch is re-read without `readBatch`, and more may follow it.
+      let reachedEnd = false;
+      await this.commitBatch({
+        batchSize: this.batchSize,
+        chunkSize: this.chunkSize,
+        readNewBatch: async () => {
+          const batch = await this.readBatch();
+          reachedEnd = batch.reachedEnd;
+          return batch.items;
+        },
+        // Raw passthrough: each Redis entry is already a JSONEachRow line, and
+        // an rrweb chunk's `payload` is 10–100KB, so skipping parse/stringify
+        // matters.
+        insert: (chunk) =>
+          ch.insert({
+            table: TABLE_NAMES.session_replay_chunks,
+            values: this.jsonEachRowStream(chunk),
+            format: 'JSONEachRow',
+            clickhouse_settings: this.getClickhouseSettings(),
+          }),
+      });
       if (reachedEnd) {
         break;
       }
     }
-
-    this.reportFlushStats({ rowsProcessed, phases });
   }
 
   /** The head of the list, up to `batchSize` items or `MAX_BATCH_BYTES`. */
@@ -118,19 +120,5 @@ export class ReplayBuffer extends BaseBuffer {
     }
 
     return { items, reachedEnd: false };
-  }
-
-  // Raw passthrough: each Redis entry is already a JSONEachRow line, and an
-  // rrweb chunk's `payload` is 10–100KB, so skipping parse/stringify matters.
-  private async insert(items: string[]) {
-    const ch = this.resolveCh();
-    await this.parallelLimit(this.chunks(items, this.chunkSize), (chunk) =>
-      ch.insert({
-        table: TABLE_NAMES.session_replay_chunks,
-        values: this.jsonEachRowStream(chunk),
-        format: 'JSONEachRow',
-        clickhouse_settings: this.getClickhouseSettings(),
-      })
-    );
   }
 }

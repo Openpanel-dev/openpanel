@@ -6,8 +6,11 @@ import { type ChQueryInput, type ChScope, chQuery } from '../ch-query';
 import type { CoreConfig } from '../config';
 import type { Logger } from '../logger';
 import type { ServiceDeps } from '../services';
+import { isRowDataError } from './insert-errors';
 import {
+  commitBatchScript,
   extendLockScript,
+  markChunkDoneScript,
   releaseLockScript,
   removeUnderLockScript,
 } from './redis-script';
@@ -61,6 +64,14 @@ const PAUSE_FLUSH_WAIT_MS = 60_000;
 const PAUSE_FLUSH_RETRY_MS = 250;
 const QUEUE_SCAN_SLICE = 1000;
 
+/** Newest rejected rows kept per buffer; a replay row can be 1 MB. */
+const DEAD_LETTER_CAP = 1000;
+/**
+ * More rejected rows than this in one chunk is not a bad row but a systemic
+ * refusal (code ahead of a migration): stall and alert, quarantine nothing.
+ */
+const MAX_REJECTED_ROWS_PER_CHUNK = 10;
+
 export interface FlushPhaseTimings {
   lrangeMs?: number;
   /** Time spent in CH SELECT(s) during flush (e.g. profile-buffer's
@@ -86,6 +97,35 @@ const FLUSH_PHASES = [
 
 export type FlushTrigger = 'add' | 'cron';
 
+/** The batch a flush is committing, frozen until every chunk of it landed. */
+export interface InflightBatch {
+  id: string;
+  size: number;
+  chunkSize: number;
+  startedAt: number;
+  doneChunks: Set<number>;
+}
+
+export interface CommitBatchOptions<Row> {
+  batchSize: number;
+  chunkSize: number;
+  /** Reads a new batch from the head of the list; defaults to `batchSize` rows. */
+  readNewBatch?: () => Promise<string[]>;
+  /**
+   * Turns the batch's lines into rows. Must be deterministic: a retried chunk
+   * is only dropped by ClickHouse's block deduplication when byte-identical.
+   */
+  toRows?: (lines: string[]) => Promise<Row[]> | Row[];
+  insert: (rows: Row[]) => Promise<unknown>;
+  /** Runs once every chunk is stored, before the batch leaves the list. */
+  beforeCommit?: () => Promise<unknown>;
+}
+
+interface RejectedRow {
+  row: unknown;
+  error: unknown;
+}
+
 export interface FlushObservation {
   buffer: string;
   /**
@@ -104,6 +144,13 @@ export interface FlushObservation {
   /** LLEN of the buffer's main list captured at flush start. */
   llenAtStart?: number;
   phases?: FlushPhaseTimings;
+  /** The batch left in flight by a failed flush. */
+  inflight?: {
+    size: number;
+    chunkSize: number;
+    doneChunks: number;
+    ageMs: number;
+  };
   err?: unknown;
 }
 
@@ -188,6 +235,9 @@ export class BaseBuffer {
 
     return {};
   }
+
+  /** Flushes in a row that threw; reset by one that succeeds. */
+  consecutiveFlushFailures = 0;
 
   /** Optional hook used by the worker to bridge flushes into Prometheus. */
   public flushObserver: FlushObserver | null = null;
@@ -391,6 +441,256 @@ export class BaseBuffer {
     }
   }
 
+  private get inflightKey(): string {
+    return `${this.getRedisListKey()}:inflight`;
+  }
+
+  private get deadLetterKey(): string {
+    return `${this.getRedisListKey()}:dead`;
+  }
+
+  /**
+   * Inserts one batch from the head of the list and trims it; returns its
+   * lines, none when the list is empty.
+   *
+   * A batch is frozen in Redis until all of it is stored: a retry re-reads
+   * exactly its rows, cut at the same chunk boundaries, and skips the chunks
+   * already done. Rows that arrived since wait for the next batch. Re-reading
+   * the head instead reshaped the chunks on every retry, so each landed again
+   * as a new block that ClickHouse could not recognise as a duplicate.
+   */
+  protected async commitBatch<Row = string>(
+    options: CommitBatchOptions<Row>
+  ): Promise<string[]> {
+    const lrangeStart = performance.now();
+    const { batch, lines } = await this.readFrozenOrNewBatch(options);
+    const lrangeMs = performance.now() - lrangeStart;
+    if (!batch) {
+      this.reportFlushStats({ rowsProcessed: 0, phases: { lrangeMs } });
+      return [];
+    }
+
+    const transformStart = performance.now();
+    const rows = options.toRows
+      ? await options.toRows(lines)
+      : (lines as unknown as Row[]);
+    const chunks = this.chunks(rows, batch.chunkSize);
+    const pending = chunks
+      .map((_, index) => index)
+      .filter((index) => !batch.doneChunks.has(index));
+    const transformMs = performance.now() - transformStart;
+
+    const chStart = performance.now();
+    await this.parallelLimit(pending, async (index) => {
+      await this.insertSettingAsideRejected(
+        chunks[index] as Row[],
+        options.insert
+      );
+      await this.markChunkDone(batch.id, index);
+    });
+    const chInsertMs = performance.now() - chStart;
+
+    await options.beforeCommit?.();
+    const trimStart = performance.now();
+    const committed = await commitBatchScript(
+      getRedisCache(),
+      [this.inflightKey, this.getRedisListKey()],
+      [batch.id, String(batch.size)]
+    );
+    if (committed !== 1) {
+      throw new Error(
+        `${this.name}: batch ${batch.id} was committed by another flush`
+      );
+    }
+    const trimMs = performance.now() - trimStart;
+
+    this.reportFlushStats({
+      rowsProcessed: lines.length,
+      phases: { lrangeMs, transformMs, chInsertMs, trimMs },
+    });
+    return lines;
+  }
+
+  /** The frozen batch if one is in flight, else a new one from the head. */
+  private async readFrozenOrNewBatch<Row>(
+    options: CommitBatchOptions<Row>
+  ): Promise<{ batch: InflightBatch | null; lines: string[] }> {
+    const redis = getRedisCache();
+    const listKey = this.getRedisListKey();
+    const inflight = await this.getInflightBatch();
+    if (inflight) {
+      const lines = await redis.lrange(listKey, 0, inflight.size - 1);
+      if (lines.length === inflight.size) {
+        this.logger.warn(
+          this.describeInflight(inflight),
+          `${this.name}: retrying the batch a failed flush left in flight`
+        );
+        return { batch: inflight, lines };
+      }
+      // Only our own trim moves the head, so this is a list emptied by hand.
+      this.logger.error(
+        { ...this.describeInflight(inflight), queued: lines.length },
+        `${this.name}: in-flight batch is no longer at the head; starting over`
+      );
+      await redis.del(this.inflightKey);
+    }
+
+    const lines = options.readNewBatch
+      ? await options.readNewBatch()
+      : await redis.lrange(listKey, 0, options.batchSize - 1);
+    if (lines.length === 0) {
+      return { batch: null, lines };
+    }
+    const batch: InflightBatch = {
+      id: generateSecureId('batch'),
+      size: lines.length,
+      chunkSize: options.chunkSize,
+      startedAt: Date.now(),
+      doneChunks: new Set(),
+    };
+    await redis.hset(this.inflightKey, {
+      id: batch.id,
+      size: batch.size,
+      chunkSize: batch.chunkSize,
+      startedAt: batch.startedAt,
+    });
+    return { batch, lines };
+  }
+
+  /** The batch a failed flush left behind, or null. */
+  async getInflightBatch(): Promise<InflightBatch | null> {
+    const fields = await getRedisCache().hgetall(this.inflightKey);
+    const size = Number(fields.size);
+    const chunkSize = Number(fields.chunkSize);
+    const isComplete = Boolean(fields.id) && size > 0 && chunkSize > 0;
+    if (!isComplete) {
+      return null;
+    }
+    const doneChunks = new Set<number>();
+    for (const field of Object.keys(fields)) {
+      if (field.startsWith('done:')) {
+        doneChunks.add(Number(field.slice('done:'.length)));
+      }
+    }
+    return {
+      id: fields.id as string,
+      size,
+      chunkSize,
+      startedAt: Number(fields.startedAt),
+      doneChunks,
+    };
+  }
+
+  private describeInflight(batch: InflightBatch) {
+    return {
+      size: batch.size,
+      chunkSize: batch.chunkSize,
+      doneChunks: batch.doneChunks.size,
+      ageMs: Date.now() - batch.startedAt,
+    };
+  }
+
+  /** Best-effort: a failed flush is reported even when Redis is down too. */
+  private async describeInflightForLog(): Promise<
+    FlushObservation['inflight']
+  > {
+    try {
+      const batch = await this.getInflightBatch();
+      return batch ? this.describeInflight(batch) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async markChunkDone(batchId: string, index: number): Promise<void> {
+    const marked = await markChunkDoneScript(
+      getRedisCache(),
+      [this.inflightKey],
+      [batchId, String(index)]
+    );
+    if (marked === -1) {
+      throw new Error(
+        `${this.name}: batch ${batchId} was committed by another flush`
+      );
+    }
+  }
+
+  /**
+   * Inserts a chunk; when ClickHouse rejects its rows, bisects it so only the
+   * rows it refuses are set aside. Halves are cut the same way on every run,
+   * so an interrupted bisect re-sends identical blocks.
+   */
+  private async insertSettingAsideRejected<Row>(
+    rows: Row[],
+    insert: (rows: Row[]) => Promise<unknown>
+  ): Promise<void> {
+    const rejected: RejectedRow[] = [];
+    await this.insertIsolatingRejected(rows, insert, rejected);
+    if (rejected.length > 0) {
+      await this.setAside(rejected);
+    }
+  }
+
+  private async insertIsolatingRejected<Row>(
+    rows: Row[],
+    insert: (rows: Row[]) => Promise<unknown>,
+    rejected: RejectedRow[]
+  ): Promise<void> {
+    try {
+      await insert(rows);
+      return;
+    } catch (error) {
+      if (!isRowDataError(error)) {
+        throw error;
+      }
+      if (rows.length === 1) {
+        rejected.push({ row: rows[0], error });
+        if (rejected.length > MAX_REJECTED_ROWS_PER_CHUNK) {
+          throw error;
+        }
+        return;
+      }
+      const middle = Math.ceil(rows.length / 2);
+      await this.insertIsolatingRejected(
+        rows.slice(0, middle),
+        insert,
+        rejected
+      );
+      await this.insertIsolatingRejected(rows.slice(middle), insert, rejected);
+    }
+  }
+
+  private async setAside(rejected: RejectedRow[]): Promise<void> {
+    const at = new Date().toISOString();
+    const entries = rejected.map(({ row, error }) =>
+      JSON.stringify({
+        row: typeof row === 'string' ? row : JSON.stringify(row),
+        error: error instanceof Error ? error.message : String(error),
+        at,
+      })
+    );
+    await getRedisCache()
+      .multi()
+      .rpush(this.deadLetterKey, ...entries)
+      .ltrim(this.deadLetterKey, -DEAD_LETTER_CAP, -1)
+      .exec();
+    this.logger.error(
+      { rejectedRows: rejected.length, deadLetterKey: this.deadLetterKey },
+      `${this.name}: ClickHouse rejected rows; set aside in the dead-letter list`
+    );
+  }
+
+  /** Rows ClickHouse refused, kept for inspection. */
+  async getDeadLetterCount(): Promise<number> {
+    return await getRedisCache().llen(this.deadLetterKey);
+  }
+
+  /** How long the batch a failed flush left behind has been retried; 0 if none. */
+  async getInflightBatchAgeMs(): Promise<number> {
+    const startedAt = await getRedisCache().hget(this.inflightKey, 'startedAt');
+    return startedAt ? Date.now() - Number(startedAt) : 0;
+  }
+
   /**
    * Ground-truth size of the buffer (LLEN of the Redis list), O(1). No shadow
    * counter: it silently drifts.
@@ -485,6 +785,11 @@ export class BaseBuffer {
    * the worker.
    */
   private emitFlushObservation(obs: FlushObservation): void {
+    if (obs.result === 'success') {
+      this.consecutiveFlushFailures = 0;
+    } else if (obs.result === 'error') {
+      this.consecutiveFlushFailures += 1;
+    }
     try {
       this.flushObserver?.(obs);
     } catch (error) {
@@ -520,6 +825,8 @@ export class BaseBuffer {
         obs.phases?.onFlushMs != null
           ? Math.round(obs.phases.onFlushMs)
           : undefined,
+      inflight: obs.inflight,
+      consecutiveFailures: this.consecutiveFlushFailures,
     };
 
     if (obs.result === 'error') {
@@ -592,6 +899,7 @@ export class BaseBuffer {
             ...this.inflightStats.phases,
             onFlushMs: performance.now() - onFlushStarted,
           },
+          inflight: await this.describeInflightForLog(),
           err: error,
         });
       }
@@ -713,6 +1021,7 @@ export class BaseBuffer {
   protected async removeQueued(
     shouldRemove: (line: string) => boolean
   ): Promise<void> {
+    await this.commitInflightBatch();
     const redis = getRedisCache();
     const key = this.getRedisListKey();
     const doomed = new Set<string>();
@@ -740,6 +1049,25 @@ export class BaseBuffer {
       if (removed === -1) {
         throw new Error(`${this.name}: flush lock was lost while paused`);
       }
+    }
+  }
+
+  /**
+   * Removing a row from inside a batch in flight would shift the chunks it
+   * has already stored, so that batch is finished first.
+   */
+  private async commitInflightBatch(): Promise<void> {
+    if (!(await this.getInflightBatch())) {
+      return;
+    }
+    this.mustConfirmInserts = true;
+    try {
+      await this.onFlush();
+    } finally {
+      this.mustConfirmInserts = false;
+    }
+    if (await this.getInflightBatch()) {
+      throw new Error(`${this.name}: the batch in flight could not be stored`);
     }
   }
 
@@ -797,6 +1125,7 @@ export class BaseBuffer {
           ...this.inflightStats.phases,
           onFlushMs: performance.now() - onFlushStarted,
         },
+        inflight: await this.describeInflightForLog(),
         err: error,
       });
     } finally {

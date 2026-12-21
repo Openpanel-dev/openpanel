@@ -55,3 +55,29 @@ else
   return 0
 end
 `);
+
+/**
+ * KEYS: a batch's in-flight hash. ARGV: the batch id, the chunk index. Returns
+ * -1 and writes nothing once the batch was committed, so a late mark cannot
+ * recreate the hash.
+ */
+export const markChunkDoneScript = defineRedisScript(`
+if redis.call("hget", KEYS[1], "id") == ARGV[1] then
+  return redis.call("hset", KEYS[1], "done:" .. ARGV[2], 1)
+else
+  return -1
+end
+`);
+
+/**
+ * KEYS: the in-flight hash, the list. ARGV: the batch id, its size. Trims only
+ * the batch it was given, so a second commit of it trims nothing.
+ */
+export const commitBatchScript = defineRedisScript(`
+if redis.call("hget", KEYS[1], "id") ~= ARGV[1] then
+  return 0
+end
+redis.call("ltrim", KEYS[2], ARGV[2], -1)
+redis.call("del", KEYS[1])
+return 1
+`);
