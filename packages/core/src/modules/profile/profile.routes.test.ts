@@ -168,6 +168,11 @@ test('adjust results map to the documented status codes and bodies', async () =>
   const notNumber = await post('/profile/decrement', body);
   expect(notNumber.status).toBe(400);
   expect(await notNumber.text()).toBe('Not number');
+
+  adjustResult = { status: 'reserved-property' };
+  const reserved = await post('/profile/increment', body);
+  expect(reserved.status).toBe(400);
+  expect(await reserved.text()).toBe('Reserved property name');
 });
 
 test('a client without a project answers 400 before touching the service', async () => {

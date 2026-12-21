@@ -1,6 +1,10 @@
 import { sql } from '@openpanel/db/src/clickhouse/sql';
 import { getRedisCache, type Redis } from '@openpanel/redis';
-import { deepMergeObjects, getSafeJson } from '@openpanel/shared';
+import {
+  deepMergeObjects,
+  getSafeJson,
+  withoutReservedPropertyKeys,
+} from '@openpanel/shared';
 import { omit, uniq } from 'ramda';
 import type { IClickhouseProfile } from '../modules/profile/profile.service';
 import { convertClickhouseDateToJs } from '../shared/ch-dates';
@@ -164,6 +168,11 @@ export class ProfileBuffer extends BaseBuffer {
     if (!existing) {
       return incoming;
     }
+    // A row stored before reserved keys were dropped must not carry them on.
+    const stored = {
+      ...existing,
+      properties: withoutReservedPropertyKeys(existing.properties),
+    };
 
     let profile = incoming;
     if (
@@ -196,7 +205,7 @@ export class ProfileBuffer extends BaseBuffer {
       // `created_at` is preserved (existing wins → first seen stays put).
       // `last_seen_at` flows through from incoming so the RMT version advances.
       // `groups` get unioned below.
-      ...deepMergeObjects(existing, omit(['created_at', 'groups'], profile)),
+      ...deepMergeObjects(stored, omit(['created_at', 'groups'], profile)),
       groups: uniq([...(existing.groups ?? []), ...(incoming.groups ?? [])]),
     };
   }

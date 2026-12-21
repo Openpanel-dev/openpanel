@@ -45,6 +45,9 @@ function respondAdjusted(
   if (result.status === 'not-a-number') {
     return status(400, 'Not number');
   }
+  if (result.status === 'reserved-property') {
+    return status(400, 'Reserved property name');
+  }
   set.status = 202;
   return result.profileId;
 }

@@ -38,6 +38,8 @@ const ACCEPTED_STATUS = 202;
 type StatusFn = (code: number, body?: unknown) => unknown;
 
 const PAYLOAD_TOO_LARGE = 413;
+const RESERVED_PROPERTY_MESSAGE =
+  'Property name cannot be __proto__, constructor or prototype';
 
 /**
  * kafkajs answers a body over the broker's `max.message.bytes` with a raw
@@ -98,6 +100,11 @@ function respondToOutcome(outcome: TrackOutcome, status: StatusFn) {
       return status(400, {
         status: 400,
         message: 'Property value is not a number',
+      });
+    case 'profile-property-reserved':
+      return status(400, {
+        status: 400,
+        message: RESERVED_PROPERTY_MESSAGE,
       });
     default: {
       // `outcome` narrows to `never`: an eighth TrackOutcome variant fails the

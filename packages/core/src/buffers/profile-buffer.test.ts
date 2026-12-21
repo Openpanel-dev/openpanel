@@ -197,6 +197,20 @@ describe('ProfileBuffer', () => {
     expect(cached?.groups).toContain('new-group');
   });
 
+  it('does not carry reserved property keys over from a stored row', async () => {
+    // JSON.parse, as a ClickHouse row arrives, so `__proto__` is an own key.
+    const storedProperties = JSON.parse(
+      '{"plan":"pro","constructor":"x","prototype":"x","__proto__":"x"}'
+    );
+    chQuery.mockResolvedValue([makeProfile({ properties: storedProperties })]);
+
+    await profileBuffer.add(makeProfile({ properties: { seen: 'yes' } }));
+    await profileBuffer.processBuffer();
+
+    const cached = await profileBuffer.fetchFromCache('profile-1', 'project-1');
+    expect(cached?.properties).toEqual({ plan: 'pro', seen: 'yes' });
+  });
+
   it('finds an anonymous profile last seen days ago and keeps its created_at', async () => {
     const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
       .toISOString()
