@@ -528,10 +528,16 @@ export class BaseBuffer {
     const pending = chunks
       .map((_, index) => index)
       .filter((index) => !batch.done.has(`done:${index}`));
-    // Rows an earlier run set aside, in chunks this run skips.
+    // Rows an earlier run set aside, in chunks this run skips; a pending
+    // chunk finds its rejected rows again.
     for (const field of batch.done) {
-      if (field.startsWith('rejected:')) {
-        rejected.add(rows[Number(field.slice('rejected:'.length))] as Row);
+      if (!field.startsWith('rejected:')) {
+        continue;
+      }
+      const index = Number(field.slice('rejected:'.length));
+      const chunkIndex = Math.floor(index / batch.chunkSize);
+      if (batch.done.has(`done:${chunkIndex}`)) {
+        rejected.add(rows[index] as Row);
       }
     }
     const transformMs = performance.now() - transformStart;
@@ -545,11 +551,15 @@ export class BaseBuffer {
         rejected: [],
       };
       await this.insertIsolatingRejected(chunk, chunks[chunkIndex] as Row[], 0);
-      if (chunk.rejected.length > 0) {
-        await this.setAside(batch.id, chunk.rejected);
-        for (const { row } of chunk.rejected) {
-          rejected.add(row as Row);
-        }
+      // An interrupted run may have set some of them aside already.
+      const unrecorded = chunk.rejected.filter(
+        ({ index }) => !batch.done.has(`rejected:${index}`)
+      );
+      if (unrecorded.length > 0) {
+        await this.setAside(batch.id, unrecorded);
+      }
+      for (const { row } of chunk.rejected) {
+        rejected.add(row as Row);
       }
       await this.markDone(batch.id, `done:${chunkIndex}`);
     });

@@ -421,6 +421,42 @@ describe('rows ClickHouse rejects', () => {
     await clear('profile-buffer');
   });
 
+  it('sets a row aside once when a run stops before marking its chunk', async () => {
+    const rows = [
+      { id: 'bad-0', project_id: 'p1' },
+      { id: 'ai-1', project_id: 'p1' },
+      { id: 'ai-2', project_id: 'p1' },
+    ];
+    const config = sizedConfig();
+    config.buffers.aiEvent = { batchSize: BATCH_SIZE, chunkSize: 2 };
+    let hasFailed = false;
+    const { client } = rejectingClient();
+    const failingOnce = {
+      async insert(options: { values: unknown }) {
+        const lines = await serialize(options.values);
+        if (lines[0]?.includes('"ai-2"') && !hasFailed) {
+          hasFailed = true;
+          throw Object.assign(new Error('socket hang up'), {
+            code: 'ECONNRESET',
+          });
+        }
+        await client.insert({ values: lines });
+      },
+    };
+    const buffer = new AiEventBuffer(bufferDepsWithCh(failingOnce, config));
+    await enqueue(listKey, rows);
+    await buffer.tryFlush();
+    // As if the worker died between setting the row aside and marking chunk 0.
+    await redis.hdel(`${listKey}:inflight`, 'done:0');
+
+    await buffer.tryFlush();
+
+    expect(hasFailed).toBe(true);
+    expect(await buffer.getDeadLetterCount()).toBe(1);
+    expect(await buffer.getBufferSize()).toBe(0);
+    await clear(listKey);
+  });
+
   it('keeps a rejected row for a limited time only', async () => {
     const expired = JSON.stringify({ row: '{}', atMs: 1 });
     await redis.rpush(`${listKey}:dead`, expired);
@@ -450,6 +486,8 @@ describe('rows ClickHouse rejects', () => {
     await buffer.tryFlush();
 
     expect(await buffer.getBufferSize()).toBe(rows.length);
+    const inflight = await buffer.getInflightBatch();
+    expect([...(inflight?.done ?? [])]).not.toContain('rejected:0');
     await clear(listKey);
   });
 

@@ -131,10 +131,11 @@ if redis.call("hget", KEYS[2], "id") ~= ARGV[2] then
   return 0
 end
 local fieldCount = tonumber(ARGV[6])
+-- Appended first: a failed append must leave no row marked as set aside.
+redis.call("rpush", KEYS[3], unpack(ARGV, 7 + fieldCount))
 for i = 7, 6 + fieldCount do
   redis.call("hset", KEYS[2], ARGV[i], 1)
 end
-redis.call("rpush", KEYS[3], unpack(ARGV, 7 + fieldCount))
 redis.call("ltrim", KEYS[3], -tonumber(ARGV[3]), -1)
 while true do
   local head = redis.call("lindex", KEYS[3], 0)
