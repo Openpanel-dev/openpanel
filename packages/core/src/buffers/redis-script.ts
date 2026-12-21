@@ -101,3 +101,34 @@ redis.call("ltrim", KEYS[3], ARGV[3], -1)
 redis.call("del", KEYS[2])
 return 1
 `);
+
+/**
+ * KEYS: the flush lock, the in-flight hash. ARGV: the lock's owner ('' when the
+ * caller holds none), the batch id. Drops only the batch this flush read.
+ */
+export const dropBatchScript = defineRedisScript(`
+if ARGV[1] ~= "" and redis.call("get", KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+if redis.call("hget", KEYS[2], "id") ~= ARGV[2] then
+  return 0
+end
+return redis.call("del", KEYS[2])
+`);
+
+/**
+ * KEYS: the flush lock, the in-flight hash, the dead-letter list. ARGV: the
+ * lock's owner ('' when the caller holds none), the batch id, the list's cap,
+ * then the entries. Writes nothing for a flush that no longer owns its batch.
+ */
+export const setAsideScript = defineRedisScript(`
+if ARGV[1] ~= "" and redis.call("get", KEYS[1]) ~= ARGV[1] then
+  return 0
+end
+if redis.call("hget", KEYS[2], "id") ~= ARGV[2] then
+  return 0
+end
+redis.call("rpush", KEYS[3], unpack(ARGV, 4))
+redis.call("ltrim", KEYS[3], -tonumber(ARGV[3]), -1)
+return 1
+`);

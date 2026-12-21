@@ -293,12 +293,17 @@ describe('rows ClickHouse rejects', () => {
   beforeEach(() => clear(listKey));
 
   /** Rejects any block holding a row whose id starts with `bad-`. */
-  function rejectingClient() {
+  function rejectingClient(
+    onReject: () => Promise<unknown> = () => Promise.resolve()
+  ) {
     const stored: string[] = [];
+    const state = { isRejecting: true };
     const client = {
       async insert(options: { values: unknown }) {
         const lines = await serialize(options.values);
-        if (lines.some((line) => line.includes('"id":"bad-'))) {
+        const hasBadRow = lines.some((line) => line.includes('"id":"bad-'));
+        if (state.isRejecting && hasBadRow) {
+          await onReject();
           throw Object.assign(new Error('Cannot parse escape sequence'), {
             code: '25',
           });
@@ -306,7 +311,7 @@ describe('rows ClickHouse rejects', () => {
         stored.push(lines.join('\n'));
       },
     };
-    return { client, stored };
+    return { client, stored, state };
   }
 
   it('keeps what a bisect stored when it gives up, and does not store it again', async () => {
@@ -330,6 +335,48 @@ describe('rows ClickHouse rejects', () => {
     expect(storedIds(stored)).toHaveLength(afterFirst);
     expect(await buffer.getDeadLetterCount()).toBe(0);
     expect(await buffer.getBufferSize()).toBe(rows.length);
+    await clear(listKey);
+  });
+
+  it('does not store a bisected piece again once the refusal clears', async () => {
+    const chunkSize = 30;
+    const rows = Array.from({ length: chunkSize }, (_, index) => ({
+      id: index % 2 === 0 ? `bad-${index}` : `ai-${index}`,
+      project_id: 'p1',
+    }));
+    const config = sizedConfig();
+    config.buffers.aiEvent = { batchSize: BATCH_SIZE, chunkSize };
+    const { client, stored, state } = rejectingClient();
+    const buffer = new AiEventBuffer(bufferDepsWithCh(client, config));
+    await enqueue(listKey, rows);
+    await buffer.tryFlush();
+
+    // The migration the rows were waiting for has landed.
+    state.isRejecting = false;
+    await buffer.tryFlush();
+
+    expect(storedIds(stored).toSorted()).toEqual(
+      rows.map((row) => row.id).toSorted()
+    );
+    await clear(listKey);
+  });
+
+  it('sets nothing aside for a flush that lost its lock', async () => {
+    const rows = [
+      { id: 'bad-0', project_id: 'p1' },
+      { id: 'ai-1', project_id: 'p1' },
+    ];
+    const { client } = rejectingClient(() =>
+      redis.set('lock:ai-event', 'another-worker')
+    );
+    const buffer = new AiEventBuffer(bufferDepsWithCh(client, sizedConfig()));
+    await enqueue(listKey, rows);
+
+    await buffer.tryFlush();
+
+    expect(await buffer.getDeadLetterCount()).toBe(0);
+    expect(await buffer.getBufferSize()).toBe(rows.length);
+    await redis.del('lock:ai-event');
     await clear(listKey);
   });
 

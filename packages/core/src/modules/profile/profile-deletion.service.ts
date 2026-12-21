@@ -41,8 +41,48 @@ import {
   type StorageTable,
 } from './src/deletion-storage';
 
-/** Where a queued row names a person or one of their sessions. */
-const PERSON_FIELDS = ['id', 'profile_id', 'session_id'] as const;
+/** Which fields of a buffer's row name a person and which a session. */
+interface DeadLetterIdentity {
+  profile: string[];
+  session: string[];
+}
+
+/** The string values of `fields` in a queued row; none when it does not parse. */
+function fieldValues(row: string, fields: string[]): string[] {
+  const parsed = getSafeJson<Record<string, unknown>>(row);
+  return fields
+    .map((field) => parsed?.[field])
+    .filter((value): value is string => typeof value === 'string');
+}
+
+/**
+ * A row that does not parse cannot be attributed by field, so any id it holds
+ * as a JSON string counts.
+ */
+function namesDeleted(
+  row: string,
+  projectId: string,
+  identity: DeadLetterIdentity,
+  profiles: CutoffById,
+  sessionIds: ReadonlySet<string>
+): boolean {
+  const parsed = getSafeJson<Record<string, unknown>>(row);
+  if (!parsed) {
+    return [...profiles.keys(), ...sessionIds].some((id) =>
+      row.includes(JSON.stringify(id))
+    );
+  }
+  if (parsed.project_id !== projectId) {
+    return false;
+  }
+  const namesProfile = fieldValues(row, identity.profile).some((id) =>
+    profiles.has(id)
+  );
+  const namesSession = fieldValues(row, identity.session).some((id) =>
+    sessionIds.has(id)
+  );
+  return namesProfile || namesSession;
+}
 
 /** From the first pass, which can itself come days after the request. */
 const SECOND_PASS_DELAY_MS = 24 * 60 * 60 * 1000;
@@ -461,30 +501,45 @@ export function createProfileDeletionService(
 
   /**
    * Rows ClickHouse refused wait in each buffer's dead-letter list. Every one
-   * that names a deleted person or session goes, whatever its time: they are
-   * kept for diagnosis only.
+   * that names a deleted person or one of their sessions goes, whatever its
+   * time: they are kept for diagnosis only. A replay names only its session,
+   * which may be known only from a refused session or event row.
    */
   async function deleteDeadLetters(
     projectId: string,
     profiles: CutoffById,
     sessions: CutoffById
   ): Promise<void> {
-    const ids = [...profiles.keys(), ...sessions.keys()];
-    const isDeleted = (row: string) => {
-      const parsed = getSafeJson<Record<string, unknown>>(row);
-      if (!parsed) {
-        return ids.some((id) => row.includes(JSON.stringify(id)));
-      }
-      const isOtherProject = parsed.project_id !== projectId;
-      return (
-        !isOtherProject &&
-        PERSON_FIELDS.some((field) => ids.includes(String(parsed[field])))
-      );
-    };
+    const sessionIds = new Set(sessions.keys());
     const { event, profile, session, aiEvent, replay } = deps.buffers;
-    for (const buffer of [event, profile, session, aiEvent, replay]) {
-      await buffer.removeDeadLetters(isDeleted);
+    const owned: [
+      Pick<typeof event, 'removeDeadLetters'>,
+      DeadLetterIdentity,
+    ][] = [
+      [profile, { profile: ['id'], session: [] }],
+      [session, { profile: ['profile_id'], session: ['id'] }],
+      [event, { profile: ['profile_id'], session: ['session_id'] }],
+      [aiEvent, { profile: ['profile_id'], session: ['session_id'] }],
+    ];
+    for (const [buffer, identity] of owned) {
+      const removed = await buffer.removeDeadLetters((row) =>
+        namesDeleted(row, projectId, identity, profiles, sessionIds)
+      );
+      for (const row of removed) {
+        for (const id of fieldValues(row, identity.session)) {
+          sessionIds.add(id);
+        }
+      }
     }
+    await replay.removeDeadLetters((row) =>
+      namesDeleted(
+        row,
+        projectId,
+        { profile: [], session: ['session_id'] },
+        profiles,
+        sessionIds
+      )
+    );
   }
 
   async function findNotReturned(

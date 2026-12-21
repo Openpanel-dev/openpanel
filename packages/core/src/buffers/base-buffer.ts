@@ -10,10 +10,12 @@ import type { ServiceDeps } from '../services';
 import { isRowDataError } from './insert-errors';
 import {
   commitBatchScript,
+  dropBatchScript,
   extendLockScript,
   markDoneScript,
   releaseLockScript,
   removeUnderLockScript,
+  setAsideScript,
   startBatchScript,
 } from './redis-script';
 
@@ -531,7 +533,7 @@ export class BaseBuffer {
       };
       await this.insertIsolatingRejected(chunk, chunks[chunkIndex] as Row[], 0);
       if (chunk.rejected.length > 0) {
-        await this.setAside(chunk.rejected);
+        await this.setAside(batch.id, chunk.rejected);
         for (const { row } of chunk.rejected) {
           rejected.add(row as Row);
         }
@@ -585,7 +587,11 @@ export class BaseBuffer {
         { ...this.describeInflight(inflight), queued: lines.length },
         `${this.name}: in-flight batch is no longer at the head; starting over`
       );
-      await redis.del(this.inflightKey);
+      await dropBatchScript(
+        redis,
+        [this.lockKey, this.inflightKey],
+        [this.activeLockId, inflight.id]
+      );
     }
 
     const lines = options.readNewBatch
@@ -705,6 +711,23 @@ export class BaseBuffer {
     if (isPart && chunk.batch.done.has(part)) {
       return;
     }
+    // Sent whole, a block holding stored pieces would store them again.
+    const middle = Math.ceil(rows.length / 2);
+    if (this.hasStoredPiece(chunk, offset, rows.length)) {
+      await this.insertIsolatingRejected(
+        chunk,
+        rows.slice(0, middle),
+        offset,
+        true
+      );
+      await this.insertIsolatingRejected(
+        chunk,
+        rows.slice(middle),
+        offset + middle,
+        true
+      );
+      return;
+    }
     try {
       await chunk.insert(rows);
     } catch (error) {
@@ -718,7 +741,6 @@ export class BaseBuffer {
         }
         return;
       }
-      const middle = Math.ceil(rows.length / 2);
       await this.insertIsolatingRejected(
         chunk,
         rows.slice(0, middle),
@@ -738,7 +760,35 @@ export class BaseBuffer {
     }
   }
 
-  private async setAside(rejected: RejectedRow[]): Promise<void> {
+  /** Whether an earlier bisect stored a piece inside these rows. */
+  private hasStoredPiece<Row>(
+    chunk: ChunkInsert<Row>,
+    offset: number,
+    length: number
+  ): boolean {
+    const prefix = `part:${chunk.chunkIndex}:`;
+    for (const field of chunk.batch.done) {
+      if (!field.startsWith(prefix)) {
+        continue;
+      }
+      const [pieceOffset, pieceLength] = field
+        .slice(prefix.length)
+        .split(':')
+        .map(Number);
+      const isInside =
+        (pieceOffset as number) >= offset &&
+        (pieceOffset as number) + (pieceLength as number) <= offset + length;
+      if (isInside) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private async setAside(
+    batchId: string,
+    rejected: RejectedRow[]
+  ): Promise<void> {
     const at = new Date().toISOString();
     const entries = rejected.map(({ row, error }) =>
       JSON.stringify({
@@ -747,18 +797,13 @@ export class BaseBuffer {
         at,
       })
     );
-    const results = await getRedisCache()
-      .multi()
-      .rpush(this.deadLetterKey, ...entries)
-      .ltrim(this.deadLetterKey, -DEAD_LETTER_CAP, -1)
-      .exec();
-    // Ioredis resolves a MULTI whose commands failed, with the error per entry.
-    const failure =
-      results === null
-        ? new Error('dead-letter transaction was aborted')
-        : results.find(([commandError]) => commandError !== null)?.[0];
-    if (failure) {
-      throw failure;
+    const written = await setAsideScript(
+      getRedisCache(),
+      [this.lockKey, this.inflightKey, this.deadLetterKey],
+      [this.activeLockId, batchId, String(DEAD_LETTER_CAP), ...entries]
+    );
+    if (written !== 1) {
+      throw new Error(`${this.name}: batch ${batchId} is no longer in flight`);
     }
     this.logger.error(
       { rejectedRows: rejected.length, deadLetterKey: this.deadLetterKey },
@@ -773,17 +818,20 @@ export class BaseBuffer {
 
   /**
    * Drops the dead letters whose row matches, as an erasure must. The row is
-   * handed over as queued, so it may not parse.
+   * handed over as queued, so it may not parse. Returns the rows it dropped.
    */
-  async removeDeadLetters(matches: (row: string) => boolean): Promise<number> {
+  async removeDeadLetters(
+    matches: (row: string) => boolean
+  ): Promise<string[]> {
     const redis = getRedisCache();
     const entries = await redis.lrange(this.deadLetterKey, 0, -1);
-    let removed = 0;
+    const removed: string[] = [];
     for (const entry of new Set(entries)) {
-      const row = getSafeJson<{ row?: unknown }>(entry)?.row;
-      const isMatch = typeof row === 'string' ? matches(row) : matches(entry);
-      if (isMatch) {
-        removed += await redis.lrem(this.deadLetterKey, 0, entry);
+      const queued = getSafeJson<{ row?: unknown }>(entry)?.row;
+      const row = typeof queued === 'string' ? queued : entry;
+      if (matches(row)) {
+        await redis.lrem(this.deadLetterKey, 0, entry);
+        removed.push(row);
       }
     }
     return removed;
