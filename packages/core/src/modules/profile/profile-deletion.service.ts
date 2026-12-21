@@ -116,6 +116,9 @@ interface Run {
 /** A pass only moves a request on from here, so a stale run cannot undo one. */
 const STATUS_BEFORE = { first: 'pending', second: 'hidden' } as const;
 
+/** Most urgent first. */
+const OPEN_STATUSES = ['pending', 'hidden'] as const;
+
 const VIEW_FIELDS = {
   id: true,
   status: true,
@@ -188,16 +191,26 @@ export function createProfileDeletionService(
     });
   }
 
-  /** A done request no longer knows the person, so only an open one is found. */
+  /**
+   * A done request no longer knows the person, so only an open one is found.
+   * A pending one wins: its cut-off is taken before the lock, so it can be
+   * older than a hidden one that overtook it.
+   */
   async function findOpen(
     projectId: string,
     profileId: string
   ): Promise<ProfileDeletionView | null> {
-    return deps.db.profileDeletion.findFirst({
-      where: { projectId, profileId, status: { in: ['pending', 'hidden'] } },
-      orderBy: { requestedAt: 'desc' },
-      select: VIEW_FIELDS,
-    });
+    for (const status of OPEN_STATUSES) {
+      const found = await deps.db.profileDeletion.findFirst({
+        where: { projectId, profileId, status },
+        orderBy: { requestedAt: 'desc' },
+        select: VIEW_FIELDS,
+      });
+      if (found) {
+        return found;
+      }
+    }
+    return null;
   }
 
   /** One worker, one project at a time: every delete visits a whole table. */

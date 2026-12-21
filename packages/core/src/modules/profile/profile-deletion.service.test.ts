@@ -903,6 +903,35 @@ describe('profile deletion', () => {
     TEST_TIMEOUT_MS
   );
 
+  it(
+    'shows a pending request over a hidden one with a later cut-off',
+    async () => {
+      const now = Date.now();
+      await deps.db.profileDeletion.create({
+        data: {
+          projectId,
+          profileId: GONE,
+          status: 'hidden',
+          requestedAt: new Date(now),
+          hiddenAt: new Date(now),
+        },
+      });
+      const pending = await deps.db.profileDeletion.create({
+        data: {
+          projectId,
+          profileId: GONE,
+          requestedAt: new Date(now - HOUR_MS),
+        },
+      });
+
+      expect(await service().findOpen(projectId, GONE)).toMatchObject({
+        id: pending.id,
+        status: 'pending',
+      });
+    },
+    TEST_TIMEOUT_MS
+  );
+
   it('answers first requests that arrive together with one request', async () => {
     const askedAt = new Date();
     const answers = await Promise.all(
