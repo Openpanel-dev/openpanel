@@ -166,36 +166,19 @@ export class GroupBuffer extends BaseBuffer {
   }
 
   private async processBatch(): Promise<number> {
-    const lrangeStart = performance.now();
-    const items = await this.redis.lrange(this.redisKey, 0, this.batchSize - 1);
-    const lrangeMs = performance.now() - lrangeStart;
-
-    if (items.length === 0) {
-      this.reportFlushStats({ rowsProcessed: 0, phases: { lrangeMs } });
-      return 0;
-    }
-
-    // Raw passthrough: each Redis entry is already a JSONEachRow line.
     const ch = this.resolveCh();
-    const chStart = performance.now();
-    await this.parallelLimit(this.chunks(items, this.chunkSize), (chunk) =>
-      ch.insert({
-        table: TABLE_NAMES.groups,
-        values: this.jsonEachRowStream(chunk),
-        format: 'JSONEachRow',
-        clickhouse_settings: this.getClickhouseSettings(),
-      })
-    );
-    const chInsertMs = performance.now() - chStart;
-
-    const trimStart = performance.now();
-    await this.redis.ltrim(this.redisKey, items.length, -1);
-    const trimMs = performance.now() - trimStart;
-
-    this.reportFlushStats({
-      rowsProcessed: items.length,
-      phases: { lrangeMs, chInsertMs, trimMs },
+    // Raw passthrough: each Redis entry is already a JSONEachRow line.
+    const { lines } = await this.commitBatch({
+      batchSize: this.batchSize,
+      chunkSize: this.chunkSize,
+      insert: (chunk) =>
+        ch.insert({
+          table: TABLE_NAMES.groups,
+          values: this.jsonEachRowStream(chunk),
+          format: 'JSONEachRow',
+          clickhouse_settings: this.getClickhouseSettings(),
+        }),
     });
-    return items.length;
+    return lines.length;
   }
 }

@@ -7,7 +7,7 @@
 // run again from the start, and looks before it deletes.
 
 import type { ProfileDeletion } from '@openpanel/db/src/prisma-client';
-import { generateSecureId } from '@openpanel/shared';
+import { generateSecureId, getSafeJson } from '@openpanel/shared';
 import {
   extendLockScript,
   releaseLockScript,
@@ -40,6 +40,50 @@ import {
   readRows,
   type StorageTable,
 } from './src/deletion-storage';
+
+/** Which fields of a buffer's row name a person and which a session. */
+interface DeadLetterIdentity {
+  profile: string[];
+  session: string[];
+}
+
+function stringValues(
+  row: Record<string, unknown>,
+  fields: string[]
+): string[] {
+  return fields
+    .map((field) => row[field])
+    .filter((value): value is string => typeof value === 'string');
+}
+
+/**
+ * A row that does not parse cannot be attributed by field, so any id it holds
+ * as a JSON string counts.
+ */
+function namesDeleted(
+  row: string,
+  projectId: string,
+  identity: DeadLetterIdentity,
+  profiles: CutoffById,
+  sessions: CutoffById
+): boolean {
+  const parsed = getSafeJson<Record<string, unknown>>(row);
+  if (!parsed) {
+    return [...profiles.keys(), ...sessions.keys()].some((id) =>
+      row.includes(JSON.stringify(id))
+    );
+  }
+  if (parsed.project_id !== projectId) {
+    return false;
+  }
+  const namesProfile = stringValues(parsed, identity.profile).some((id) =>
+    profiles.has(id)
+  );
+  const namesSession = stringValues(parsed, identity.session).some((id) =>
+    sessions.has(id)
+  );
+  return namesProfile || namesSession;
+}
 
 /** From the first pass, which can itself come days after the request. */
 const SECOND_PASS_DELAY_MS = 24 * 60 * 60 * 1000;
@@ -395,6 +439,7 @@ export function createProfileDeletionService(
       }
     }
     await deleteNotifications(projectId, profiles, cutoffs);
+    await deleteDeadLetters(projectId, profiles, cutoffs);
 
     await finish(pass, requests);
   }
@@ -452,6 +497,35 @@ export function createProfileDeletionService(
     const { clickhouseClustered, buffers } = deps.config;
     if (clickhouseClustered || buffers.asyncInserts) {
       await new Promise((resolve) => setTimeout(resolve, INSERT_SETTLE_MS));
+    }
+  }
+
+  /**
+   * Rows ClickHouse refused wait in each buffer's dead-letter list. Every one
+   * that names a deleted person or one of their sessions goes, whatever its
+   * time. One this misses, such as a replay of a session ClickHouse refused
+   * too, expires with the list's retention.
+   */
+  async function deleteDeadLetters(
+    projectId: string,
+    profiles: CutoffById,
+    sessions: CutoffById
+  ): Promise<void> {
+    const { event, profile, session, aiEvent, replay } = deps.buffers;
+    const owned: [
+      Pick<typeof event, 'removeDeadLetters'>,
+      DeadLetterIdentity,
+    ][] = [
+      [profile, { profile: ['id'], session: [] }],
+      [session, { profile: ['profile_id'], session: ['id'] }],
+      [event, { profile: ['profile_id'], session: ['session_id'] }],
+      [aiEvent, { profile: ['profile_id'], session: ['session_id'] }],
+      [replay, { profile: [], session: ['session_id'] }],
+    ];
+    for (const [buffer, identity] of owned) {
+      await buffer.removeDeadLetters((row) =>
+        namesDeleted(row, projectId, identity, profiles, sessions)
+      );
     }
   }
 

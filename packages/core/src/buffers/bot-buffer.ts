@@ -40,38 +40,19 @@ export class BotBuffer extends BaseBuffer {
   }
 
   private async processBatch(): Promise<number> {
-    const lrangeStart = performance.now();
-    const events = await this.redis.lrange(
-      this.redisKey,
-      0,
-      this.batchSize - 1
-    );
-    const lrangeMs = performance.now() - lrangeStart;
-
-    if (events.length === 0) {
-      this.reportFlushStats({ rowsProcessed: 0, phases: { lrangeMs } });
-      return 0;
-    }
-
-    // Raw passthrough: each Redis entry is already a JSONEachRow line.
     const ch = this.resolveCh();
-    const chStart = performance.now();
-    await ch.insert({
-      table: TABLE_NAMES.events_bots,
-      values: this.jsonEachRowStream(events),
-      format: 'JSONEachRow',
-      clickhouse_settings: this.getClickhouseSettings(),
+    // Raw passthrough: each Redis entry is already a JSONEachRow line.
+    const { lines } = await this.commitBatch({
+      batchSize: this.batchSize,
+      chunkSize: this.batchSize,
+      insert: (chunk) =>
+        ch.insert({
+          table: TABLE_NAMES.events_bots,
+          values: this.jsonEachRowStream(chunk),
+          format: 'JSONEachRow',
+          clickhouse_settings: this.getClickhouseSettings(),
+        }),
     });
-    const chInsertMs = performance.now() - chStart;
-
-    const trimStart = performance.now();
-    await this.redis.ltrim(this.redisKey, events.length, -1);
-    const trimMs = performance.now() - trimStart;
-
-    this.reportFlushStats({
-      rowsProcessed: events.length,
-      phases: { lrangeMs, chInsertMs, trimMs },
-    });
-    return events.length;
+    return lines.length;
   }
 }

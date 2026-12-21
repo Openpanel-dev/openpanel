@@ -496,6 +496,29 @@ describe('profile deletion', () => {
   );
 
   it(
+    'removes the rows ClickHouse refused that name the person',
+    async () => {
+      const deadLetter = (row: Record<string, unknown>) =>
+        JSON.stringify({
+          row: JSON.stringify({ project_id: projectId, ...row }),
+          error: 'Cannot parse escape sequence',
+          at: now.toISOString(),
+        });
+      const events = 'event_buffer:queue:dead';
+      const gone = deadLetter({ profile_id: GONE, session_id: 'refused' });
+      // An event's own id names no person.
+      const kept = deadLetter({ id: GONE, profile_id: KEPT });
+      await deps.redis.rpush(events, gone, kept);
+
+      await service().request(projectId, GONE);
+      await service().runDue();
+
+      expect(await deps.redis.lrange(events, 0, -1)).toEqual([kept]);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
     'removes late rows a day later and keeps what a returning person sent',
     async () => {
       await seedSharedDevice();

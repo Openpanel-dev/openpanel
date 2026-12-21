@@ -115,11 +115,7 @@ export class ProfileBuffer extends BaseBuffer {
     projectId: string,
     cutoffByProfile: ReadonlyMap<string, Date>
   ): Promise<void> {
-    await this.redis.del(
-      ...[...cutoffByProfile.keys()].map((profileId) =>
-        this.getProfileCacheKey({ projectId, profileId })
-      )
-    );
+    // Rows are removed first: finishing a batch in flight caches profiles.
     await this.removeQueued((line) => {
       const row = getSafeJson<IClickhouseProfile>(line);
       const cutoff = row && cutoffByProfile.get(row.id);
@@ -129,6 +125,11 @@ export class ProfileBuffer extends BaseBuffer {
           convertClickhouseDateToJs(row.created_at) <= cutoff
       );
     });
+    await this.redis.del(
+      ...[...cutoffByProfile.keys()].map((profileId) =>
+        this.getProfileCacheKey({ projectId, profileId })
+      )
+    );
   }
 
   async add(profile: IClickhouseProfile, isFromEvent = false) {
@@ -252,19 +253,39 @@ export class ProfileBuffer extends BaseBuffer {
   }
 
   private async processBatch(): Promise<number> {
-    const lrangeStart = performance.now();
-    const rawProfiles = await this.redis.lrange(
-      this.redisKey,
-      0,
-      this.batchSize - 1
-    );
-    const lrangeMs = performance.now() - lrangeStart;
+    const ch = this.resolveCh();
+    let merged: IClickhouseProfile[] = [];
+    const { lines } = await this.commitBatch({
+      batchSize: this.batchSize,
+      chunkSize: this.chunkSize,
+      toRows: async (batch) => {
+        merged = await this.mergeBatch(batch);
+        return merged;
+      },
+      insert: (chunk) =>
+        ch.insert({
+          table: TABLE_NAMES.profiles,
+          values: chunk,
+          format: 'JSONEachRow',
+          clickhouse_settings: this.getClickhouseSettings(),
+        }),
+      // Cached only once stored: the next batch merges onto the cache. A retry
+      // merges onto it again, which changes nothing.
+      beforeCommit: (rejected) =>
+        this.cacheProfiles(merged.filter((profile) => !rejected.has(profile))),
+    });
+    return lines.length;
+  }
 
-    if (rawProfiles.length === 0) {
-      this.reportFlushStats({ rowsProcessed: 0, phases: { lrangeMs } });
-      return 0;
-    }
-
+  /**
+   * One row per profile: the batch's versions merged in order, onto what is
+   * cached or stored. A retry after a chunk landed may read that chunk's row
+   * back and send a block that is not byte-identical; `profiles` is a
+   * ReplacingMergeTree on (project_id, id), so the copy still collapses.
+   */
+  private async mergeBatch(
+    rawProfiles: string[]
+  ): Promise<IClickhouseProfile[]> {
     // Yields to the event loop periodically so concurrent add() calls and
     // BullMQ heartbeats progress: deepMergeObjects on nested `properties` is
     // the hottest CPU stage of any buffer. Narrow band: parse + deep merge
@@ -290,41 +311,10 @@ export class ProfileBuffer extends BaseBuffer {
     }
 
     const uniqueProfiles = Array.from(mergedInBatch.values());
-
-    const cacheKeys = uniqueProfiles.map((p) =>
-      this.getProfileCacheKey({ profileId: p.id, projectId: p.project_id })
-    );
-    const cacheResults = await this.redis.mget(...cacheKeys);
-
-    const existingByKey = new Map<string, IClickhouseProfile>();
-    const cacheMisses: IClickhouseProfile[] = [];
-    for (let i = 0; i < uniqueProfiles.length; i++) {
-      const uniqueProfile = uniqueProfiles[i];
-      if (uniqueProfile) {
-        const key = `${uniqueProfile.project_id}:${uniqueProfile.id}`;
-        const cached = cacheResults[i]
-          ? getSafeJson<IClickhouseProfile>(cacheResults[i]!)
-          : null;
-        if (cached) {
-          existingByKey.set(key, cached);
-        } else {
-          cacheMisses.push(uniqueProfile);
-        }
-      }
+    if (uniqueProfiles.length === 0) {
+      return [];
     }
-
-    // Fetch cache misses from ClickHouse in bounded chunks, timed apart from
-    // ch.insert because the fetch can dominate flush time.
-    let chFetchMs: number | undefined;
-    if (cacheMisses.length > 0) {
-      const chFetchStart = performance.now();
-      const clickhouseResults =
-        await this.batchFetchFromClickhouse(cacheMisses);
-      chFetchMs = performance.now() - chFetchStart;
-      for (const [key, profile] of clickhouseResults) {
-        existingByKey.set(key, profile);
-      }
-    }
+    const existingByKey = await this.fetchExisting(uniqueProfiles);
 
     // Final merge: in-batch profile + existing (cache or ClickHouse), same
     // band as the in-batch merge.
@@ -333,51 +323,73 @@ export class ProfileBuffer extends BaseBuffer {
       max: 1000,
     });
     const toInsert: IClickhouseProfile[] = [];
-    const multi = this.redis.multi();
-
     for (let i = 0; i < uniqueProfiles.length; i++) {
       const profile = uniqueProfiles[i]!;
       const key = `${profile.project_id}:${profile.id}`;
-      const merged = this.mergeProfiles(
-        existingByKey.get(key) ?? null,
-        profile
-      );
-      toInsert.push(merged);
-      multi.set(
-        this.getProfileCacheKey({
-          projectId: profile.project_id,
-          profileId: profile.id,
-        }),
-        JSON.stringify(merged),
-        'EX',
-        this.ttlInSeconds
+      toInsert.push(
+        this.mergeProfiles(existingByKey.get(key) ?? null, profile)
       );
       if ((i + 1) % finalYieldEvery === 0) {
         await this.yieldToEventLoop();
       }
     }
+    return toInsert;
+  }
 
-    const ch = this.resolveCh();
-    const chStart = performance.now();
-    await this.parallelLimit(this.chunks(toInsert, this.chunkSize), (chunk) =>
-      ch.insert({
-        table: TABLE_NAMES.profiles,
-        values: chunk,
-        format: 'JSONEachRow',
-        clickhouse_settings: this.getClickhouseSettings(),
-      })
+  /** Each profile's current version: the cache first, ClickHouse for misses. */
+  private async fetchExisting(
+    profiles: IClickhouseProfile[]
+  ): Promise<Map<string, IClickhouseProfile>> {
+    const cacheKeys = profiles.map((p) =>
+      this.getProfileCacheKey({ profileId: p.id, projectId: p.project_id })
     );
-    const chInsertMs = performance.now() - chStart;
+    const cacheResults = await this.redis.mget(...cacheKeys);
 
-    const trimStart = performance.now();
-    multi.ltrim(this.redisKey, rawProfiles.length, -1);
+    const existingByKey = new Map<string, IClickhouseProfile>();
+    const cacheMisses: IClickhouseProfile[] = [];
+    for (let i = 0; i < profiles.length; i++) {
+      const profile = profiles[i]!;
+      const cached = cacheResults[i]
+        ? getSafeJson<IClickhouseProfile>(cacheResults[i]!)
+        : null;
+      if (cached) {
+        existingByKey.set(`${profile.project_id}:${profile.id}`, cached);
+      } else {
+        cacheMisses.push(profile);
+      }
+    }
+
+    // Timed apart from ch.insert because the fetch can dominate flush time.
+    if (cacheMisses.length > 0) {
+      const chFetchStart = performance.now();
+      const clickhouseResults =
+        await this.batchFetchFromClickhouse(cacheMisses);
+      this.reportFlushStats({
+        phases: { chFetchMs: performance.now() - chFetchStart },
+      });
+      for (const [key, profile] of clickhouseResults) {
+        existingByKey.set(key, profile);
+      }
+    }
+    return existingByKey;
+  }
+
+  private async cacheProfiles(profiles: IClickhouseProfile[]): Promise<void> {
+    if (profiles.length === 0) {
+      return;
+    }
+    const multi = this.redis.multi();
+    for (const profile of profiles) {
+      multi.set(
+        this.getProfileCacheKey({
+          projectId: profile.project_id,
+          profileId: profile.id,
+        }),
+        JSON.stringify(profile),
+        'EX',
+        this.ttlInSeconds
+      );
+    }
     await multi.exec();
-    const trimMs = performance.now() - trimStart;
-
-    this.reportFlushStats({
-      rowsProcessed: rawProfiles.length,
-      phases: { lrangeMs, chFetchMs, chInsertMs, trimMs },
-    });
-    return rawProfiles.length;
   }
 }
