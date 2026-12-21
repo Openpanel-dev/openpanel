@@ -11,10 +11,13 @@ function wellFormedReplacer(_key: string, value: unknown): unknown {
     const cleaned: Record<string, unknown> = Object.create(null);
     for (const [key, nested] of Object.entries(value)) {
       const wellFormedKey = key.toWellFormed();
-      // A key that was already well formed wins over one cleaned into it.
-      const collidesWithRealKey =
-        wellFormedKey !== key && Object.hasOwn(value, wellFormedKey);
-      if (!collidesWithRealKey) {
+      // Two keys cannot share a name: a key already well formed wins, and
+      // among cleaned keys the first one does.
+      const wasCleaned = wellFormedKey !== key;
+      const isTaken =
+        Object.hasOwn(value, wellFormedKey) ||
+        Object.hasOwn(cleaned, wellFormedKey);
+      if (!(wasCleaned && isTaken)) {
         cleaned[wellFormedKey] = nested;
       }
     }

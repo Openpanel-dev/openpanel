@@ -32,6 +32,13 @@ describe('stringifyWellFormed', () => {
     });
   });
 
+  it('keeps the first of two malformed keys cleaned into the same text', () => {
+    const payload = JSON.parse('{"\\ud800":"first","\\udc00":"second"}');
+    expect(JSON.parse(stringifyWellFormed(payload))).toEqual({
+      '\uFFFD': 'first',
+    });
+  });
+
   it('keeps an own __proto__ property when it cleans the object', () => {
     const payload = JSON.parse('{"__proto__":{"a":1},"name":"\\ud800"}');
     expect(JSON.parse(stringifyWellFormed(payload))).toEqual(
