@@ -743,12 +743,11 @@ export async function ingestLegacyEvent(
     return { status: 'missing-project-id' };
   }
 
-  // An event with no name is not an event. Writing one with `name = ''` shows
-  // up in every picker and breakdown. The status stays 202 — this route has
-  // no body schema and the HTTP contract must not change — but nothing is
-  // written.
+  // An event with no name, or a malformed one (a lone surrogate, rejected by
+  // /track), is not an event. The status stays 202 — this route has no body
+  // schema and the HTTP contract must not change — but nothing is written.
   const name = (request.body as { name?: unknown } | null | undefined)?.name;
-  if (typeof name !== 'string' || name.trim() === '') {
+  if (typeof name !== 'string' || name.trim() === '' || !name.isWellFormed()) {
     return { status: 'ok' };
   }
 

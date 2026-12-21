@@ -187,6 +187,16 @@ describe('ingestLegacyEvent', () => {
     expect(payload.event.isTimestampFromThePast).toBe(false);
   });
 
+  it('writes nothing for a name with a lone surrogate, still reporting ok', async () => {
+    const outcome = await ingestLegacyEvent(
+      { ...makeRequest(), body: legacyBody({ name: JSON.parse('"\\ud800"') }) },
+      { buffers, produceIncomingEvent, deps: transportDeps }
+    );
+
+    expect(outcome.status).toBe('ok');
+    expect(produced).toHaveLength(0);
+  });
+
   it('refuses when the client carries no project', async () => {
     const outcome = await ingestLegacyEvent(makeRequest(null), {
       buffers,

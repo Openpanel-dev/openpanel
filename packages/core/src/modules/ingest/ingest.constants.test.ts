@@ -31,6 +31,15 @@ describe('zTrackHandlerPayload', () => {
         .success
     ).toBe(false);
   });
+
+  test('rejects an event name with a lone surrogate', () => {
+    const track = (name: string) =>
+      zTrackHandlerPayload.safeParse({ type: 'track', payload: { name } })
+        .success;
+    expect(track(JSON.parse('"\\ud800"'))).toBe(false);
+    expect(track('Signed up 🎉'.slice(0, 11))).toBe(false);
+    expect(track('Signed up 🎉')).toBe(true);
+  });
 });
 
 describe('zIdentifyPayload', () => {

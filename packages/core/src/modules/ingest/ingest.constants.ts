@@ -187,6 +187,11 @@ export function isBlockedEventName(name: string): boolean {
     return true;
   }
 
+  // A lone UTF-16 surrogate is never a real name, and ClickHouse rejects it.
+  if (!name.isWellFormed()) {
+    return true;
+  }
+
   const lower = name.toLowerCase();
   if (BLOCKED_SUBSTRINGS.some((blocked) => lower.includes(blocked))) {
     return true;

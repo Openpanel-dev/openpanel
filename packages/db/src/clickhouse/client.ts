@@ -287,6 +287,10 @@ const INSERT_DEFAULT_SETTINGS: ClickHouseSettings = {
   max_insert_block_size: '500000',
   max_http_get_redirects: '0',
   input_format_parallel_parsing: 1,
+  // A buffer inserts a whole batch at once: one client string with a lone
+  // UTF-16 surrogate would otherwise fail the batch on every retry and stall
+  // the queue behind it.
+  input_format_json_throw_on_bad_escape_sequence: 0,
   // Keep long-running inserts/queries from idling out at proxies by sending progress headers
   send_progress_in_http_headers: 1,
   http_headers_progress_interval_ms: '50000',
