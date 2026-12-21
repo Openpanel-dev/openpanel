@@ -188,6 +188,23 @@ export function createProfileDeletionService(
     });
   }
 
+  /**
+   * A done request no longer knows the person, so only an open one is found.
+   * A pending one wins: its cut-off is taken before the lock, so it can be
+   * older than a hidden one that overtook it.
+   */
+  async function findOpen(
+    projectId: string,
+    profileId: string
+  ): Promise<ProfileDeletionView | null> {
+    const open = await deps.db.profileDeletion.findMany({
+      where: { projectId, profileId, status: { in: ['pending', 'hidden'] } },
+      orderBy: { requestedAt: 'desc' },
+      select: VIEW_FIELDS,
+    });
+    return open.find(({ status }) => status === 'pending') ?? open[0] ?? null;
+  }
+
   /** One worker, one project at a time: every delete visits a whole table. */
   async function runDue(): Promise<void> {
     await whileLeased(async () => {
@@ -742,7 +759,7 @@ export function createProfileDeletionService(
     });
   }
 
-  return { request, get, runDue, purgeDeletedRows };
+  return { request, get, findOpen, runDue, purgeDeletedRows };
 }
 
 function sessionCutoffs(

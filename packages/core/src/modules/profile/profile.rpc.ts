@@ -19,6 +19,7 @@ import {
   getProfilePropertyNames,
   getProfileValues,
 } from './profile.service';
+import { zProfileDeletionRef } from './profile-deletion.constants';
 import { PROFILE_VALUE_COLUMNS } from './src/sql';
 
 const DEFAULT_LIST_TAKE = 50;
@@ -183,6 +184,36 @@ export const profileRouter = createTRPCRouter({
         ...input,
         ...getChartStartEndDate(input, timezone),
       });
+    }),
+
+  requestDeletion: protectedProcedure
+    .input(zProfileDeletionRef)
+    .mutation(async ({ input, ctx }) => {
+      await ctx.services.auth.requireProjectAdmin({
+        userId: ctx.session.userId,
+        projectId: input.projectId,
+        message: 'Only organization admins can delete profiles',
+      });
+
+      return ctx.services.profileDeletion.request(
+        input.projectId,
+        input.profileId
+      );
+    }),
+
+  openDeletion: protectedProcedure
+    .input(zProfileRef)
+    .query(async ({ input, ctx }) => {
+      await ctx.services.auth.requireProjectAccess({
+        userId: ctx.session.userId,
+        projectId: input.projectId,
+        level: 'read',
+      });
+
+      return ctx.services.profileDeletion.findOpen(
+        input.projectId,
+        input.profileId
+      );
     }),
 
   values: protectedProcedure
