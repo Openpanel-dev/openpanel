@@ -30,6 +30,7 @@ import {
   type ResolvedProducerTuning,
   resolveProducerTuning,
 } from './producer-tuning';
+import { stringifyWellFormed } from './well-formed-json';
 
 export type { Admin, EachBatchPayload, KafkaMessage } from 'kafkajs';
 
@@ -215,7 +216,7 @@ export const produceIncomingEvent = async (
 ): Promise<void> => {
   const message: OutgoingMessage = {
     key: Buffer.from(partitionKey),
-    value: Buffer.from(JSON.stringify(payload)),
+    value: Buffer.from(stringifyWellFormed(payload)),
   };
   const tuning = resolveProducerTuning(config.kafka);
   if (!tuning.batchingEnabled) {
