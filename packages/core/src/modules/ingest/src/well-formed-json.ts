@@ -7,7 +7,8 @@ function wellFormedReplacer(_key: string, value: unknown): unknown {
     return value.toWellFormed();
   }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const cleaned: Record<string, unknown> = {};
+    // Null prototype, so an own `__proto__` key stays a plain property.
+    const cleaned: Record<string, unknown> = Object.create(null);
     for (const [key, nested] of Object.entries(value)) {
       const wellFormedKey = key.toWellFormed();
       // A key that was already well formed wins over one cleaned into it.

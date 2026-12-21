@@ -32,6 +32,13 @@ describe('stringifyWellFormed', () => {
     });
   });
 
+  it('keeps an own __proto__ property when it cleans the object', () => {
+    const payload = JSON.parse('{"__proto__":{"a":1},"name":"\\ud800"}');
+    expect(JSON.parse(stringifyWellFormed(payload))).toEqual(
+      JSON.parse('{"__proto__":{"a":1},"name":"\uFFFD"}')
+    );
+  });
+
   it('keeps complete emoji and ordinary payloads byte for byte', () => {
     const payload = { name: 'Signed up 🎉', properties: { count: 2 } };
     expect(stringifyWellFormed(payload)).toBe(JSON.stringify(payload));
