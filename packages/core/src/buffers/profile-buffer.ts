@@ -255,7 +255,7 @@ export class ProfileBuffer extends BaseBuffer {
   private async processBatch(): Promise<number> {
     const ch = this.resolveCh();
     let merged: IClickhouseProfile[] = [];
-    const lines = await this.commitBatch({
+    const { lines } = await this.commitBatch({
       batchSize: this.batchSize,
       chunkSize: this.chunkSize,
       toRows: async (batch) => {
@@ -271,7 +271,8 @@ export class ProfileBuffer extends BaseBuffer {
         }),
       // Cached only once stored: the next batch merges onto the cache. A retry
       // merges onto it again, which changes nothing.
-      beforeCommit: () => this.cacheProfiles(merged),
+      beforeCommit: (rejected) =>
+        this.cacheProfiles(merged.filter((profile) => !rejected.has(profile))),
     });
     return lines.length;
   }

@@ -87,6 +87,9 @@ function pickUtm(
   return v ? String(v) : '';
 }
 
+/** A batch keeps the squash setting it started with, as its chunks depend on it. */
+const SQUASH_TRANSFORM = 'squash';
+
 // Large enough that a busy session's versions share a batch and squash.
 const DEFAULT_BATCH_SIZE = 10_000;
 
@@ -553,10 +556,12 @@ export class SessionBuffer extends BaseBuffer {
   /** Inserts and trims one batch from the head of the list; returns its size. */
   private async processBatch(): Promise<number> {
     const ch = this.resolveCh();
-    const lines = await this.commitBatch({
+    const { lines } = await this.commitBatch({
       batchSize: this.batchSize,
       chunkSize: this.chunkSize,
-      toRows: (batch) => this.toSessionRows(batch),
+      transform: this.squashEnabled ? SQUASH_TRANSFORM : 'unsquashed',
+      toRows: (batch, transform) =>
+        this.toSessionRows(batch, transform === SQUASH_TRANSFORM),
       // Chunks may land in any order: VersionedCollapsingMergeTree collapses
       // by (sign, version), not by insert order.
       insert: (chunk) =>
@@ -570,7 +575,10 @@ export class SessionBuffer extends BaseBuffer {
   }
 
   /** Same lines, same rows in the same order: a retried chunk must match. */
-  private toSessionRows(lines: string[]): IClickhouseSession[] {
+  private toSessionRows(
+    lines: string[],
+    isSquashed: boolean
+  ): IClickhouseSession[] {
     const parsed: IClickhouseSession[] = [];
     for (const line of lines) {
       const session = getSafeJson<IClickhouseSession>(line);
@@ -588,7 +596,7 @@ export class SessionBuffer extends BaseBuffer {
     // per version to insert only the boundary rows.
     //
     // Set SESSION_BUFFER_SQUASH=false to disable as a safety hatch.
-    return this.squashEnabled ? this.squashSessionsByVersion(parsed) : parsed;
+    return isSquashed ? this.squashSessionsByVersion(parsed) : parsed;
   }
 
   protected getRedisListKey(): string {

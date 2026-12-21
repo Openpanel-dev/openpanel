@@ -7,7 +7,7 @@
 // run again from the start, and looks before it deletes.
 
 import type { ProfileDeletion } from '@openpanel/db/src/prisma-client';
-import { generateSecureId } from '@openpanel/shared';
+import { generateSecureId, getSafeJson } from '@openpanel/shared';
 import {
   extendLockScript,
   releaseLockScript,
@@ -40,6 +40,9 @@ import {
   readRows,
   type StorageTable,
 } from './src/deletion-storage';
+
+/** Where a queued row names a person or one of their sessions. */
+const PERSON_FIELDS = ['id', 'profile_id', 'session_id'] as const;
 
 /** From the first pass, which can itself come days after the request. */
 const SECOND_PASS_DELAY_MS = 24 * 60 * 60 * 1000;
@@ -395,6 +398,7 @@ export function createProfileDeletionService(
       }
     }
     await deleteNotifications(projectId, profiles, cutoffs);
+    await deleteDeadLetters(projectId, profiles, cutoffs);
 
     await finish(pass, requests);
   }
@@ -452,6 +456,34 @@ export function createProfileDeletionService(
     const { clickhouseClustered, buffers } = deps.config;
     if (clickhouseClustered || buffers.asyncInserts) {
       await new Promise((resolve) => setTimeout(resolve, INSERT_SETTLE_MS));
+    }
+  }
+
+  /**
+   * Rows ClickHouse refused wait in each buffer's dead-letter list. Every one
+   * that names a deleted person or session goes, whatever its time: they are
+   * kept for diagnosis only.
+   */
+  async function deleteDeadLetters(
+    projectId: string,
+    profiles: CutoffById,
+    sessions: CutoffById
+  ): Promise<void> {
+    const ids = [...profiles.keys(), ...sessions.keys()];
+    const isDeleted = (row: string) => {
+      const parsed = getSafeJson<Record<string, unknown>>(row);
+      if (!parsed) {
+        return ids.some((id) => row.includes(JSON.stringify(id)));
+      }
+      const isOtherProject = parsed.project_id !== projectId;
+      return (
+        !isOtherProject &&
+        PERSON_FIELDS.some((field) => ids.includes(String(parsed[field])))
+      );
+    };
+    const { event, profile, session, aiEvent, replay } = deps.buffers;
+    for (const buffer of [event, profile, session, aiEvent, replay]) {
+      await buffer.removeDeadLetters(isDeleted);
     }
   }
 

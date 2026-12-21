@@ -496,6 +496,28 @@ describe('profile deletion', () => {
   );
 
   it(
+    'removes the rows ClickHouse refused that name the person',
+    async () => {
+      const deadLetterKey = 'event_buffer:queue:dead';
+      const deadLetter = (profileId: string) =>
+        JSON.stringify({
+          row: JSON.stringify({ project_id: projectId, profile_id: profileId }),
+          error: 'Cannot parse escape sequence',
+          at: now.toISOString(),
+        });
+      await deps.redis.rpush(deadLetterKey, deadLetter(GONE), deadLetter(KEPT));
+
+      await service().request(projectId, GONE);
+      await service().runDue();
+
+      expect(await deps.redis.lrange(deadLetterKey, 0, -1)).toEqual([
+        deadLetter(KEPT),
+      ]);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  it(
     'removes late rows a day later and keeps what a returning person sent',
     async () => {
       await seedSharedDevice();

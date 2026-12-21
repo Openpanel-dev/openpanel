@@ -168,7 +168,7 @@ export class GroupBuffer extends BaseBuffer {
   private async processBatch(): Promise<number> {
     const ch = this.resolveCh();
     // Raw passthrough: each Redis entry is already a JSONEachRow line.
-    const lines = await this.commitBatch({
+    const { lines } = await this.commitBatch({
       batchSize: this.batchSize,
       chunkSize: this.chunkSize,
       insert: (chunk) =>

@@ -394,7 +394,7 @@ export class EventBuffer extends BaseBuffer {
     // The queued lines are already JSONEachRow, and the client's custom
     // `json.stringify` (CLICKHOUSE_OPTIONS) passes strings through unchanged,
     // so the bytes go from Redis to the CH HTTP body without a parse.
-    const lines = await this.commitBatch({
+    const { lines, rejected } = await this.commitBatch({
       batchSize: this.batchSize,
       chunkSize: this.chunkSize,
       insert: (chunk) =>
@@ -405,18 +405,23 @@ export class EventBuffer extends BaseBuffer {
           clickhouse_settings: this.getClickhouseSettings(),
         }),
     });
-    await this.publishBatchCounts(lines);
+    await this.publishBatchCounts(lines, rejected);
     return lines.length;
   }
 
-  private async publishBatchCounts(lines: string[]): Promise<void> {
+  /** Rejected lines were not stored, so they are not new events. */
+  private async publishBatchCounts(
+    lines: string[],
+    rejected: ReadonlySet<string>
+  ): Promise<void> {
     const countByProject = new Map<string, number>();
     const yieldEvery = this.getYieldInterval(lines.length, {
       min: 1000,
       max: 5000,
     });
     for (let i = 0; i < lines.length; i++) {
-      const projectId = extractProjectId(lines[i]!);
+      const line = lines[i]!;
+      const projectId = rejected.has(line) ? null : extractProjectId(line);
       if (projectId) {
         countByProject.set(projectId, (countByProject.get(projectId) ?? 0) + 1);
       }

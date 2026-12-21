@@ -200,26 +200,31 @@ describe.each(cases)('$name buffer retry', (testCase) => {
   });
 });
 
+const sessionRows = (from: number, count: number) =>
+  Array.from({ length: count }, (_, index) => cases[0]!.row(from + index));
+
+/** Fails the first insert whose first row is `row`. */
+const failingOn = (row: Record<string, unknown>) =>
+  recordingClient(() => `{"id":${JSON.stringify(row.id)},`);
+
 describe('a row removed while a batch is in flight', () => {
   const listKey = 'session-buffer';
   beforeEach(() => clear(listKey));
 
-  it('finishes the batch first, so no stored chunk is shifted', async () => {
-    const queued = Array.from({ length: QUEUED_ROWS }, (_, index) =>
-      cases[0]!.row(index)
-    );
-    const { client, stored } = recordingClient(() =>
-      JSON.stringify(queued[CHUNK_SIZE]).slice(0, 20)
-    );
+  it('stores only that batch first; newer rows stay queued until removed', async () => {
+    // A full batch: a drain would go on to the next one.
+    const queued = sessionRows(0, BATCH_SIZE);
+    const { client, stored } = failingOn(queued[CHUNK_SIZE]!);
     const buffer = new SessionBuffer(bufferDepsWithCh(client, sizedConfig()));
     await enqueue(listKey, queued);
     await buffer.tryFlush();
-    expect(await buffer.getInflightBatch()).not.toBeNull();
+    const arriving = sessionRows(QUEUED_ROWS, ARRIVING_ROWS);
+    await enqueue(listKey, arriving);
 
     await buffer.whileFlushPaused(() =>
       buffer.removeQueuedSessions(
         'p1',
-        new Map([['session-3', new Date('2027-01-01')]])
+        new Map([[String(arriving[0]!.id), new Date('2027-01-01')]])
       )
     );
 
@@ -227,6 +232,139 @@ describe('a row removed while a batch is in flight', () => {
     expect(storedIds(stored).toSorted()).toEqual(
       queued.map((row) => String(row.id)).toSorted()
     );
+    expect(await buffer.getBufferSize()).toBe(ARRIVING_ROWS - 1);
+    await clear(listKey);
+  });
+});
+
+describe('a batch in flight', () => {
+  const listKey = 'session-buffer';
+  beforeEach(() => clear(listKey));
+
+  it('is dropped, not resumed, once something else trimmed the head', async () => {
+    const queued = sessionRows(0, QUEUED_ROWS);
+    const { client, stored } = failingOn(queued[CHUNK_SIZE]!);
+    const buffer = new SessionBuffer(bufferDepsWithCh(client, sizedConfig()));
+    await enqueue(listKey, queued);
+    await buffer.tryFlush();
+    // A worker of the previous release stores and trims the head its own way.
+    await redis.ltrim(listKey, QUEUED_ROWS, -1);
+    const next = sessionRows(QUEUED_ROWS, QUEUED_ROWS);
+    await enqueue(listKey, next);
+    stored.length = 0;
+
+    await buffer.tryFlush();
+
+    expect(storedIds(stored).toSorted()).toEqual(
+      next.map((row) => String(row.id)).toSorted()
+    );
+    await clear(listKey);
+  });
+
+  it('is retried with the squash setting it started with', async () => {
+    // A version and its cancelling row squash away, so the chunks differ.
+    const queued = [
+      { ...cases[0]!.row(0), version: 1 },
+      { ...cases[0]!.row(0), version: 1, sign: -1 },
+      { ...cases[0]!.row(0), version: 2 },
+      ...sessionRows(1, QUEUED_ROWS - 3),
+    ];
+    const { client, stored } = failingOn(queued[CHUNK_SIZE]!);
+    const unsquashed = sizedConfig();
+    unsquashed.buffers.session.squash = false;
+    await enqueue(listKey, queued);
+    await new SessionBuffer(bufferDepsWithCh(client, unsquashed)).tryFlush();
+
+    const restarted = new SessionBuffer(
+      bufferDepsWithCh(client, sizedConfig())
+    );
+    await restarted.tryFlush();
+
+    expect(storedIds(stored).toSorted()).toEqual(
+      queued.map((row) => String(row.id)).toSorted()
+    );
+    expect(await restarted.getBufferSize()).toBe(0);
+    await clear(listKey);
+  });
+});
+
+describe('rows ClickHouse rejects', () => {
+  const listKey = 'ai-event-buffer';
+  beforeEach(() => clear(listKey));
+
+  /** Rejects any block holding a row whose id starts with `bad-`. */
+  function rejectingClient() {
+    const stored: string[] = [];
+    const client = {
+      async insert(options: { values: unknown }) {
+        const lines = await serialize(options.values);
+        if (lines.some((line) => line.includes('"id":"bad-'))) {
+          throw Object.assign(new Error('Cannot parse escape sequence'), {
+            code: '25',
+          });
+        }
+        stored.push(lines.join('\n'));
+      },
+    };
+    return { client, stored };
+  }
+
+  it('keeps what a bisect stored when it gives up, and does not store it again', async () => {
+    // More rejected rows than one chunk may set aside.
+    const chunkSize = 30;
+    const rows = Array.from({ length: chunkSize }, (_, index) => ({
+      id: index % 2 === 0 ? `bad-${index}` : `ai-${index}`,
+      project_id: 'p1',
+    }));
+    const config = sizedConfig();
+    config.buffers.aiEvent = { batchSize: BATCH_SIZE, chunkSize };
+    const { client, stored } = rejectingClient();
+    const buffer = new AiEventBuffer(bufferDepsWithCh(client, config));
+    await enqueue(listKey, rows);
+
+    await buffer.tryFlush();
+    const afterFirst = storedIds(stored).length;
+    await buffer.tryFlush();
+
+    expect(afterFirst).toBeGreaterThan(0);
+    expect(storedIds(stored)).toHaveLength(afterFirst);
+    expect(await buffer.getDeadLetterCount()).toBe(0);
+    expect(await buffer.getBufferSize()).toBe(rows.length);
+    await clear(listKey);
+  });
+
+  it('keeps the chunk queued when its rows cannot be set aside', async () => {
+    const rows = [
+      { id: 'bad-0', project_id: 'p1' },
+      { id: 'ai-1', project_id: 'p1' },
+    ];
+    const { client } = rejectingClient();
+    const buffer = new AiEventBuffer(bufferDepsWithCh(client, sizedConfig()));
+    await enqueue(listKey, rows);
+    await redis.set(`${listKey}:dead`, 'not a list');
+
+    await buffer.tryFlush();
+
+    expect(await buffer.getBufferSize()).toBe(rows.length);
+    await clear(listKey);
+  });
+
+  it('drops the dead letters an erasure names', async () => {
+    const rows = [
+      { id: 'bad-0', project_id: 'p1', profile_id: 'erased' },
+      { id: 'bad-1', project_id: 'p1', profile_id: 'kept' },
+    ];
+    const { client } = rejectingClient();
+    const buffer = new AiEventBuffer(bufferDepsWithCh(client, sizedConfig()));
+    await enqueue(listKey, rows);
+    await buffer.tryFlush();
+    expect(await buffer.getDeadLetterCount()).toBe(2);
+
+    await buffer.removeDeadLetters((row) => row.includes('"erased"'));
+
+    const [kept] = await redis.lrange(`${listKey}:dead`, 0, -1);
+    expect(await buffer.getDeadLetterCount()).toBe(1);
+    expect(kept).toContain('kept');
     await clear(listKey);
   });
 });

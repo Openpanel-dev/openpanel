@@ -48,7 +48,7 @@ export class AiEventBuffer extends BaseBuffer {
 
   private async processBatch(): Promise<number> {
     const ch = this.resolveCh();
-    const lines = await this.commitBatch({
+    const { lines } = await this.commitBatch({
       batchSize: this.batchSize,
       chunkSize: this.chunkSize,
       insert: (chunk) =>
