@@ -457,6 +457,44 @@ describe('rows ClickHouse rejects', () => {
     await clear(listKey);
   });
 
+  it('forgets a rejection once a later run stores the row', async () => {
+    const rows = [
+      { id: 'bad-0', project_id: 'p1' },
+      { id: 'ai-1', project_id: 'p1' },
+      { id: 'ai-2', project_id: 'p1' },
+    ];
+    const config = sizedConfig();
+    config.buffers.aiEvent = { batchSize: BATCH_SIZE, chunkSize: 2 };
+    const { client, state } = rejectingClient();
+    let failuresLeft = 2;
+    const flaky = {
+      async insert(options: { values: unknown }) {
+        const lines = await serialize(options.values);
+        if (lines[0]?.includes('"ai-2"') && failuresLeft > 0) {
+          failuresLeft -= 1;
+          throw Object.assign(new Error('socket hang up'), {
+            code: 'ECONNRESET',
+          });
+        }
+        await client.insert({ values: lines });
+      },
+    };
+    const buffer = new AiEventBuffer(bufferDepsWithCh(flaky, config));
+    await enqueue(listKey, rows);
+    await buffer.tryFlush();
+    // As if the worker died between setting the row aside and marking chunk 0.
+    await redis.hdel(`${listKey}:inflight`, 'done:0');
+
+    // The refusal clears; chunk 1 still fails, so the batch stays in flight.
+    state.isRejecting = false;
+    await buffer.tryFlush();
+
+    const inflight = await buffer.getInflightBatch();
+    expect(inflight?.done.has('done:0')).toBe(true);
+    expect(inflight?.done.has('rejected:0')).toBe(false);
+    await clear(listKey);
+  });
+
   it('keeps a rejected row for a limited time only', async () => {
     const expired = JSON.stringify({ row: '{}', atMs: 1 });
     await redis.rpush(`${listKey}:dead`, expired);
@@ -487,6 +525,7 @@ describe('rows ClickHouse rejects', () => {
 
     expect(await buffer.getBufferSize()).toBe(rows.length);
     const inflight = await buffer.getInflightBatch();
+    expect(inflight).not.toBeNull();
     expect([...(inflight?.done ?? [])]).not.toContain('rejected:0');
     await clear(listKey);
   });

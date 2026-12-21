@@ -154,3 +154,18 @@ end
 redis.call("expire", KEYS[3], ARGV[5])
 return 1
 `);
+
+/**
+ * KEYS: a batch's in-flight hash. ARGV: the batch id, the chunk's done field,
+ * then the rejection marks a run left that this run stored. Returns -1 and
+ * writes nothing once the batch was committed.
+ */
+export const completeChunkScript = defineRedisScript(`
+if redis.call("hget", KEYS[1], "id") ~= ARGV[1] then
+  return -1
+end
+for i = 3, #ARGV do
+  redis.call("hdel", KEYS[1], ARGV[i])
+end
+return redis.call("hset", KEYS[1], ARGV[2], 1)
+`);

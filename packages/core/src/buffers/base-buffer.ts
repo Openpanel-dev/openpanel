@@ -10,6 +10,7 @@ import type { ServiceDeps } from '../services';
 import { isRowDataError } from './insert-errors';
 import {
   commitBatchScript,
+  completeChunkScript,
   dropBatchScript,
   extendLockScript,
   markDoneScript,
@@ -561,7 +562,7 @@ export class BaseBuffer {
       for (const { row } of chunk.rejected) {
         rejected.add(row as Row);
       }
-      await this.markDone(batch.id, `done:${chunkIndex}`);
+      await this.completeChunk(chunk);
     });
     const chInsertMs = performance.now() - chStart;
 
@@ -707,6 +708,30 @@ export class BaseBuffer {
       return batch ? this.describeInflight(batch) : undefined;
     } catch {
       return undefined;
+    }
+  }
+
+  /** Marks a chunk done and drops rejection marks of rows this run stored. */
+  private async completeChunk<Row>(chunk: ChunkInsert<Row>): Promise<void> {
+    const { batch, chunkIndex } = chunk;
+    const first = chunkIndex * batch.chunkSize;
+    const stillRejected = new Set(
+      chunk.rejected.map(({ index }) => `rejected:${index}`)
+    );
+    const stored = [...batch.done].filter((field) => {
+      if (!field.startsWith('rejected:') || stillRejected.has(field)) {
+        return false;
+      }
+      const index = Number(field.slice('rejected:'.length));
+      return index >= first && index < first + batch.chunkSize;
+    });
+    const completed = await completeChunkScript(
+      getRedisCache(),
+      [this.inflightKey],
+      [batch.id, `done:${chunkIndex}`, ...stored]
+    );
+    if (completed === -1) {
+      throw new Error(`${this.name}: batch ${batch.id} is no longer in flight`);
     }
   }
 
