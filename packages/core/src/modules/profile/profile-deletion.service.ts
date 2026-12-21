@@ -116,9 +116,6 @@ interface Run {
 /** A pass only moves a request on from here, so a stale run cannot undo one. */
 const STATUS_BEFORE = { first: 'pending', second: 'hidden' } as const;
 
-/** Most urgent first. */
-const OPEN_STATUSES = ['pending', 'hidden'] as const;
-
 const VIEW_FIELDS = {
   id: true,
   status: true,
@@ -200,17 +197,12 @@ export function createProfileDeletionService(
     projectId: string,
     profileId: string
   ): Promise<ProfileDeletionView | null> {
-    for (const status of OPEN_STATUSES) {
-      const found = await deps.db.profileDeletion.findFirst({
-        where: { projectId, profileId, status },
-        orderBy: { requestedAt: 'desc' },
-        select: VIEW_FIELDS,
-      });
-      if (found) {
-        return found;
-      }
-    }
-    return null;
+    const open = await deps.db.profileDeletion.findMany({
+      where: { projectId, profileId, status: { in: ['pending', 'hidden'] } },
+      orderBy: { requestedAt: 'desc' },
+      select: VIEW_FIELDS,
+    });
+    return open.find(({ status }) => status === 'pending') ?? open[0] ?? null;
   }
 
   /** One worker, one project at a time: every delete visits a whole table. */
