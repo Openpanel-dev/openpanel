@@ -22,13 +22,11 @@ mock.module('rrweb', () => ({
 }));
 
 const { startReplayRecorder, stopReplayRecorder } = await import('./recorder');
-const { PLACEHOLDER_IMAGE_DATA_URI, trackBodyBytes } = await import(
-  './oversize'
-);
+const { PLACEHOLDER_IMAGE_DATA_URI } = await import('./oversize');
 
 const FULL_SNAPSHOT = 2;
 const META = 4;
-const CHUNK_CAP_BYTES = 1_048_576;
+const TRACK_BODY_LIMIT_BYTES = 1_048_576;
 
 function fullSnapshotWithImage(base64Length: number): eventWithTime {
   return {
@@ -86,7 +84,9 @@ describe('startReplayRecorder', () => {
       chunk.payload.includes(`"type":${FULL_SNAPSHOT}`)
     );
     expect(snapshotChunk?.is_full_snapshot).toBe(true);
-    expect(snapshotChunk?.payload.length).toBeLessThanOrEqual(CHUNK_CAP_BYTES);
+    expect(snapshotChunk?.payload.length).toBeLessThanOrEqual(
+      TRACK_BODY_LIMIT_BYTES
+    );
     const [snapshot] = JSON.parse(snapshotChunk?.payload ?? '[]');
     expect(snapshot.data.node.attributes.src).toBe(PLACEHOLDER_IMAGE_DATA_URI);
   });
@@ -100,7 +100,7 @@ describe('startReplayRecorder', () => {
       {
         type: FULL_SNAPSHOT,
         timestamp: 2,
-        data: { title: 'x'.repeat(CHUNK_CAP_BYTES) },
+        data: { title: 'x'.repeat(TRACK_BODY_LIMIT_BYTES) },
       } as unknown as eventWithTime,
       true
     );
@@ -111,7 +111,7 @@ describe('startReplayRecorder', () => {
   });
 
   test('splits a chunk that fits raw but not once escaped in the /track body', () => {
-    const chunks: { payload: string }[] = [];
+    const chunks: object[] = [];
     startReplayRecorder({}, (chunk) => chunks.push(chunk));
 
     emit(quoteHeavyMutation(1));
@@ -122,12 +122,11 @@ describe('startReplayRecorder', () => {
       quoteHeavyMutation(1),
       quoteHeavyMutation(2),
     ]).length;
-    expect(rawLength).toBeLessThan(CHUNK_CAP_BYTES);
+    expect(rawLength).toBeLessThan(TRACK_BODY_LIMIT_BYTES);
     expect(chunks).toHaveLength(2);
     for (const chunk of chunks) {
-      expect(trackBodyBytes(chunk.payload)).toBeLessThanOrEqual(
-        CHUNK_CAP_BYTES
-      );
+      const body = JSON.stringify({ type: 'replay', payload: chunk });
+      expect(body.length).toBeLessThanOrEqual(TRACK_BODY_LIMIT_BYTES);
     }
   });
 });

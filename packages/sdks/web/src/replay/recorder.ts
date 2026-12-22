@@ -1,6 +1,6 @@
 import type { eventWithTime } from 'rrweb';
 import { record } from 'rrweb';
-import { fitOversizedEventPayload, trackBodyBytes } from './oversize';
+import { fitOversizedEventPayload } from './oversize';
 
 export type ReplayRecorderConfig = {
   maskAllInputs?: boolean;
@@ -25,6 +25,14 @@ export type ReplayChunkPayload = {
 
 let stopRecording: (() => void) | null = null;
 
+// `/track` refuses a body over the Kafka message size (1 MiB by default), not
+// ingest's 2 MB schema maximum. The payload travels inside that body as a JSON
+// string, escaped once more: at most 26% larger on production chunks.
+const TRACK_BODY_LIMIT_BYTES = 1_048_576;
+const ESCAPING_HEADROOM_BYTES = 256 * 1024;
+const DEFAULT_MAX_PAYLOAD_BYTES =
+  TRACK_BODY_LIMIT_BYTES - ESCAPING_HEADROOM_BYTES;
+
 // rrweb's EventType.FullSnapshot. A literal, so this module needs only
 // `record` from rrweb at runtime.
 const FULL_SNAPSHOT_EVENT_TYPE = 2;
@@ -48,7 +56,7 @@ export function startReplayRecorder(
 
   const maxEventsPerChunk = config.maxEventsPerChunk ?? 200;
   const flushIntervalMs = config.flushIntervalMs ?? 10_000;
-  const maxPayloadBytes = config.maxPayloadBytes ?? 1_048_576; // 1MB
+  const maxPayloadBytes = config.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
 
   let buffer: eventWithTime[] = [];
   let chunkIndex = 0;
@@ -60,7 +68,7 @@ export function startReplayRecorder(
     }
 
     let payloadJson = JSON.stringify(buffer);
-    const payloadBytes = trackBodyBytes(payloadJson);
+    const payloadBytes = new TextEncoder().encode(payloadJson).length;
 
     if (payloadBytes > maxPayloadBytes) {
       if (buffer.length > 1) {

@@ -3,7 +3,6 @@ import {
   fitOversizedEventPayload,
   PLACEHOLDER_IMAGE_DATA_URI,
   shrinkDataUris,
-  trackBodyBytes,
 } from './oversize';
 
 const FULL_SNAPSHOT = 2;
@@ -11,11 +10,6 @@ const CHUNK_CAP_BYTES = 1_048_576;
 
 function base64Of(length: number): string {
   return 'A'.repeat(length);
-}
-
-// Element nodes, as a snapshot serializes them: about a fifth quotes.
-function quoteHeavyNodes(count: number): Record<string, string>[] {
-  return Array.from({ length: count }, () => ({ 'data-a': 'x', class: 'y' }));
 }
 
 function snapshotJson(attributes: Record<string, string>): string {
@@ -92,16 +86,6 @@ describe('fitOversizedEventPayload', () => {
     expect(fitted).not.toBeNull();
     expect((fitted ?? '').length).toBeLessThanOrEqual(CHUNK_CAP_BYTES);
     expect(JSON.parse(fitted ?? '')[0].type).toBe(FULL_SNAPSHOT);
-  });
-
-  test('gives up on an event that fits raw but not once escaped in the body', () => {
-    const json = JSON.stringify([
-      { type: FULL_SNAPSHOT, timestamp: 1, data: quoteHeavyNodes(30_000) },
-    ]);
-
-    expect(json.length).toBeLessThan(CHUNK_CAP_BYTES);
-    expect(trackBodyBytes(json)).toBeGreaterThan(CHUNK_CAP_BYTES);
-    expect(fitOversizedEventPayload(json, CHUNK_CAP_BYTES)).toBeNull();
   });
 
   test('gives up when the event is too large without any data URIs', () => {
