@@ -1,5 +1,6 @@
 import type { eventWithTime } from 'rrweb';
 import { record } from 'rrweb';
+import { fitOversizedEventPayload } from './oversize';
 
 export type ReplayRecorderConfig = {
   maskAllInputs?: boolean;
@@ -40,6 +41,22 @@ let flushRecording: (() => void) | null = null;
 // still loading), and takeFullSnapshot() throws until it does.
 let hasStartedRecording = false;
 
+// `/track` refuses a body over the Kafka message size (1 MiB by default), not
+// ingest's 2 MB schema maximum. The payload travels inside that body as a JSON
+// string, escaped once more: at most 26% larger on production chunks.
+const TRACK_BODY_LIMIT_BYTES = 1_048_576;
+const ESCAPING_HEADROOM_BYTES = 256 * 1024;
+const DEFAULT_MAX_PAYLOAD_BYTES =
+  TRACK_BODY_LIMIT_BYTES - ESCAPING_HEADROOM_BYTES;
+
+// rrweb's EventType.FullSnapshot. A literal, so this module needs only
+// `record` from rrweb at runtime.
+const FULL_SNAPSHOT_EVENT_TYPE = 2;
+
+function containsFullSnapshot(events: eventWithTime[]): boolean {
+  return events.some((event) => event.type === FULL_SNAPSHOT_EVENT_TYPE);
+}
+
 export function startReplayRecorder(
   config: ReplayRecorderConfig,
   sendChunk: (payload: ReplayChunkPayload) => void
@@ -57,7 +74,7 @@ export function startReplayRecorder(
   const flushIntervalMs = config.flushIntervalMs ?? 10_000;
   const fullSnapshotIntervalMs =
     config.fullSnapshotIntervalMs ?? DEFAULT_FULL_SNAPSHOT_INTERVAL_MS;
-  const maxPayloadBytes = config.maxPayloadBytes ?? 1_048_576; // 1MB
+  const maxPayloadBytes = config.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
 
   let buffer: eventWithTime[] = [];
   let chunkIndex = 0;
@@ -68,7 +85,7 @@ export function startReplayRecorder(
       return;
     }
 
-    const payloadJson = JSON.stringify(buffer);
+    let payloadJson = JSON.stringify(buffer);
     const payloadBytes = new TextEncoder().encode(payloadJson).length;
 
     if (payloadBytes > maxPayloadBytes) {
@@ -76,17 +93,22 @@ export function startReplayRecorder(
         const mid = Math.floor(buffer.length / 2);
         const firstHalf = buffer.slice(0, mid);
         const secondHalf = buffer.slice(mid);
-        const firstHasFullSnapshot =
-          isFullSnapshot && firstHalf.some((e) => e.type === 2);
         buffer = firstHalf;
-        flush(firstHasFullSnapshot);
+        flush(isFullSnapshot && containsFullSnapshot(firstHalf));
         buffer = secondHalf;
-        flush(false);
+        flush(isFullSnapshot && containsFullSnapshot(secondHalf));
         return;
       }
-      // Single event exceeds limit — drop it to avoid server rejection
-      buffer = [];
-      return;
+      const fitted = fitOversizedEventPayload(payloadJson, maxPayloadBytes);
+      if (!fitted) {
+        console.warn(
+          '[ReplayRecorder] dropping an event too large to send even without its data URIs',
+          { bytes: payloadBytes, type: buffer[0]?.type }
+        );
+        buffer = [];
+        return;
+      }
+      payloadJson = fitted;
     }
 
     const startedAt = buffer[0]!.timestamp;
@@ -110,9 +132,7 @@ export function startReplayRecorder(
   }
 
   function flushIfNeeded(isCheckout: boolean): void {
-    const isFullSnapshot =
-      isCheckout ||
-      buffer.some((e) => e.type === 2); /* EventType.FullSnapshot */
+    const isFullSnapshot = isCheckout || containsFullSnapshot(buffer);
     if (buffer.length >= maxEventsPerChunk) {
       flush(isFullSnapshot);
     } else if (isCheckout && buffer.length > 0) {
@@ -148,28 +168,28 @@ export function startReplayRecorder(
 
   flushTimer = setInterval(() => {
     if (buffer.length > 0) {
-      const hasFullSnapshot = buffer.some((e) => e.type === 2);
+      const hasFullSnapshot = containsFullSnapshot(buffer);
       flush(hasFullSnapshot);
     }
   }, flushIntervalMs);
 
   function onVisibilityChange(): void {
     if (document.visibilityState === 'hidden' && buffer.length > 0) {
-      const hasFullSnapshot = buffer.some((e) => e.type === 2);
+      const hasFullSnapshot = containsFullSnapshot(buffer);
       flush(hasFullSnapshot);
     }
   }
 
   function onPageHide(): void {
     if (buffer.length > 0) {
-      const hasFullSnapshot = buffer.some((e) => e.type === 2);
+      const hasFullSnapshot = containsFullSnapshot(buffer);
       flush(hasFullSnapshot);
     }
   }
 
   flushRecording = () => {
     if (buffer.length > 0) {
-      flush(buffer.some((e) => e.type === 2));
+      flush(containsFullSnapshot(buffer));
     }
   };
 
@@ -179,7 +199,7 @@ export function startReplayRecorder(
   stopRecording = () => {
     // Flush any buffered events before tearing down (same logic as flushTimer)
     if (buffer.length > 0) {
-      const hasFullSnapshot = buffer.some((e) => e.type === 2);
+      const hasFullSnapshot = containsFullSnapshot(buffer);
       flush(hasFullSnapshot);
     }
     if (flushTimer) {
