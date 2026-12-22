@@ -909,6 +909,16 @@ export type ITimeToConvertAggregation = z.infer<
   typeof zTimeToConvertAggregation
 >;
 
+/** Fields that differ on every event, or are not event values: a hold on them never chains. */
+export const HOLD_PROPERTY_EXCLUDED_FIELDS = [
+  'id',
+  'name',
+  'created_at',
+  'duration',
+  'revenue',
+  'has_profile',
+];
+
 // Conversion reports share the funnel options (group, window) and add a y-axis scale.
 export const zFunnelOptions = z.object({
   type: z.literal('funnel'),
@@ -917,6 +927,12 @@ export const zFunnelOptions = z.object({
   yAxisScale: zConversionYAxisScale.optional(),
   /** Funnel only: how each step's time to convert is aggregated; unset hides it. */
   timeToConvert: zTimeToConvertAggregation.optional(),
+  holdProperties: z
+    .array(z.string())
+    .optional()
+    .describe(
+      'Event properties that must keep the same value on every step for a user to convert'
+    ),
 });
 
 export const zRetentionOptions = z.object({

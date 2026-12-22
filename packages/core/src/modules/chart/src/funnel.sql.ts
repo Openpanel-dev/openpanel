@@ -28,6 +28,7 @@ import {
   collectProfilePropertyKeys,
   extractCohortId,
   getSelectPropertyKey,
+  holdPropertyExpression,
   isAllCohortsBreakdown,
   isKnownEventField,
   latestProfileValue,
@@ -66,6 +67,9 @@ const FUNNEL_JOIN_COLUMNS = [...JOINABLE_PROFILE_COLUMNS, 'id'];
 
 /** The funnel CTE's events alias — `getSelectPropertyKey` needs the same one. */
 const EVENTS_ALIAS = 'events';
+
+/** The per-(group, held values) windowFunnel CTE, before it is collapsed per group. */
+const HELD_FUNNEL_ALIAS = 'held_funnel';
 
 /** The per-group array of step matches the breakdown replays read. */
 const STEP_EVENTS_ALIAS = 'step_events';
@@ -110,6 +114,11 @@ export interface FunnelBaseInput {
   /** The raw `funnelGroup` option — `'group'` forces the groups ARRAY JOIN. */
   funnelGroup?: string;
   cohortMetadata: Map<string, CohortMetadata>;
+  /**
+   * Event fields every step must share a value of, already vetted with
+   * `knownHoldProperties`. Empty means no hold.
+   */
+  holdProperties?: string[];
   /** Travels to `session_timezone`; `toDateTime('…')` parses in it. */
   timezone: string;
   /** Adds `step_times`, which the time-to-convert query reads. */
@@ -396,6 +405,53 @@ function profileJoinFilters(eventSeries: IChartEvent[]): IChartEventFilter[] {
   );
 }
 
+/**
+ * Folds the per-(group, held values) rows back to one per group: the deepest
+ * level, with breakdowns and step times from that row, ties going to the chain
+ * that started first. Columns are qualified because the aliases reuse their
+ * names, and an unqualified `level` would nest aggregates.
+ */
+function collapseHeldFunnel(
+  input: FunnelBaseInput,
+  primaryKey: SqlFragment,
+  groupedBreakdownKeys: SqlFragment[]
+): SqlFragment {
+  const column = (name: string) => compiledText(`${HELD_FUNNEL_ALIAS}.${name}`);
+  const heldValues = (input.holdProperties ?? []).map((_, index) =>
+    column(`h_${index}`)
+  );
+  const rank = sql`(${sql.join([
+    column('level'),
+    sql`-toUnixTimestamp64Milli(${column('started_at')})`,
+    ...heldValues,
+  ])})`;
+  const selects: SqlFragment[] = [
+    primaryKey,
+    sql`max(${column('level')}) AS level`,
+  ];
+  if (input.group === 'session_id') {
+    // The session's latest identity, as without a hold.
+    selects.push(
+      sql`argMax(${column('profile_id')}, ${column('ended_at')}) AS profile_id`
+    );
+  }
+  input.breakdowns.forEach((breakdown, index) => {
+    const alias = compiledText(`b_${index}`);
+    selects.push(
+      breakdown.name.startsWith('group.')
+        ? alias
+        : sql`argMax(${column(`b_${index}`)}, ${rank}) AS ${alias}`
+    );
+  });
+  // Time to convert reads the step times of the same row the level came from.
+  if (input.withStepTimes) {
+    selects.push(
+      sql`argMax(${column(STEP_TIMES_ALIAS)}, ${rank}) AS ${compiledText(STEP_TIMES_ALIAS)}`
+    );
+  }
+  return sql`SELECT ${sql.join(selects)} FROM ${compiledText(HELD_FUNNEL_ALIAS)} GROUP BY ${sql.join([primaryKey, ...groupedBreakdownKeys])}`;
+}
+
 /** Empty session IDs cannot define funnels; sessionless profiles remain eligible. */
 export function funnelBase(input: FunnelBaseInput): FunnelBase {
   const { projectId, eventSeries, breakdowns, group } = input;
@@ -456,12 +512,25 @@ export function funnelBase(input: FunnelBaseInput): FunnelBase {
     );
   }
 
-  const groupByKeys: SqlFragment[] = [primaryKey];
+  const groupedBreakdownKeys: SqlFragment[] = [];
   breakdowns.forEach((breakdown, index) => {
     if (breakdown.name.startsWith('group.')) {
-      groupByKeys.push(compiledText(`b_${index}`));
+      groupedBreakdownKeys.push(compiledText(`b_${index}`));
     }
   });
+  const holdKeys = (input.holdProperties ?? []).map((name) =>
+    holdPropertyExpression(name, EVENTS_ALIAS)
+  );
+  const groupByKeys = [primaryKey, ...groupedBreakdownKeys, ...holdKeys];
+  if (holdKeys.length > 0) {
+    cteSelects.push(
+      ...holdKeys.map(
+        (key, index) => sql`${key} AS ${compiledText(`h_${index}`)}`
+      ),
+      sql`min(created_at) AS started_at`,
+      sql`max(created_at) AS ended_at`
+    );
+  }
 
   const dateRange = sql`created_at BETWEEN toDateTime(${sql.string(input.startDate)}) AND toDateTime(${sql.string(input.endDate)})`;
   const eventNames = eventSeries.flatMap(eventNamesOf);
@@ -509,10 +578,15 @@ export function funnelBase(input: FunnelBaseInput): FunnelBase {
     ? sql`_g AS (${buildGroupsQuery(projectId)}), `
     : sql.empty;
 
-  // windowFunnel is computed per primary key, so the `funnel` CTE only has to
-  // drop the level-0 rows — no re-aggregation.
+  const sessionFunnel =
+    holdKeys.length > 0
+      ? sql`${compiledText(HELD_FUNNEL_ALIAS)} AS (${funnelCte}), session_funnel AS (${collapseHeldFunnel(input, primaryKey, groupedBreakdownKeys)})`
+      : sql`session_funnel AS (${funnelCte})`;
+
+  // `session_funnel` holds one row per primary key (held values are already
+  // folded away), so the `funnel` CTE only has to drop the level-0 rows.
   return {
-    ctes: sql`WITH ${groupsCte}session_funnel AS (${funnelCte}), funnel AS (SELECT * FROM session_funnel WHERE level != 0) `,
+    ctes: sql`WITH ${groupsCte}${sessionFunnel}, funnel AS (SELECT * FROM session_funnel WHERE level != 0) `,
     eventSeries,
     breakdowns,
     group,
