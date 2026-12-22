@@ -9,12 +9,14 @@ import {
   zCreateS3ExportIntegration,
   zCreateSlackIntegration,
   zIntegrationConfig,
+  zPreviewWebhookPayload,
 } from './integration.constants';
 import {
   createOrUpdateSlackIntegration,
   deleteIntegration,
   getIntegrationById,
   listIntegrationsForProject,
+  previewWebhookPayload,
   testExportIntegrationConnection,
   testIntegrationConnection,
   upsertIntegration,
@@ -77,6 +79,12 @@ export const integrationRouter = createTRPCRouter({
     .input(z.union([zCreateS3ExportIntegration, zCreateGCSExportIntegration]))
     .mutation(({ input, ctx }) =>
       testExportIntegrationConnection(ctx, ctx.session.userId, input)
+    ),
+
+  previewWebhookPayload: protectedProcedure
+    .input(zPreviewWebhookPayload)
+    .mutation(({ input, ctx }) =>
+      previewWebhookPayload(ctx, ctx.session.userId, input)
     ),
 
   delete: protectedProcedure

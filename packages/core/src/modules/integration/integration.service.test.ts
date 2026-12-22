@@ -301,3 +301,48 @@ test('the Slack callback refuses an install started by another user', async () =
     fetchSpy.mockRestore();
   }
 });
+
+test('previewWebhookPayload builds a custom payload from the sample event', async () => {
+  expect(
+    await subject.previewWebhookPayload(deps, 'u1', {
+      projectId: 'proj_1',
+      expression: '{ "event": name, "email": profile.email }',
+    })
+  ).toEqual({
+    ok: true,
+    body: { event: 'sign_up', email: 'ada@example.com' },
+  });
+});
+
+test('previewWebhookPayload reports a syntax error instead of throwing', async () => {
+  const preview = await subject.previewWebhookPayload(deps, 'u1', {
+    projectId: 'proj_1',
+    expression: '{ "event": ',
+  });
+  expect(preview).toMatchObject({
+    ok: false,
+    error: expect.stringContaining('Invalid JSONata expression'),
+  });
+});
+
+test('previewWebhookPayload reports an expression that returns nothing', async () => {
+  expect(
+    await subject.previewWebhookPayload(deps, 'u1', {
+      projectId: 'proj_1',
+      expression: 'missing',
+    })
+  ).toEqual({
+    ok: false,
+    error: 'The custom payload expression returned nothing',
+  });
+});
+
+test('previewWebhookPayload needs write access to the project', async () => {
+  projectAccessLevel = 'read';
+  await expect(
+    subject.previewWebhookPayload(deps, 'u1', {
+      projectId: 'proj_1',
+      expression: 'name',
+    })
+  ).rejects.toThrow();
+});
