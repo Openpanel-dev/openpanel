@@ -1,5 +1,5 @@
 // A flush retried after a partial failure must write every row exactly once,
-// and one row ClickHouse cannot parse must not stall the queue. Runs the real
+// and one row ClickHouse rejects must not stall the queue. Runs the real
 // EventBuffer against a copy of `events` with block deduplication on, as the
 // replicated tables in production have it.
 
@@ -71,26 +71,32 @@ interface QueuedRow {
   line: string;
 }
 
-/** A lone surrogate: what stalled production on 2026-12-21 (code 25). */
-const POISON_NAME = '\ud800';
+const VALID_CREATED_AT = '2026-12-21 16:36:57.000';
+/**
+ * ClickHouse refuses the whole insert over it (code 41, a row data error).
+ * A lone surrogate no longer works here: inserts now accept bad escapes.
+ */
+const UNPARSEABLE_CREATED_AT = 'not-a-date';
 
-function eventRow(index: number, name = 'probe_event'): QueuedRow {
+function eventRow(index: number, createdAt = VALID_CREATED_AT): QueuedRow {
   const id = randomUUID();
   const line = JSON.stringify({
     id,
-    name,
+    name: 'probe_event',
     project_id: PROJECT_ID,
     profile_id: `profile-${index}`,
     device_id: `device-${index}`,
     session_id: `session-${index}`,
-    created_at: '2026-12-21 16:36:57.000',
+    created_at: createdAt,
   });
   return { id, line };
 }
 
 async function enqueue(count: number, poisonAt: number[] = []) {
   const rows = Array.from({ length: count }, (_, index) =>
-    poisonAt.includes(index) ? eventRow(index, POISON_NAME) : eventRow(index)
+    poisonAt.includes(index)
+      ? eventRow(index, UNPARSEABLE_CREATED_AT)
+      : eventRow(index)
   );
   for (let start = 0; start < rows.length; start += RPUSH_SLICE) {
     await redis.rpush(
@@ -188,7 +194,7 @@ function onceEach(rows: QueuedRow[], poisoned: number) {
 
 describe('buffer commit against ClickHouse', () => {
   it(
-    'replays the incident: a bad row at 720 while the queue grows, 10 runs',
+    'quarantines a bad row at 720 while the queue grows over 10 flushes',
     async () => {
       const buffer = incidentBuffer();
       const rows = await enqueue(INCIDENT_CHUNK_SIZE + 720, [720]);
