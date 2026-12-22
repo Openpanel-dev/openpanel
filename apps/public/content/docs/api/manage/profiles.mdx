@@ -1,0 +1,99 @@
+---
+title: Profiles
+description: Permanently delete a profile and its data, for example to answer a GDPR erasure request, and follow the deletion until it is done.
+---
+
+## Authentication
+
+Requires a `root` client. See the [Authentication](/docs/api/authentication) guide.
+
+## Endpoints
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `DELETE` | `/manage/projects/{projectId}/profiles/{profileId}` | Delete a profile and its data |
+| `GET` | `/manage/projects/{projectId}/profile-deletions/{requestId}` | Status of a deletion |
+
+<Callout type="warn">
+A deletion cannot be undone. There is no grace period: the data is hidden at the next run, normally within 6 hours of the request.
+</Callout>
+
+## Delete a profile
+
+```bash
+curl -X DELETE "https://api.openpanel.dev/manage/projects/YOUR_PROJECT_ID/profiles/user_123" \
+  -H "openpanel-client-id: YOUR_ROOT_CLIENT_ID" \
+  -H "openpanel-client-secret: YOUR_ROOT_CLIENT_SECRET"
+```
+
+`profileId` is the id you identify the person with. URL-encode it if it holds characters such as `@` or `/`. It can be up to 2000 bytes long.
+
+The call answers at once with `202 Accepted` and the deletion request. The work happens in the background.
+
+```json
+{
+  "data": {
+    "id": "0b6a3f8e-6f0a-4d4e-9a52-3c1f5d1e2b7a",
+    "status": "pending",
+    "requestedAt": "2026-12-18T09:30:00.000Z",
+    "hiddenAt": null,
+    "completedAt": null
+  }
+}
+```
+
+Keep the `id` to check the status later.
+
+- **Asking again while the request is `pending`** returns the same request, with `requestedAt` moved to now, so whatever arrived in between is deleted too.
+- **Asking again once it is `hidden` or `done`** creates a new request, which deletes what has arrived since the first.
+- The call does not check that the profile exists. A request for an unknown id runs like any other and deletes nothing.
+- A project outside your organization answers `404`.
+
+## Check the status
+
+```bash
+curl "https://api.openpanel.dev/manage/projects/YOUR_PROJECT_ID/profile-deletions/0b6a3f8e-6f0a-4d4e-9a52-3c1f5d1e2b7a" \
+  -H "openpanel-client-id: YOUR_ROOT_CLIENT_ID" \
+  -H "openpanel-client-secret: YOUR_ROOT_CLIENT_SECRET"
+```
+
+The answer has the same shape as above. An unknown request id answers `404`.
+
+| Status | Means | When |
+|--------|-------|------|
+| `pending` | Waiting for the first pass | Deletions run every 6 hours, so normally within 6 hours of the request. A run can be held back while the monthly disk clean-up works, and a run that fails is tried again 6 to 24 hours later. |
+| `hidden` | The data is gone from every chart, list, export and API answer. `hiddenAt` says when. | After the first pass |
+| `done` | A second pass has removed data that arrived late, for example events that were still queued at the time of the request. `completedAt` says when. | At least 24 hours after `hidden`, so normally 30 to 36 hours after the request |
+
+### When the data is gone from disk
+
+Deleted rows are hidden at once but stay in the database files until they are rewritten. On the 1st of every month OpenPanel rewrites every part of the database that holds deleted rows, and the database removes the old files a few minutes after. So the data is normally gone from disk by the first clean-up after the request is `done`, about a month at most. If that clean-up fails, the next month's picks it up.
+
+This applies to OpenPanel Cloud and to self-hosted installs alike: the worker runs it, nothing needs to be set up.
+
+## What is deleted
+
+Everything stored for the person up to the moment of the request:
+
+- the profile, its aliases and its cohort memberships
+- their events and sessions, with session replays and AI events
+- anonymous events in the person's own sessions, from before they were identified
+- notifications in the dashboard that were set off by their events
+- property values no other identified person sent, from the filter suggestions
+
+## What stays
+
+- **Other anonymous sessions on the same device.** A device can be shared, so only sessions that belong to the person are deleted. A session in which a second person logged in stays with that second person.
+- **Anonymous events a backend sent** under a session id that several people share.
+- **Property values others also sent.** A value that otherwise only anonymous visitors sent disappears from the filter suggestions until it is sent again.
+- **Counts without ids.** Daily active user counts keep counting the person, but hold nothing that identifies them.
+- **Everything sent after the request.** Someone who comes back gets a fresh profile and keeps it. If they keep using the product before the first pass has run, that day can be missing from retention and cohorts, and a session that was already under way loses its session entry and its replay. If they are identified again before the first pass, that profile is removed with the old one and comes back the next time they are identified.
+- **Events that arrive more than a day late**, for example from an app that was offline, are not caught by the second pass. Request the deletion again to remove them.
+
+## What OpenPanel cannot reach
+
+- Notifications already delivered to Slack, Discord, email or a webhook.
+- Exports already written to your S3 or GCS bucket.
+- Database backups. On a self-hosted install, your own backups keep the data until they expire.
+
+Delete the person from those places yourself if your obligations cover them.

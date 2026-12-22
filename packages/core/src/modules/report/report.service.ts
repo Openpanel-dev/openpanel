@@ -74,8 +74,13 @@ export function transformReportEventItem(
     filters: (item.filters ?? []).map(transformFilter),
     id: item.id ?? alphabetIds[index]!,
     name: item.name || 'unknown_event',
+    ...(item.customEventId !== undefined
+      ? { customEventId: item.customEventId }
+      : {}),
     displayName: item.displayName,
     property: item.property,
+    firstTime: item.firstTime,
+    ...(item.perUser ? { perUser: item.perUser } : {}),
   };
 }
 

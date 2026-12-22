@@ -32,6 +32,8 @@ const op = new OpenPanel({
 
 <CommonSdkConfig />
 
+- `deviceId` - A device id you store yourself, for example in a first-party cookie, so returning visitors keep the same device. See [Remember returning visitors](/docs/device-id)
+
 ### Step 3: Usage
 
 ```js title="main.ts"
@@ -52,6 +54,8 @@ import { op } from './op.ts';
 
 op.track('my_event', { foo: 'bar' });
 ```
+
+Events sent from your backend get the location of your server by default. See [Location and IP address](/docs/api/track#location-and-ip-address) to use the visitor's location or none at all.
 
 ### Identifying Users
 

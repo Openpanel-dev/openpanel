@@ -7,12 +7,21 @@ import { ClickHouseLogLevel, createClient } from '@clickhouse/client';
 import type { NodeClickHouseClientConfigOptions } from '@clickhouse/client/dist/config';
 import { getSafeJson } from '@openpanel/shared';
 import { createLogger } from '../logger';
-import { RoundRobinPicker, withRoundRobinRetry } from './round-robin';
-import { type SqlFragment, toStatement } from './sql';
+import {
+  nodeLabel,
+  RoundRobinPicker,
+  withRoundRobinRetry,
+} from './round-robin';
+import {
+  PERSONAL_DATA_QUERY_SETTINGS,
+  type SqlFragment,
+  toStatement,
+} from './sql';
 
 export { createClient } from '@clickhouse/client';
 
-const logger = createLogger({ name: 'clickhouse' });
+export const clickhouseLogger = createLogger({ name: 'clickhouse' });
+const logger = clickhouseLogger;
 
 import type { Logger } from '@clickhouse/client';
 
@@ -24,7 +33,31 @@ interface LogParams {
 type ErrorLogParams = LogParams & { err: Error };
 type WarnLogParams = LogParams & { err?: Error };
 
-class CustomLogger implements Logger {
+const PERSONAL_DATA_QUERY_ID_PREFIX = 'personal-data-';
+
+/**
+ * Marks the query by its id: an error that arrives while the result streams is
+ * logged with the id and without the settings.
+ */
+export function markPersonalData<
+  T extends { query_id?: string; clickhouse_settings?: ClickHouseSettings },
+>(params: T): T & { query_id?: string } {
+  const isPersonal =
+    params.clickhouse_settings?.log_comment ===
+    PERSONAL_DATA_QUERY_SETTINGS.log_comment;
+  return isPersonal
+    ? {
+        ...params,
+        query_id: `${PERSONAL_DATA_QUERY_ID_PREFIX}${crypto.randomUUID()}`,
+      }
+    : params;
+}
+
+function hasPersonalData(args: LogParams['args']): boolean {
+  return String(args?.query_id).startsWith(PERSONAL_DATA_QUERY_ID_PREFIX);
+}
+
+export class CustomLogger implements Logger {
   trace({ message, args }: LogParams) {
     logger.debug({ args }, message);
   }
@@ -41,6 +74,11 @@ class CustomLogger implements Logger {
     logger.warn({ args }, message);
   }
   error({ message, args, err }: ErrorLogParams) {
+    if (hasPersonalData(args)) {
+      const { code, type } = err as { code?: string; type?: string };
+      logger.error({ errorCode: code, errorType: type, args }, message);
+      return;
+    }
     logger.error({ err, args }, message);
   }
 }
@@ -64,6 +102,7 @@ export const TABLE_NAMES = {
   groups: 'groups',
   cohort_members: 'cohort_members',
   cohort_metadata: 'cohort_metadata',
+  ai_events: 'ai_events',
   // Dropped in migration 24; kept because migrations 13, 14 and 15 still name them.
   profile_event_summary_mv: 'profile_event_summary_mv',
   // Keyed for the cohort criteria (event + window first, profile last) rather than by profile.
@@ -194,30 +233,10 @@ const clients: ClickHouseClient[] = clickhouseUrls.map((url) =>
 
 const picker = new RoundRobinPicker(clients, clickhouseUrls, unhealthyMarkMs);
 
-function maskUrlCredentials(url: string): string {
-  if (!url) {
-    return '<unset>';
-  }
-  try {
-    const u = new URL(url);
-    if (u.username) {
-      u.username = u.username.slice(0, 2) + '*'.repeat(u.username.length - 2);
-    }
-    if (u.password) {
-      u.password = '***';
-    }
-    return u.toString();
-  } catch {
-    // Malformed URL — fall back to the original; better than crashing module
-    // load in test envs where CLICKHOUSE_URL may be empty/garbage.
-    return url;
-  }
-}
-
 logger.info(
   {
     nodeCount: clients.length,
-    urls: clickhouseUrls.map(maskUrlCredentials),
+    nodes: clickhouseUrls.map(nodeLabel),
     requestTimeoutMs,
     unhealthyMarkMs,
     options: { ...CLICKHOUSE_OPTIONS, log: undefined },
@@ -268,6 +287,10 @@ const INSERT_DEFAULT_SETTINGS: ClickHouseSettings = {
   max_insert_block_size: '500000',
   max_http_get_redirects: '0',
   input_format_parallel_parsing: 1,
+  // A buffer inserts a whole batch at once: one client string with a lone
+  // UTF-16 surrogate would otherwise fail the batch on every retry and stall
+  // the queue behind it.
+  input_format_json_throw_on_bad_escape_sequence: 0,
   // Keep long-running inserts/queries from idling out at proxies by sending progress headers
   send_progress_in_http_headers: 1,
   http_headers_progress_interval_ms: '50000',
@@ -290,8 +313,10 @@ const chTarget = {
       };
       return client.insert(params);
     }),
-  command: (params: any) => withRetry((client) => client.command(params)),
-  query: (params: any) => withRetry((client) => client.query(params)),
+  command: (params: any) =>
+    withRetry((client) => client.command(markPersonalData(params))),
+  query: (params: any) =>
+    withRetry((client) => client.query(markPersonalData(params))),
 };
 
 export const ch = new Proxy(chTarget as unknown as ClickHouseClient, {

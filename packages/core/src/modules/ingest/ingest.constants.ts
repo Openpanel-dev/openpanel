@@ -1,7 +1,80 @@
 import { z } from 'zod';
+import { type IAiPayload, zAiPayload } from '../ai/ai.constants';
+import { zEventGroupId, zEventGroupIds } from '../group/group.constants';
+
+export {
+  MAX_GROUP_ID_LENGTH,
+  MAX_GROUPS_PER_EVENT,
+} from '../group/group.constants';
 
 /** Event names the ingestion pipeline mints itself; a caller may not send them. */
 export const RESERVED_EVENT_NAMES = ['session_start', 'session_end'] as const;
+
+/**
+ * Query parameters dropped from the page URL and `__query` before anything is
+ * queued or stored. A parameter is dropped when
+ * one word of its name (split on `_`, `-`, `.` and camelCase) is in this list,
+ * so `reset_token`, `accessToken` and `api-key` all match while `keyword` does
+ * not.
+ */
+export const DROPPED_QUERY_PARAM_WORDS = [
+  'token',
+  'accesstoken',
+  'idtoken',
+  'refreshtoken',
+  'jwt',
+  'password',
+  'passwd',
+  'pwd',
+  'secret',
+  'key',
+  'apikey',
+  'auth',
+  'oauth',
+  'authorization',
+  'credential',
+  'credentials',
+  'sig',
+  'signature',
+  'otp',
+  'session',
+  'sessionid',
+  'sid',
+  'nonce',
+  'magic',
+  'reset',
+  'invite',
+] as const;
+
+/**
+ * Parameter names dropped only as a whole name: as one word of a longer name
+ * they are usually harmless (`country_code`, `us_state`, `boarding_pass`).
+ */
+export const DROPPED_QUERY_PARAM_NAMES = ['code', 'state', 'pass'] as const;
+
+/**
+ * Name starts dropped even without a separator (`resettoken`, `magiclink`,
+ * `invitecode`). A start rather than anywhere in the name, so `preset` stays.
+ */
+export const DROPPED_QUERY_PARAM_PREFIXES = [
+  'reset',
+  'magic',
+  'invite',
+] as const;
+
+/**
+ * Attribution parameters kept whatever their name or value looks like, so
+ * campaign and click-id reports never lose them.
+ */
+export const KEPT_QUERY_PARAM_NAMES = [
+  'ref',
+  'gclid',
+  'fbclid',
+  'msclkid',
+  'ttclid',
+  'li_fat_id',
+] as const;
+export const KEPT_QUERY_PARAM_PREFIX = 'utm_';
 
 const MAX_EVENT_LENGTH = 80;
 
@@ -114,6 +187,11 @@ export function isBlockedEventName(name: string): boolean {
     return true;
   }
 
+  // A lone UTF-16 surrogate is never a real name, and ClickHouse rejects it.
+  if (!name.isWellFormed()) {
+    return true;
+  }
+
   const lower = name.toLowerCase();
   if (BLOCKED_SUBSTRINGS.some((blocked) => lower.includes(blocked))) {
     return true;
@@ -198,7 +276,8 @@ export type ITrackHandlerPayload =
   | { type: 'alias'; payload: IAliasPayload }
   | { type: 'replay'; payload: IReplayPayload }
   | { type: 'group'; payload: IGroupPayload }
-  | { type: 'assign_group'; payload: IAssignGroupPayload };
+  | { type: 'assign_group'; payload: IAssignGroupPayload }
+  | { type: 'ai'; payload: IAiPayload };
 
 export const zProfileId = z.union([
   z.string().min(1),
@@ -206,14 +285,14 @@ export const zProfileId = z.union([
 ]) satisfies z.ZodType<IProfileId>;
 
 export const zGroupPayload = z.object({
-  id: z.string().min(1),
+  id: zEventGroupId,
   type: z.string().min(1),
   name: z.string().min(1),
   properties: z.record(z.string(), z.unknown()).optional(),
 }) satisfies z.ZodType<IGroupPayload>;
 
 export const zAssignGroupPayload = z.object({
-  groupIds: z.array(z.string().min(1)),
+  groupIds: zEventGroupIds,
   profileId: zProfileId.optional(),
 }) satisfies z.ZodType<IAssignGroupPayload>;
 
@@ -222,7 +301,7 @@ export const zTrackPayload = z
     name: z.string().min(1),
     properties: z.record(z.string(), z.unknown()).optional(),
     profileId: zProfileId.optional(),
-    groups: z.array(z.string().min(1)).nullish(),
+    groups: zEventGroupIds.nullish(),
   })
   .refine(
     (data) => !(RESERVED_EVENT_NAMES as readonly string[]).includes(data.name),
@@ -256,13 +335,36 @@ export const zTrackPayload = z
     }
   ) satisfies z.ZodType<ITrackPayload>;
 
+/** Profile columns are plain strings that every later write merges into. */
+export const MAX_PROFILE_NAME_LENGTH = 256;
+export const MAX_PROFILE_EMAIL_LENGTH = 320;
+export const MAX_PROFILE_AVATAR_LENGTH = 2048;
+
+const zProfileName = z.string().max(MAX_PROFILE_NAME_LENGTH);
+const zProfileProperties = z.record(z.string(), z.unknown());
+
 export const zIdentifyPayload = z.object({
   profileId: zProfileId,
-  firstName: z.string().optional(),
-  lastName: z.string().optional(),
-  email: z.string().email().optional(),
-  avatar: z.string().url().optional(),
-  properties: z.record(z.string(), z.unknown()).optional(),
+  firstName: zProfileName.optional(),
+  lastName: zProfileName.optional(),
+  email: z.string().email().max(MAX_PROFILE_EMAIL_LENGTH).optional(),
+  avatar: z.string().url().max(MAX_PROFILE_AVATAR_LENGTH).optional(),
+  properties: zProfileProperties.optional(),
+}) satisfies z.ZodType<IIdentifyPayload>;
+
+/**
+ * An identity that arrives without a body schema: `/track`'s
+ * `properties.__identify` and `/profile`. A field of the wrong type or size is
+ * dropped rather than failing the request, as for the other `__` properties;
+ * only a missing or malformed `profileId` rejects the identity as a whole.
+ */
+export const zLooseIdentifyPayload = z.object({
+  profileId: zProfileId,
+  firstName: zProfileName.optional().catch(undefined),
+  lastName: zProfileName.optional().catch(undefined),
+  email: z.string().max(MAX_PROFILE_EMAIL_LENGTH).optional().catch(undefined),
+  avatar: z.string().max(MAX_PROFILE_AVATAR_LENGTH).optional().catch(undefined),
+  properties: zProfileProperties.optional().catch(undefined),
 }) satisfies z.ZodType<IIdentifyPayload>;
 
 export const zIncrementPayload = z.object({
@@ -284,7 +386,7 @@ export const zAliasPayload = z.object({
 
 export const zReplayPayload = z.object({
   chunk_index: z.number().int().min(0).max(65_535),
-  events_count: z.number().int().min(1),
+  events_count: z.number().int().min(1).max(65_535),
   is_full_snapshot: z.boolean(),
   started_at: z.string().datetime(),
   ended_at: z.string().datetime(),
@@ -341,6 +443,12 @@ export const zTrackHandlerPayload = z.discriminatedUnion('type', [
       payload: zAssignGroupPayload,
     })
     .meta({ title: 'Assign Group' }),
+  z
+    .object({
+      type: z.enum(['ai']),
+      payload: zAiPayload,
+    })
+    .meta({ title: 'AI' }),
 ]) satisfies z.ZodType<ITrackHandlerPayload>;
 
 // Deprecated types for beta version of the SDKs

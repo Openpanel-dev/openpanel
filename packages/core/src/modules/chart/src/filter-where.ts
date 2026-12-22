@@ -57,6 +57,11 @@ function anyOf(clauses: SqlFragment[]): SqlFragment {
   return sql`(${sql.join(clauses, ' OR ')})`;
 }
 
+/** The negation of `anyOf`: "does not contain a or b" is "contains neither". */
+function noneOf(clauses: SqlFragment[]): SqlFragment {
+  return sql`(${sql.join(clauses, ' AND ')})`;
+}
+
 /** No outer parentheses, unlike `anyOf` — `arrayExists` already wraps its predicate. */
 function anyItem(clauses: SqlFragment[], haystack: SqlSlot): SqlFragment {
   return sql`arrayExists(x -> ${sql.join(clauses, ' OR ')}, ${haystack})`;
@@ -137,10 +142,19 @@ export function getEventFiltersWhereClause(
     }
 
     if (name === 'has_profile') {
+      // Qualify when the caller passes an events alias so the predicate does
+      // not collide with an aggregate `AS profile_id` in the same SELECT
+      // (session-grouped funnels: argMax(...) AS profile_id + WHERE prefilter).
+      const profileId = eventsAlias
+        ? sql.id(`${eventsAlias}.profile_id`)
+        : sql.id('profile_id');
+      const deviceId = eventsAlias
+        ? sql.id(`${eventsAlias}.device_id`)
+        : sql.id('device_id');
       if (value.includes('true')) {
-        where[id] = sql`profile_id != device_id`;
+        where[id] = sql`${profileId} != ${deviceId}`;
       } else {
-        where[id] = sql`profile_id = device_id`;
+        where[id] = sql`${profileId} = ${deviceId}`;
       }
       return;
     }
@@ -211,7 +225,7 @@ export function getEventFiltersWhereClause(
           break;
         }
         case 'doesNotContain': {
-          where[id] = anyOf(
+          where[id] = noneOf(
             value.map(
               (val) =>
                 sql`${whereFrom} NOT LIKE ${sql.string(`%${String(val).trim()}%`)}`
@@ -329,7 +343,7 @@ export function getEventFiltersWhereClause(
                 value.map((val) => sql`x NOT LIKE ${like(val)}`),
                 whereFrom
               )
-            : anyOf(
+            : noneOf(
                 value.map((val) => sql`${whereFrom} NOT LIKE ${like(val)}`)
               );
           break;
@@ -516,7 +530,7 @@ export function getEventFiltersWhereClause(
           break;
         }
         case 'doesNotContain': {
-          where[id] = anyOf(
+          where[id] = noneOf(
             value.map(
               (val) =>
                 sql`${column} NOT LIKE ${sql.string(`%${String(val).trim()}%`)}`

@@ -48,6 +48,8 @@ const RENAMED_ENV_VARS = [
   ['BULLBOARD_PASSWORD', 'ADMIN_PASSWORD'],
 ] as const;
 const BUNDLED_KAFKA_HOST = 'op-rp:';
+const BUNDLED_API_URL_SSR = 'http://op-api:3000';
+const FAVICON_FLAG_VALUES = new Set(['true', '1', 'false', '0']);
 
 const templateCompose = parseDocument(templates.compose);
 
@@ -87,10 +89,13 @@ const hasWorkerRole = (install: Install) =>
 
 const dependsOnPath = (service: string) => ['services', service, 'depends_on'];
 
-// depends_on comes as a map (with conditions), a plain list, or a YAML alias
-// shared between services; all three are valid compose.
-const dependencyNames = (compose: Document, service: string): string[] => {
-  const node = compose.getIn(dependsOnPath(service), true);
+// depends_on and networks come as a map, a plain list, or a YAML alias shared
+// between services; all three are valid compose.
+const collectionNames = (
+  compose: Document,
+  path: readonly string[]
+): string[] => {
+  const node = compose.getIn(path, true);
   const resolved = isAlias(node) ? node.resolve(compose) : node;
   if (isMap(resolved)) {
     return resolved.items.map((pair) =>
@@ -103,6 +108,25 @@ const dependencyNames = (compose: Document, service: string): string[] => {
     );
   }
   return [];
+};
+
+const dependencyNames = (compose: Document, service: string): string[] =>
+  collectionNames(compose, dependsOnPath(service));
+
+const serviceNetworks = (install: Install, service: string): string[] => {
+  const names = collectionNames(install.compose, [
+    'services',
+    service,
+    'networks',
+  ]);
+  return names.length > 0 ? names : ['default'];
+};
+
+const dashboardReachesApi = (install: Install): boolean => {
+  const apiNetworks = serviceNetworks(install, 'op-api');
+  return serviceNetworks(install, 'op-dashboard').some((network) =>
+    apiNetworks.includes(network)
+  );
 };
 
 const addDependency = (
@@ -460,7 +484,7 @@ export const encryptionKey: Check = (install) => {
       severity: 'error',
       title: 'ENCRYPTION_KEY is not 64 hex characters',
       detail:
-        'It guards stored credentials (2FA, Search Console, exports), so doctor will not replace an existing value.',
+        'It guards stored credentials (Search Console, exports), so doctor will not replace an existing value.',
       manual:
         'Generate a replacement with `openssl rand -hex 32` only if you have nothing encrypted yet.',
     };
@@ -470,7 +494,7 @@ export const encryptionKey: Check = (install) => {
     severity: 'error',
     title: 'ENCRYPTION_KEY is not set',
     detail:
-      'Needed for 2FA, Google Search Console and export credentials; must match on api and worker.',
+      'Needed for Google Search Console and export credentials; must match on api and worker.',
     fix: (target) => target.env.set('ENCRYPTION_KEY', randomHex(32)),
   };
 };
@@ -483,7 +507,8 @@ export const cookieSecret: Check = (install) => {
     id: 'env/cookie-secret',
     severity: 'error',
     title: 'COOKIE_SECRET is not set',
-    detail: 'Signs unsubscribe links and unlocks password-protected shares.',
+    detail:
+      'Without it (and without AUTH_SECRET) nobody can sign in. Also signs unsubscribe links and unlocks password-protected shares.',
     fix: (target) => target.env.set('COOKIE_SECRET', randomHex(16)),
   };
 };
@@ -546,6 +571,23 @@ export const apiUrl: Check = (install) => {
   };
 };
 
+// `has`, not `get`: a blank `API_URL_SSR=` is an operator opting out of the
+// internal address, and a custom address is theirs to keep. A dashboard on its
+// own network keeps the public route, which works, over one it cannot reach.
+export const apiUrlSsr: Check = (install) => {
+  if (install.env.has('API_URL_SSR') || !dashboardReachesApi(install)) {
+    return null;
+  }
+  return {
+    id: 'env/api-url-ssr',
+    severity: 'warn',
+    title: 'API_URL_SSR is not set',
+    detail:
+      'Without it the dashboard server calls the api through the public API_URL, where a proxy such as Cloudflare can challenge it and break page loads. After the fix, run `openpanel reload` to apply it.',
+    fix: (target) => target.env.set('API_URL_SSR', BUNDLED_API_URL_SSR),
+  };
+};
+
 export const dashboardUrl: Check = (install) => {
   if (install.env.get('DASHBOARD_URL')) {
     return null;
@@ -588,6 +630,23 @@ export const selfHosted: Check = (install) => {
     detail:
       'Only `true` or `1` turns self-hosted mode on in the api and worker.',
     fix: (target) => target.env.set('SELF_HOSTED', 'true'),
+  };
+};
+
+// Any other value reads as off, so `yes` would leave the lookups running for
+// an operator who believes they stopped them.
+export const faviconFetchFlag: Check = (install) => {
+  const value = install.env.get('DISABLE_FAVICON_FETCH');
+  if (!value || FAVICON_FLAG_VALUES.has(value)) {
+    return null;
+  }
+  return {
+    id: 'env/favicon-fetch-flag',
+    severity: 'warn',
+    title: `DISABLE_FAVICON_FETCH is "${value}"`,
+    detail:
+      'Only `true` or `1` stops the api asking icon services for favicons.',
+    manual: 'Set it to `true`, or remove it to keep favicons.',
   };
 };
 
@@ -754,8 +813,10 @@ export const checks: Check[] = [
   renamedEnvVars,
   dashboardUrl,
   apiUrl,
+  apiUrlSsr,
   adminCredentials,
   selfHosted,
+  faviconFetchFlag,
   automaticMigrations,
   enabledQueues,
   removedEnvVars,

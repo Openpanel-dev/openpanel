@@ -64,7 +64,6 @@ export { BULL_BOARD_BASE_PATH, bullBoardRoutes } from './http/bull-board';
 export { requestContext, requestLogging } from './http/context';
 export { corsDelegator } from './http/cors';
 export { errorHandler } from './http/errors';
-export { MEMORY_ROUTES_BASE_PATH, memoryRoutes } from './http/memory.routes';
 export type {
   AnyJob,
   QueueDefinition,
@@ -96,6 +95,14 @@ export {
 // `registry` itself is not exported: a caller that can reach it could start a
 // second collector graph outside a module.
 export { registerDefaultMetrics } from './metrics';
+export type {
+  IAiBreakdownRow,
+  IAiEntitySummary,
+  IAiMetrics,
+  IAiSeriesPoint,
+  IServiceAiEvent,
+  IServiceAiTrace,
+} from './modules/ai/ai.service';
 // Type-only: no value of the assistant module reaches a browser bundle.
 export type {
   AssistantUIMessage,
@@ -106,9 +113,6 @@ export {
   Arctic,
   cookieOptions,
   createAuthService,
-  deleteSessionTokenCookie,
-  githubClient,
-  googleClient,
   googleGscClient,
   parseCookieDomain,
 } from './modules/auth/auth.service';
@@ -387,6 +391,7 @@ export {
   getProjectAccess,
   resolveProjectAccess,
 } from './shared/access-lookups';
+export { startDiagnosticsListener } from './shared/diagnostics';
 export {
   DEFAULT_IP_HEADER_ORDER,
   getClientIpFromHeaders,

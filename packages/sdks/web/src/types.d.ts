@@ -16,7 +16,9 @@ type ExposedMethodsNames =
   | 'screenView'
   | 'fetchDeviceId'
   | 'getDeviceId'
-  | 'getSessionId';
+  | 'getSessionId'
+  | 'setDeviceId'
+  | 'ready';
 
 export type ExposedMethods = {
   [K in ExposedMethodsNames]: OpenPanel[K] extends (...args: any[]) => any

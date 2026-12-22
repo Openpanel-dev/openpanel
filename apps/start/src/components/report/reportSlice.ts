@@ -1,5 +1,6 @@
 import type {
   IChartBreakdown,
+  IChartEvent,
   IChartEventFilter,
   IChartEventItem,
   IChartLineType,
@@ -11,6 +12,7 @@ import type {
   IReport,
   IReportInput,
   IReportOptions,
+  ITimeToConvertAggregation,
   zCriteria,
 } from '@openpanel/core/modules/report/report.constants';
 import {
@@ -18,6 +20,7 @@ import {
   getDefaultIntervalByRange,
   isHourIntervalEnabledByRange,
   isMinuteIntervalEnabledByRange,
+  perUserBucketKind,
 } from '@openpanel/core/modules/report/report.constants';
 import { shortId } from '@openpanel/shared';
 import type { PayloadAction } from '@reduxjs/toolkit';
@@ -72,6 +75,46 @@ function clearStaleBreakdownSteps(state: InitialState) {
   }
 }
 
+// Each chart type exposes either the segment or the per-user value, never
+// both, so drop whichever one it hides; a saved or switched report must not
+// keep applying config the editor no longer shows.
+export function normalizeSeriesForChartType(
+  series: IChartEventItem[],
+  chartType: IChartType
+): IChartEventItem[] {
+  return series.map((serie) => {
+    if (serie.type !== 'event') {
+      return serie;
+    }
+    if (chartType === 'distribution') {
+      return { ...serie, segment: 'event' };
+    }
+    if (!serie.perUser) {
+      return serie;
+    }
+    const { perUser: _perUser, ...rest } = serie;
+    return rest;
+  });
+}
+
+// A new series starts as a count, which cannot share a chart with binned series.
+function perUserForNewSerie(
+  state: InitialState,
+  serie: UnionOmit<IChartEventItem, 'id'>
+): Pick<IChartEvent, 'perUser'> | undefined {
+  if (state.chartType !== 'distribution' || serie.type !== 'event') {
+    return undefined;
+  }
+  const binnedSerie = state.series.find(
+    (existing) =>
+      existing.type === 'event' &&
+      perUserBucketKind(existing.perUser?.aggregation) === 'binned'
+  );
+  return binnedSerie?.type === 'event'
+    ? { perUser: binnedSerie.perUser }
+    : undefined;
+}
+
 export const reportSlice = createSlice({
   name: 'report',
   initialState,
@@ -95,6 +138,10 @@ export const reportSlice = createSlice({
       return {
         ...state,
         ...action.payload,
+        series: normalizeSeriesForChartType(
+          action.payload.series,
+          action.payload.chartType
+        ),
         globalFilters: action.payload.globalFilters ?? [],
         startDate: action.payload.startDate ?? null,
         endDate: action.payload.endDate ?? null,
@@ -108,6 +155,10 @@ export const reportSlice = createSlice({
         ...state,
         ...action.payload,
         lineType: action.payload.lineType ?? state.lineType,
+        series: normalizeSeriesForChartType(
+          action.payload.series,
+          action.payload.chartType
+        ),
         globalFilters: action.payload.globalFilters ?? [],
         startDate: action.payload.startDate ?? null,
         endDate: action.payload.endDate ?? null,
@@ -128,6 +179,7 @@ export const reportSlice = createSlice({
       state.series.push({
         id: shortId(),
         ...action.payload,
+        ...perUserForNewSerie(state, action.payload),
       });
     },
     duplicateEvent: (state, action: PayloadAction<IChartEventItem>) => {
@@ -237,6 +289,7 @@ export const reportSlice = createSlice({
     changeChartType: (state, action: PayloadAction<IChartType>) => {
       state.dirty = true;
       state.chartType = action.payload;
+      state.series = normalizeSeriesForChartType(state.series, action.payload);
 
       // The Metric card has always shown the total unique count. Existing
       // reports are backfilled to 'count' by migration, so default a newly
@@ -383,6 +436,22 @@ export const reportSlice = createSlice({
         state.options.yAxisScale = action.payload;
       }
     },
+    changeTimeToConvert(
+      state,
+      action: PayloadAction<ITimeToConvertAggregation | undefined>
+    ) {
+      state.dirty = true;
+      if (!state.options || state.options.type !== 'funnel') {
+        state.options = {
+          type: 'funnel',
+          funnelGroup: undefined,
+          funnelWindow: undefined,
+          timeToConvert: action.payload,
+        };
+      } else {
+        state.options.timeToConvert = action.payload;
+      }
+    },
     changeOptions(state, action: PayloadAction<IReportOptions | undefined>) {
       state.dirty = true;
       state.options = action.payload || undefined;
@@ -503,6 +572,7 @@ export const {
   changeFunnelGroup,
   changeFunnelWindow,
   changeConversionYAxisScale,
+  changeTimeToConvert,
   changeOptions,
   changeSankeyMode,
   changeSankeySteps,

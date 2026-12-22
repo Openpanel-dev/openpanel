@@ -29,6 +29,7 @@ interface ConversionRow {
 
 interface Props {
   data: ConversionData;
+  dates: string[];
   visibleIds: ReadonlySet<string>;
   /** Absent on read-only pages, which hides the checkboxes. */
   onToggle?: (id: string) => void;
@@ -65,6 +66,7 @@ const IDENTITY: ReportRowIdentity<ConversionRow> = {
 
 export function ConversionTable({
   data,
+  dates,
   visibleIds,
   onToggle,
   onUnselectAll,
@@ -75,10 +77,6 @@ export function ConversionTable({
   } = useReportChartContext();
   const formatDate = useFormatDateInterval({ interval, short: true });
 
-  const dates = useMemo(
-    () => data.current[0]?.data.map((item) => item.date) ?? [],
-    [data.current]
-  );
   const rows = useMemo(
     () =>
       data.current.map((serie, index): ConversionRow => {

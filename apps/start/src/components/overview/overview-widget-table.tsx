@@ -321,11 +321,13 @@ export function OverviewWidgetTablePages({
                     )}
                   </button>
                   <a
+                    aria-label={`Open ${item.origin}${item.path} in a new tab`}
+                    className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/row:opacity-100"
                     href={item.origin + item.path}
                     rel="noreferrer"
                     target="_blank"
                   >
-                    <ExternalLinkIcon className="size-3 opacity-0 transition-opacity group-hover/row:opacity-100" />
+                    <ExternalLinkIcon className="size-3" />
                   </a>
                 </div>
               </Tooltiper>
@@ -456,11 +458,13 @@ export function OverviewWidgetTableEntries({
                     )}
                   </button>
                   <a
+                    aria-label={`Open ${item.origin}${item.path} in a new tab`}
+                    className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/row:opacity-100"
                     href={item.origin + item.path}
                     rel="noreferrer"
                     target="_blank"
                   >
-                    <ExternalLinkIcon className="size-3 opacity-0 transition-opacity group-hover/row:opacity-100" />
+                    <ExternalLinkIcon className="size-3" />
                   </a>
                 </div>
               </Tooltiper>
@@ -556,11 +560,13 @@ export function OverviewWidgetTableBots({
                     {getPath(item.path)}
                   </button>
                   <a
+                    aria-label={`Open ${item.origin}${item.path} in a new tab`}
+                    className="opacity-0 transition-opacity focus-visible:opacity-100 group-hover/row:opacity-100"
                     href={item.origin + item.path}
                     rel="noreferrer"
                     target="_blank"
                   >
-                    <ExternalLinkIcon className="size-3 opacity-0 transition-opacity group-hover/row:opacity-100" />
+                    <ExternalLinkIcon className="size-3" />
                   </a>
                 </div>
               </Tooltiper>

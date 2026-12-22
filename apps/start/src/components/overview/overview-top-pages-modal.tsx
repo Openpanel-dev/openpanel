@@ -51,13 +51,14 @@ export default function OverviewTopPagesModal({
               {item.path || <span className="opacity-40">Not set</span>}
             </button>
             <a
-              className="flex-shrink-0"
+              aria-label={`Open ${item.origin}${item.path} in a new tab`}
+              className="flex-shrink-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/row:opacity-100"
               href={item.origin + item.path}
               onClick={(e) => e.stopPropagation()}
               rel="noreferrer"
               target="_blank"
             >
-              <ExternalLinkIcon className="size-3 opacity-0 transition-opacity group-hover/row:opacity-100" />
+              <ExternalLinkIcon className="size-3" />
             </a>
           </div>
         </Tooltiper>

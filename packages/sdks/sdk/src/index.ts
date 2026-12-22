@@ -69,6 +69,75 @@ export interface ReplayPayload {
   sessionId?: string;
 }
 
+export type AiEventKind = 'generation' | 'embedding' | 'span' | 'trace';
+
+export interface AiUsage {
+  /** Includes cached tokens. */
+  inputTokens?: number;
+  /** Includes reasoning tokens. */
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  reasoningTokens?: number;
+}
+
+export interface AiError {
+  message: string;
+  code?: string;
+  httpStatus?: number;
+}
+
+export interface AiModelParameters {
+  temperature?: number;
+  maxTokens?: number;
+  topP?: number;
+  topK?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  seed?: number;
+  stopSequences?: string[];
+  [key: string]: unknown;
+}
+
+/** One AI observability event: a model call, an embedding, a span or a trace root. */
+export interface AiPayload {
+  kind: AiEventKind;
+  /** Groups every event of one request. */
+  traceId: string;
+  /** Defaults to the event id. */
+  spanId?: string;
+  /** A span id or the trace id. */
+  parentId?: string;
+  /** Display name of this step or trace, e.g. `summarize`. */
+  name?: string;
+  /** Groups traces into a conversation or thread. */
+  conversationId?: string;
+  model?: string;
+  provider?: string;
+  /** Messages for a generation, any JSON for a span or trace, strings for an embedding. */
+  input?: unknown;
+  output?: unknown;
+  tools?: unknown;
+  usage?: AiUsage;
+  /** USD. When given it is stored as is instead of being computed. */
+  cost?: number;
+  latencyMs?: number;
+  timeToFirstTokenMs?: number;
+  error?: AiError | null;
+  stopReason?: string;
+  stream?: boolean;
+  modelParameters?: AiModelParameters;
+  /** Drops input, output and tools before storage. */
+  privacyMode?: boolean;
+  properties?: Record<string, unknown>;
+  profileId?: ProfileId;
+  groups?: string[] | null;
+  /** Binds the event to a web session's device. */
+  deviceId?: string;
+  /** ISO 8601. Back-dates the event. */
+  timestamp?: string;
+}
+
 export type TrackHandlerPayload =
   | { type: 'track'; payload: TrackPayload }
   | { type: 'identify'; payload: IdentifyPayload }
@@ -77,7 +146,8 @@ export type TrackHandlerPayload =
   | { type: 'alias'; payload: AliasPayload }
   | { type: 'replay'; payload: ReplayPayload }
   | { type: 'group'; payload: GroupPayload }
-  | { type: 'assign_group'; payload: AssignGroupPayload };
+  | { type: 'assign_group'; payload: AssignGroupPayload }
+  | { type: 'ai'; payload: AiPayload };
 
 export interface TrackProperties {
   [key: string]: unknown;
@@ -101,6 +171,12 @@ export interface OpenPanelOptions {
   filter?: (payload: TrackHandlerPayload) => boolean;
   /** When true, events are queued until `ready()` is called (same as waitForProfile). */
   disabled?: boolean;
+  /**
+   * A device id you persist yourself, e.g. in a first-party cookie, so a
+   * returning visitor keeps the same device across days. Without it the
+   * device is derived from IP and user agent with a salt that rotates daily.
+   */
+  deviceId?: string;
   debug?: boolean;
 }
 
@@ -113,6 +189,9 @@ export class OpenPanel {
   sessionId?: string;
   global?: Record<string, unknown>;
   queue: TrackHandlerPayload[] = [];
+  /** Bumped when setDeviceId() changes the device, so replies to requests
+   *  sent before the change are not adopted. */
+  private deviceGeneration = 0;
 
   constructor(options: OpenPanelOptions) {
     this.options = options;
@@ -163,25 +242,44 @@ export class OpenPanel {
         __timestamp: new Date().toISOString(),
       };
     }
+    if (payload.type === 'ai' && !payload.payload.timestamp) {
+      payload.payload.timestamp = new Date().toISOString();
+    }
 
     this.queue.push(payload);
   }
 
   async send(payload: TrackHandlerPayload) {
-    if (this.options.filter && !this.options.filter(payload)) {
-      return Promise.resolve();
-    }
-
     if (this.shouldQueue(payload)) {
       this.addQueue(payload);
       return Promise.resolve();
     }
 
+    // The stored device id is read at dispatch, so a queued event takes the
+    // id that is current when it leaves, not the one it was queued under.
+    // The filter runs on what is about to be sent, device id included.
+    const dispatched = this.withStoredDeviceId(payload);
+    if (this.options.filter && !this.options.filter(dispatched)) {
+      return Promise.resolve();
+    }
+    const sentDeviceId = this.sentDeviceId(dispatched);
+    const generation = this.deviceGeneration;
+
     // Disable keepalive for replay since it has a hard body limit and breaks the request
     const result = await this.api.fetch<
       TrackHandlerPayload,
       { deviceId: string; sessionId: string }
-    >('/track', payload, { keepalive: payload.type !== 'replay' });
+    >('/track', dispatched, { keepalive: payload.type !== 'replay' });
+    // An ai event is stored without a device or session, so its empty ids
+    // must not replace the ones the other events resolved.
+    const isStale = generation !== this.deviceGeneration;
+    if (
+      payload.type === 'ai' ||
+      isStale ||
+      !this.resolvesActiveDevice(payload, sentDeviceId)
+    ) {
+      return result;
+    }
     this.deviceId = result?.deviceId;
     const hadSession = !!this.sessionId;
     this.sessionId = result?.sessionId;
@@ -217,6 +315,26 @@ export class OpenPanel {
           ...(this.global ?? {}),
           ...rest,
         },
+      },
+    });
+  }
+
+  /**
+   * Records one AI observability event (a model call, embedding, span or
+   * trace root). The sticky profile id and groups from `identify()` /
+   * `setGroups()` are merged in, like `track()`.
+   */
+  ai(payload: AiPayload) {
+    this.log('ai event', payload.kind, payload.traceId);
+    const mergedGroups = [
+      ...new Set([...this.groups, ...(payload.groups ?? [])]),
+    ];
+    return this.send({
+      type: 'ai',
+      payload: {
+        ...payload,
+        profileId: payload.profileId ?? this.profileId,
+        groups: mergedGroups.length > 0 ? mergedGroups : undefined,
       },
     });
   }
@@ -308,8 +426,35 @@ export class OpenPanel {
     });
   }
 
+  /**
+   * Use a device id you persist yourself (see the `deviceId` option). Events
+   * queued before this call, e.g. while waiting for consent, are sent with it
+   * too. Call without an id to go back to the IP and user agent device.
+   */
+  setDeviceId(deviceId?: string) {
+    this.log('set device id', deviceId);
+    const nextDeviceId = deviceId || undefined;
+    // The session belongs to the old device; replay chunks wait for the
+    // session the next event resolves for the new one.
+    if (this.changesDevice(nextDeviceId)) {
+      this.deviceId = undefined;
+      this.sessionId = undefined;
+      this.deviceGeneration += 1;
+    }
+    this.options.deviceId = nextDeviceId;
+  }
+
   getDeviceId(): string {
-    return this.deviceId ?? '';
+    return this.options.deviceId || this.deviceId || '';
+  }
+
+  /** Storing the id the browser already has keeps its device and session. */
+  protected changesDevice(deviceId?: string): boolean {
+    const nextDeviceId = deviceId || undefined;
+    if (nextDeviceId) {
+      return nextDeviceId !== this.getDeviceId();
+    }
+    return Boolean(this.options.deviceId);
   }
 
   getSessionId(): string {
@@ -330,11 +475,71 @@ export class OpenPanel {
     this.sessionId = undefined;
   }
 
+  /** An id passed with the event itself wins over the stored one. */
+  private withStoredDeviceId(
+    payload: TrackHandlerPayload
+  ): TrackHandlerPayload {
+    const storedDeviceId = this.options.deviceId;
+    if (!storedDeviceId) {
+      return payload;
+    }
+    if (payload.type === 'track') {
+      return {
+        ...payload,
+        payload: {
+          ...payload.payload,
+          properties: {
+            __deviceId: storedDeviceId,
+            ...payload.payload.properties,
+          },
+        },
+      };
+    }
+    if (payload.type === 'ai') {
+      return {
+        ...payload,
+        payload: {
+          ...payload.payload,
+          deviceId: payload.payload.deviceId ?? storedDeviceId,
+        },
+      };
+    }
+    return payload;
+  }
+
+  private sentDeviceId(payload: TrackHandlerPayload): unknown {
+    if (payload.type === 'track') {
+      return payload.payload.properties?.__deviceId;
+    }
+    return undefined;
+  }
+
+  /**
+   * Whether a reply names the browser's current device. The server resolves a
+   * stored id only on track events and answers every other type with the IP
+   * and user agent device, and a per-event override on a track event names
+   * another device than the stored one.
+   */
+  private resolvesActiveDevice(
+    payload: TrackHandlerPayload,
+    sentDeviceId: unknown
+  ): boolean {
+    const activeDeviceId = this.options.deviceId;
+    if (!activeDeviceId) {
+      return true;
+    }
+    return payload.type === 'track' && sentDeviceId === activeDeviceId;
+  }
+
+  /** Apply identity learned after queueing while preserving explicit bindings. */
   private buildFlushPayload(
     item: TrackHandlerPayload
   ): TrackHandlerPayload['payload'] {
     if (item.type === 'replay') {
-      return item.payload;
+      return {
+        ...item.payload,
+        sessionId: item.payload.sessionId ?? this.sessionId,
+      };
     }
     if (item.type === 'track') {
       const queuedGroups =
@@ -360,6 +565,16 @@ export class OpenPanel {
       return {
         ...item.payload,
         profileId: item.payload.profileId ?? this.profileId,
+      };
+    }
+    if (item.type === 'ai') {
+      const mergedGroups = [
+        ...new Set([...this.groups, ...(item.payload.groups ?? [])]),
+      ];
+      return {
+        ...item.payload,
+        profileId: item.payload.profileId ?? this.profileId,
+        groups: mergedGroups.length > 0 ? mergedGroups : undefined,
       };
     }
     return item.payload;

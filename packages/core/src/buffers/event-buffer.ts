@@ -109,7 +109,7 @@ export class EventBuffer extends BaseBuffer {
   /** Built once, on first use; see `asRedeliverable`. */
   private redeliverableView: EventBuffer | null = null;
 
-  private queueKey = 'event_buffer:queue';
+  private readonly queueKey = 'event_buffer:queue';
 
   constructor(deps: BufferDeps) {
     super(deps, {
@@ -390,31 +390,38 @@ export class EventBuffer extends BaseBuffer {
 
   /** Inserts and trims one batch from the head of the queue; returns its size. */
   private async processBatch(): Promise<number> {
-    const redis = getRedisCache();
-
-    const lrangeStart = performance.now();
-    const queueEvents = await redis.lrange(
-      this.queueKey,
-      0,
-      this.batchSize - 1
-    );
-    const lrangeMs = performance.now() - lrangeStart;
-
-    if (queueEvents.length === 0) {
-      this.reportFlushStats({ rowsProcessed: 0, phases: { lrangeMs } });
-      return 0;
-    }
-
+    const ch = this.resolveCh();
     // The queued lines are already JSONEachRow, and the client's custom
     // `json.stringify` (CLICKHOUSE_OPTIONS) passes strings through unchanged,
     // so the bytes go from Redis to the CH HTTP body without a parse.
+    const { lines, rejected } = await this.commitBatch({
+      batchSize: this.batchSize,
+      chunkSize: this.chunkSize,
+      insert: (chunk) =>
+        ch.insert({
+          table: 'events',
+          values: this.jsonEachRowStream(chunk),
+          format: 'JSONEachRow',
+          clickhouse_settings: this.getClickhouseSettings(),
+        }),
+    });
+    await this.publishBatchCounts(lines, rejected);
+    return lines.length;
+  }
+
+  /** Rejected lines were not stored, so they are not new events. */
+  private async publishBatchCounts(
+    lines: string[],
+    rejected: ReadonlySet<string>
+  ): Promise<void> {
     const countByProject = new Map<string, number>();
-    const yieldEvery = this.getYieldInterval(queueEvents.length, {
+    const yieldEvery = this.getYieldInterval(lines.length, {
       min: 1000,
       max: 5000,
     });
-    for (let i = 0; i < queueEvents.length; i++) {
-      const projectId = extractProjectId(queueEvents[i]!);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const projectId = rejected.has(line) ? null : extractProjectId(line);
       if (projectId) {
         countByProject.set(projectId, (countByProject.get(projectId) ?? 0) + 1);
       }
@@ -422,34 +429,9 @@ export class EventBuffer extends BaseBuffer {
         await this.yieldToEventLoop();
       }
     }
-
-    const ch = this.resolveCh();
-    const chStart = performance.now();
-    await this.parallelLimit(
-      this.chunks(queueEvents, this.chunkSize),
-      (chunk) =>
-        ch.insert({
-          table: 'events',
-          values: this.jsonEachRowStream(chunk),
-          format: 'JSONEachRow',
-          clickhouse_settings: this.getClickhouseSettings(),
-        })
-    );
-    const chInsertMs = performance.now() - chStart;
-
     for (const [projectId, count] of countByProject) {
       publishEvent('events', 'batch', { projectId, count });
     }
-
-    const trimStart = performance.now();
-    await redis.ltrim(this.queueKey, queueEvents.length, -1);
-    const trimMs = performance.now() - trimStart;
-
-    this.reportFlushStats({
-      rowsProcessed: queueEvents.length,
-      phases: { lrangeMs, chInsertMs, trimMs },
-    });
-    return queueEvents.length;
   }
 
   public async getActiveVisitorCount(projectId: string): Promise<number> {

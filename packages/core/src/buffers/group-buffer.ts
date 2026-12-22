@@ -6,7 +6,7 @@ import { formatClickhouseDate } from '../shared/ch-dates';
 import { TABLE_NAMES } from '../shared/ch-tables';
 import { BaseBuffer, type BufferDeps } from './base-buffer';
 
-type IGroupBufferEntry = {
+interface IGroupBufferEntry {
   project_id: string;
   id: string;
   type: string;
@@ -15,24 +15,24 @@ type IGroupBufferEntry = {
   created_at: string;
   version: string;
   deleted: number;
-};
+}
 
-type IGroupCacheEntry = {
+interface IGroupCacheEntry {
   id: string;
   project_id: string;
   type: string;
   name: string;
   properties: Record<string, string>;
   created_at: string;
-};
+}
 
-export type IGroupBufferInput = {
+export interface IGroupBufferInput {
   id: string;
   projectId: string;
   type: string;
   name: string;
   properties?: Record<string, unknown>;
-};
+}
 
 const DEFAULT_BATCH_SIZE = 200;
 const DEFAULT_CHUNK_SIZE = 1000;
@@ -143,10 +143,16 @@ export class GroupBuffer extends BaseBuffer {
           .exec();
 
         if (!result) {
-          this.logger.error({ input }, 'Failed to add group to Redis');
+          this.logger.error(
+            { id: input.id, projectId: input.projectId },
+            'Failed to add group to Redis'
+          );
         }
       } catch (error) {
-        this.logger.error({ err: error, input }, 'Failed to add group');
+        this.logger.error(
+          { err: error, id: input.id, projectId: input.projectId },
+          'Failed to add group'
+        );
       }
     });
   }
@@ -160,36 +166,19 @@ export class GroupBuffer extends BaseBuffer {
   }
 
   private async processBatch(): Promise<number> {
-    const lrangeStart = performance.now();
-    const items = await this.redis.lrange(this.redisKey, 0, this.batchSize - 1);
-    const lrangeMs = performance.now() - lrangeStart;
-
-    if (items.length === 0) {
-      this.reportFlushStats({ rowsProcessed: 0, phases: { lrangeMs } });
-      return 0;
-    }
-
-    // Raw passthrough: each Redis entry is already a JSONEachRow line.
     const ch = this.resolveCh();
-    const chStart = performance.now();
-    await this.parallelLimit(this.chunks(items, this.chunkSize), (chunk) =>
-      ch.insert({
-        table: TABLE_NAMES.groups,
-        values: this.jsonEachRowStream(chunk),
-        format: 'JSONEachRow',
-        clickhouse_settings: this.getClickhouseSettings(),
-      })
-    );
-    const chInsertMs = performance.now() - chStart;
-
-    const trimStart = performance.now();
-    await this.redis.ltrim(this.redisKey, items.length, -1);
-    const trimMs = performance.now() - trimStart;
-
-    this.reportFlushStats({
-      rowsProcessed: items.length,
-      phases: { lrangeMs, chInsertMs, trimMs },
+    // Raw passthrough: each Redis entry is already a JSONEachRow line.
+    const { lines } = await this.commitBatch({
+      batchSize: this.batchSize,
+      chunkSize: this.chunkSize,
+      insert: (chunk) =>
+        ch.insert({
+          table: TABLE_NAMES.groups,
+          values: this.jsonEachRowStream(chunk),
+          format: 'JSONEachRow',
+          clickhouse_settings: this.getClickhouseSettings(),
+        }),
     });
-    return items.length;
+    return lines.length;
   }
 }

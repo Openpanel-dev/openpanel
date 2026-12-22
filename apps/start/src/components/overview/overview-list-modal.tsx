@@ -129,6 +129,7 @@ export function OverviewListModal<T extends OverviewListItem>({
           <div className="relative">
             <SearchIcon className="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
+              aria-label={searchPlaceholder}
               className="pl-9"
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={searchPlaceholder}
@@ -198,9 +199,7 @@ export function OverviewListModal<T extends OverviewListItem>({
                       `1fr ${hasRevenue ? '100px' : ''} ${hasPageviews ? '80px' : ''} ${showSessions ? '80px' : ''}`.trim(),
                   }}
                 >
-                  <div className="min-w-0 truncate pr-2">
-                    {renderItem(item)}
-                  </div>
+                  <div className="min-w-0 pr-2">{renderItem(item)}</div>
 
                   {hasRevenue && (
                     <div className="flex items-center justify-end gap-2">

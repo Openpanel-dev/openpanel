@@ -14,7 +14,7 @@ import { createProjectTitle } from '@/utils/title';
 const searchSchema = z.object({
   /** Conversation id. Absent means a new chat. */
   c: z.string().optional(),
-  /** A question to send on arrival. */
+  /** A question to prefill the composer with; the user sends it. */
   q: z.string().optional(),
   hint: zChatLaunchHint.optional(),
 });
@@ -125,14 +125,6 @@ function Component() {
   );
 }
 
-/**
- * Pinned to the viewport instead of the page's `h-screen` column, so Chrome's
- * mobile toolbar cannot push the composer off screen.
- */
 function ChatFrame({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="fixed inset-x-0 top-16 bottom-0 flex lg:top-0 lg:left-72">
-      {children}
-    </div>
-  );
+  return <div className="flex min-h-0 flex-1">{children}</div>;
 }

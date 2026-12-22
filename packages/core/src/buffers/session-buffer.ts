@@ -25,6 +25,9 @@ export function resolveSessionTimeoutMs(config: CoreConfig): number {
   return config.session.timeoutMs ?? DEFAULT_SESSION_TIMEOUT_MS;
 }
 
+/** A session row is rewritten on every event, so its group union is capped. */
+const MAX_SESSION_GROUPS = 100;
+
 const sessionKey = (projectId: string, deviceId: string) =>
   `session:${projectId}:${deviceId}`;
 const profileIndexKey = (projectId: string, profileId: string) =>
@@ -84,15 +87,15 @@ function pickUtm(
   return v ? String(v) : '';
 }
 
+/** A batch keeps the squash setting it started with, as its chunks depend on it. */
+const SQUASH_TRANSFORM = 'squash';
+
 // Large enough that a busy session's versions share a batch and squash.
 const DEFAULT_BATCH_SIZE = 10_000;
 
 export class SessionBuffer extends BaseBuffer {
   private readonly batchSize =
     this.deps.config.buffers.session.batchSize ?? DEFAULT_BATCH_SIZE;
-  // One insert per batch by default: a failed chunk keeps the whole batch
-  // queued, so chunks that already landed would be inserted again, and a
-  // duplicated sign row corrupts the collapsed session.
   private readonly chunkSize =
     this.deps.config.buffers.session.chunkSize ?? this.batchSize;
 
@@ -152,6 +155,26 @@ export class SessionBuffer extends BaseBuffer {
     return hits.map((hit) =>
       hit ? getSafeJson<IClickhouseSession>(hit) : null
     );
+  }
+
+  /**
+   * Drops the queued rows of deleted sessions, both signs of every version. A
+   * row that started after the session's cut-off is a returning visitor's: the
+   * session id is derived from the device and the time, so it can come back.
+   */
+  async removeQueuedSessions(
+    projectId: string,
+    cutoffBySession: ReadonlyMap<string, Date>
+  ): Promise<void> {
+    await this.removeQueued((line) => {
+      const row = getSafeJson<IClickhouseSession>(line);
+      const cutoff = row && cutoffBySession.get(row.id);
+      return Boolean(
+        cutoff &&
+          row.project_id === projectId &&
+          fromClickhouseDate(row.created_at) <= cutoff
+      );
+    });
   }
 
   /**
@@ -317,7 +340,7 @@ export class SessionBuffer extends BaseBuffer {
     if (payload.groups?.length) {
       current.groups = [
         ...new Set([...(current.groups ?? []), ...payload.groups]),
-      ];
+      ].slice(0, MAX_SESSION_GROUPS);
     }
 
     return { current, chRows: [current, oldRow] };
@@ -369,7 +392,7 @@ export class SessionBuffer extends BaseBuffer {
       utm_campaign: pickUtm(payload, 'utm_campaign'),
       utm_content: pickUtm(payload, 'utm_content'),
       utm_term: pickUtm(payload, 'utm_term'),
-      groups: payload.groups ?? [],
+      groups: (payload.groups ?? []).slice(0, MAX_SESSION_GROUPS),
       sign: 1,
       version: 1,
     };
@@ -532,28 +555,39 @@ export class SessionBuffer extends BaseBuffer {
 
   /** Inserts and trims one batch from the head of the list; returns its size. */
   private async processBatch(): Promise<number> {
-    const lrangeStart = performance.now();
-    const events = await this.redis.lrange(
-      this.redisKey,
-      0,
-      this.batchSize - 1
-    );
-    const lrangeMs = performance.now() - lrangeStart;
-    if (events.length === 0) {
-      this.reportFlushStats({ rowsProcessed: 0, phases: { lrangeMs } });
-      return 0;
-    }
+    const ch = this.resolveCh();
+    const { lines } = await this.commitBatch({
+      batchSize: this.batchSize,
+      chunkSize: this.chunkSize,
+      transform: this.squashEnabled ? SQUASH_TRANSFORM : 'unsquashed',
+      toRows: (batch, transform) =>
+        this.toSessionRows(batch, transform === SQUASH_TRANSFORM),
+      // Chunks may land in any order: VersionedCollapsingMergeTree collapses
+      // by (sign, version), not by insert order.
+      insert: (chunk) =>
+        ch.insert({
+          table: TABLE_NAMES.sessions,
+          values: chunk,
+          format: 'JSONEachRow',
+        }),
+    });
+    return lines.length;
+  }
 
-    const transformStart = performance.now();
+  /** Same lines, same rows in the same order: a retried chunk must match. */
+  private toSessionRows(
+    lines: string[],
+    isSquashed: boolean
+  ): IClickhouseSession[] {
     const parsed: IClickhouseSession[] = [];
-    for (const e of events) {
-      const s = getSafeJson<IClickhouseSession>(e);
-      if (!s) {
+    for (const line of lines) {
+      const session = getSafeJson<IClickhouseSession>(line);
+      if (!session) {
         continue;
       }
       // Freshly parsed object — safe to clamp in place, no clone needed.
-      s.duration = Math.max(0, s.duration || 0);
-      parsed.push(s);
+      session.duration = Math.max(0, session.duration || 0);
+      parsed.push(session);
     }
 
     // A busy session appends a (-1, +1) pair per extend within one flush.
@@ -562,36 +596,7 @@ export class SessionBuffer extends BaseBuffer {
     // per version to insert only the boundary rows.
     //
     // Set SESSION_BUFFER_SQUASH=false to disable as a safety hatch.
-    const sessions = this.squashEnabled
-      ? this.squashSessionsByVersion(parsed)
-      : parsed;
-    const transformMs = performance.now() - transformStart;
-
-    // Chunks may land in any order: VersionedCollapsingMergeTree collapses by
-    // (sign, version), not by insert order.
-    const ch = this.resolveCh();
-    const chStart = performance.now();
-    await this.parallelLimit(this.chunks(sessions, this.chunkSize), (chunk) =>
-      ch.insert({
-        table: TABLE_NAMES.sessions,
-        values: chunk,
-        format: 'JSONEachRow',
-      })
-    );
-    const chInsertMs = performance.now() - chStart;
-
-    // Trim only after a successful insert — on failure the rows stay queued.
-    // Don't swallow: let it propagate so the base flush records result:'error'
-    // (and the next flush retries the still-queued rows).
-    const trimStart = performance.now();
-    await this.redis.ltrim(this.redisKey, events.length, -1);
-    const trimMs = performance.now() - trimStart;
-
-    this.reportFlushStats({
-      rowsProcessed: events.length,
-      phases: { lrangeMs, transformMs, chInsertMs, trimMs },
-    });
-    return events.length;
+    return isSquashed ? this.squashSessionsByVersion(parsed) : parsed;
   }
 
   protected getRedisListKey(): string {

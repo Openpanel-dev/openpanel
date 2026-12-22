@@ -16,14 +16,22 @@ import {
 } from '../../cacheable-per-deps';
 import { chQuery } from '../../ch-query';
 import { sendEmail } from '../../clients/email';
-import { TRPCBadRequestError, TRPCNotFoundError } from '../../rpc/errors';
+import {
+  TRPCBadRequestError,
+  TRPCForbiddenError,
+  TRPCNotFoundError,
+} from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
+
+type MembershipDeps = Pick<ServiceDeps, 'db' | 'config'>;
+
 import {
   getOrganizationAccess,
   getProjectAccess,
 } from '../../shared/access-lookups';
 import { formatClickhouseDate } from '../../shared/ch-dates';
 import { replicatedTarget, TABLE_NAMES } from '../../shared/ch-tables';
+import { PROJECT_TABLES } from '../../shared/project-tables';
 import {
   DEFAULT_TIMEZONE,
   type InvitableRole,
@@ -191,7 +199,7 @@ export async function getMembers(
 }
 
 function writeMemberProjects(
-  deps: ServiceDeps,
+  deps: MembershipDeps,
   memberId: string,
   projectScope: ProjectScope,
   grants: IProjectAccessGrant[]
@@ -223,7 +231,7 @@ function writeMemberProjects(
  * concurrent request can cache the old answer again.
  */
 async function clearMemberAccessCache(
-  deps: ServiceDeps,
+  deps: MembershipDeps,
   { userId, organizationId }: { userId: string; organizationId: string }
 ): Promise<void> {
   const projects = await deps.db.project.findMany({
@@ -239,12 +247,12 @@ async function clearMemberAccessCache(
 }
 
 export async function connectUserToOrganization(
-  deps: ServiceDeps,
+  deps: MembershipDeps,
   {
     user,
     inviteId,
   }: {
-    user: User;
+    user: Pick<User, 'id' | 'email'>;
     inviteId: string;
   }
 ) {
@@ -315,13 +323,47 @@ export async function connectUserToOrganization(
     organizationId: invite.organizationId,
   });
 
-  await db.invite.delete({
+  // deleteMany: a concurrent acceptance may already have consumed it.
+  await db.invite.deleteMany({
     where: {
       id: inviteId,
     },
   });
 
   return member;
+}
+
+/**
+ * Join an organization from an invite while signed in. The session's email must
+ * be the invited address, so an account that merely registered that address
+ * without proving it still cannot take the invite without the link.
+ */
+export async function acceptInvite(
+  deps: ServiceDeps,
+  { userId, inviteId }: { userId: string; inviteId: string }
+): Promise<{ organizationId: string }> {
+  const [user, invite] = await Promise.all([
+    deps.db.user.findUniqueOrThrow({ where: { id: userId } }),
+    deps.db.invite.findUnique({ where: { id: inviteId } }),
+  ]);
+
+  if (!invite) {
+    throw new TRPCNotFoundError('Invite not found');
+  }
+  if (invite.email.toLowerCase() !== user.email.toLowerCase()) {
+    throw new TRPCForbiddenError(
+      'This invitation was sent to a different email address'
+    );
+  }
+  if (deps.config.auth.allowInvitation === false) {
+    throw new TRPCForbiddenError('Invitations are not allowed');
+  }
+  if (invite.expiresAt < new Date()) {
+    throw new TRPCBadRequestError('This invitation has expired');
+  }
+
+  await connectUserToOrganization(deps, { user, inviteId });
+  return { organizationId: invite.organizationId };
 }
 
 export async function getOrganizationBillingEventsCount(
@@ -645,31 +687,53 @@ export async function deleteProjects(deps: ServiceDeps, projectIds: string[]) {
   return projects;
 }
 
+/**
+ * The api serves before ClickHouse migrations finish, so a table may be missing.
+ * Asks every node: a table only some have must fail its delete and be retried,
+ * not be skipped with rows left on the others.
+ */
+async function findExistingTables(
+  deps: ServiceDeps,
+  names: string[]
+): Promise<Set<string>> {
+  const source = deps.config.clickhouseClustered
+    ? sql`clusterAllReplicas('{cluster}', system.tables)`
+    : sql`system.tables`;
+  const rows = await chQuery<{ name: string }>(
+    deps,
+    sql`SELECT DISTINCT name FROM ${source} WHERE database = currentDatabase() AND name IN ${sql.array('String', names)}`
+  );
+  return new Set(rows.map((row) => row.name));
+}
+
 export async function deleteFromClickhouse(
   deps: ServiceDeps,
   projectIds: string[]
 ) {
   const ch = deps.ch;
+  const { clickhouseClustered } = deps.config;
   const where = sql`project_id IN ${sql.array('String', projectIds)}`;
-  const tables = [
-    TABLE_NAMES.events,
-    TABLE_NAMES.profiles,
-    TABLE_NAMES.events_bots,
-    TABLE_NAMES.sessions,
-    TABLE_NAMES.cohort_events_mv,
-    TABLE_NAMES.dau_mv,
-    TABLE_NAMES.event_names_mv,
-    TABLE_NAMES.event_property_values_mv,
-    TABLE_NAMES.cohort_members,
-    TABLE_NAMES.cohort_metadata,
-    TABLE_NAMES.event_profile_summary_mv,
-    TABLE_NAMES.event_property_profile_summary_mv,
-  ];
+  const storageName = (name: string) =>
+    clickhouseClustered ? `${name}_replicated` : name;
+  const existing = await findExistingTables(
+    deps,
+    PROJECT_TABLES.map((table) => storageName(table.name))
+  );
+  if (existing.size === 0) {
+    // Going on would remove the project from Postgres and strand its rows.
+    throw new Error(
+      'No project tables found in ClickHouse: check CLICKHOUSE_CLUSTER and the database in CLICKHOUSE_URL'
+    );
+  }
 
-  for (const table of tables) {
-    const target = replicatedTarget(deps.config.clickhouseClustered, table);
+  for (const { name, isMaterializedView } of PROJECT_TABLES) {
+    if (!existing.has(storageName(name))) {
+      deps.logger.info({ table: name }, 'Project deletion skips missing table');
+      continue;
+    }
+    const target = replicatedTarget(clickhouseClustered, name);
     // If materialized view, use ALTER TABLE since DELETE is not supported
-    const statement = table.endsWith('_mv')
+    const statement = isMaterializedView
       ? sql`ALTER TABLE ${target} DELETE WHERE ${where};`
       : sql`DELETE FROM ${target} WHERE ${where};`;
 
@@ -914,7 +978,9 @@ export async function inviteUserToOrganization(
     },
   });
 
-  if (userExists) {
+  // Only a verified address may join without the link: anyone can register
+  // an unverified account under someone else's email.
+  if (userExists?.emailVerified) {
     const member = await connectUserToOrganization(deps, {
       user: userExists,
       inviteId: invite.id,
@@ -1043,10 +1109,16 @@ export async function updateOrganizationMemberAccess(
       userId: input.targetUserId,
       organizationId: input.organizationId,
     },
-    select: { id: true },
+    select: { id: true, role: true },
   });
   if (!member) {
     throw new TRPCNotFoundError('User is not a member of this organization');
+  }
+  const isOwner = normalizeOrganizationRole(member.role) === 'owner';
+  if (isOwner && input.projectScope === 'selected') {
+    throw new TRPCBadRequestError(
+      'An owner always has access to every project'
+    );
   }
   const access = input.projectScope === 'all' ? [] : input.access;
   await assertProjectsInOrganization(deps, input.organizationId, access);
@@ -1098,6 +1170,10 @@ export function createOrganizationService(
       getInvites(deps, organizationId),
     getInvite: (inviteId: string): ReturnType<typeof getInviteById> =>
       getInviteById(deps, inviteId),
+    acceptInvite: (input: {
+      userId: string;
+      inviteId: string;
+    }): Promise<{ organizationId: string }> => acceptInvite(deps, input),
     runDeleteCron: (): Promise<DeleteCronResult> => runDeleteCron(deps),
   };
 }

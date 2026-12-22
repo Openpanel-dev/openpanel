@@ -2,10 +2,11 @@
 // out of the eager barrel chain (jobs.registry.ts, services.ts) that pulls this module in.
 
 import type { Integration, Prisma } from '@openpanel/db/src/prisma-client';
-import { stripLeadingAndTrailingSlashes } from '@openpanel/shared';
-import { pathOr } from 'ramda';
+import { toDots } from '@openpanel/shared';
+import { path, pathOr } from 'ramda';
 import { cacheablePerDb, type DbScope } from '../../cacheable-per-deps';
 import { sendEmail } from '../../clients/email';
+import type { Logger } from '../../logger';
 import { TRPCBadRequestError, TRPCForbiddenError } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
 import { listProjectMemberEmails } from '../../shared/access-lookups';
@@ -21,11 +22,21 @@ import {
   getServerIntegration,
   redactIntegration,
 } from '../integration/src/registry';
+import {
+  type IProjectFilterEvent,
+  isUnfilledFilter,
+} from '../project/project.constants';
 import type {
   IChartEvent,
   IChartEventFilter,
+  IChartEventFilterValue,
 } from '../report/report.constants';
 import type { ICreateNotificationRule } from './notification.constants';
+import {
+  testFilterPattern,
+  toFilterPattern,
+  validateFilterPattern,
+} from './src/filter-regex';
 
 export const APP_NOTIFICATION_INTEGRATION_ID = 'app';
 export const EMAIL_NOTIFICATION_INTEGRATION_ID = 'email';
@@ -85,35 +96,168 @@ export const getNotificationRulesByProjectId = cacheablePerDb(
   { cacheEmptyArray: true }
 );
 
+/** ClickHouse flattens an object or array into `<name>.<key>`, so `<name>` itself is empty there. */
+function toPropertyText(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.trim();
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  return '';
+}
+
+/** `Number('')` and `Number(null)` are 0, which would make a missing value match. */
+function toNumberOrNull(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return value;
+  }
+  if (typeof value !== 'string' || value.trim() === '') {
+    return null;
+  }
+  const parsed = Number(value);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function compareAsNumbers(
+  left: unknown,
+  right: unknown,
+  compare: (left: number, right: number) => boolean
+): boolean {
+  const leftNumber = toNumberOrNull(left);
+  const rightNumber = toNumberOrNull(right);
+  return (
+    leftNumber !== null &&
+    rightNumber !== null &&
+    compare(leftNumber, rightNumber)
+  );
+}
+
+function isSameValue(
+  propertyValue: unknown,
+  filterValue: IChartEventFilterValue
+): boolean {
+  if (toPropertyText(propertyValue) === String(filterValue)) {
+    return true;
+  }
+  const hasNumber =
+    typeof propertyValue === 'number' || typeof filterValue === 'number';
+  return (
+    hasNumber && compareAsNumbers(propertyValue, filterValue, (a, b) => a === b)
+  );
+}
+
+const PROPERTIES_PREFIX = 'properties.';
+
+const EVENT_FIELDS: ReadonlySet<string> = new Set([
+  'name',
+  'path',
+  'origin',
+  'referrer',
+  'referrerName',
+  'referrerType',
+  'country',
+  'city',
+  'region',
+  'longitude',
+  'latitude',
+  'os',
+  'osVersion',
+  'browser',
+  'browserVersion',
+  'device',
+  'brand',
+  'model',
+  'duration',
+  'revenue',
+  'createdAt',
+  'sdkName',
+  'sdkVersion',
+  'deviceId',
+  'profileId',
+  'projectId',
+  'sessionId',
+] satisfies (keyof IServiceCreateEventPayload)[]);
+
+/** Saved filters name the ClickHouse column (`referrer_name`), the payload its field (`referrerName`). */
+function toEventField(column: string): string {
+  return column.replace(/_([a-z])/g, (_match, letter: string) =>
+    letter.toUpperCase()
+  );
+}
+
+/** An anonymous event has no profile id until it is stored; then it gets the device id. */
+function hasProfile({
+  profileId,
+  deviceId,
+}: IServiceCreateEventPayload): boolean {
+  return !!profileId && profileId !== deviceId;
+}
+
+/**
+ * Reads the value as ClickHouse stores it, so a null filter here agrees with
+ * one in a report. A name the event cannot answer (`profile.*`, `group.*`, a
+ * wildcard) matches neither operator: an exclude rule must not drop events on
+ * a value it never saw.
+ */
+function matchesNullOperator(
+  payload: IServiceCreateEventPayload,
+  name: string,
+  operator: 'isNull' | 'isNotNull'
+): boolean {
+  let isNull: boolean;
+  if (name.startsWith(PROPERTIES_PREFIX)) {
+    if (name.includes('*')) {
+      return false;
+    }
+    const key = name.slice(PROPERTIES_PREFIX.length);
+    isNull = toPropertyText(toDots(payload.properties)[key]) === '';
+  } else {
+    const field = toEventField(name);
+    if (!EVENT_FIELDS.has(field)) {
+      return false;
+    }
+    const value: unknown = path([field], payload);
+    isNull = !(value instanceof Date) && toPropertyText(value) === '';
+  }
+  return operator === 'isNull' ? isNull : !isNull;
+}
+
 export function matchEventFilters(
   payload: IServiceCreateEventPayload,
-  filters: IChartEventFilter[]
+  filters: IChartEventFilter[],
+  logger?: Logger
 ): boolean {
   return filters.every((filter) => {
     const { name, value, operator } = filter;
+
+    if (operator === 'isNull' || operator === 'isNotNull') {
+      if (name === 'has_profile') {
+        return hasProfile(payload) === (operator === 'isNotNull');
+      }
+      return matchesNullOperator(payload, name, operator);
+    }
 
     if (value.length === 0) {
       return true;
     }
 
-    if (name === 'has_profile') {
-      if (value.includes('true')) {
-        return payload.profileId !== payload.deviceId;
-      }
-      return payload.profileId === payload.deviceId;
-    }
-
-    const propertyValue = (
-      name.startsWith('properties.')
-        ? pathOr('', name.split('.'), payload)
-        : pathOr('', [name], payload)
-    ).trim();
+    const rawValue: unknown =
+      name === 'has_profile'
+        ? hasProfile(payload)
+        : path(
+            name.startsWith(PROPERTIES_PREFIX)
+              ? name.split('.')
+              : [toEventField(name)],
+            payload
+          );
+    const propertyValue = toPropertyText(rawValue);
 
     switch (operator) {
       case 'is':
-        return value.includes(propertyValue);
+        return value.some((val) => isSameValue(rawValue, val));
       case 'isNot':
-        return !value.includes(propertyValue);
+        return !value.some((val) => isSameValue(rawValue, val));
       case 'contains':
         return value.some((val) => propertyValue.includes(String(val)));
       case 'doesNotContain':
@@ -122,48 +266,66 @@ export function matchEventFilters(
         return value.some((val) => propertyValue.startsWith(String(val)));
       case 'endsWith':
         return value.some((val) => propertyValue.endsWith(String(val)));
-      case 'regex': {
-        return value
-          .map((val) => stripLeadingAndTrailingSlashes(String(val)))
-          .some((val) => {
-            try {
-              return new RegExp(val).test(propertyValue);
-            } catch {
-              return false;
-            }
-          });
-      }
-      case 'isNull':
-        return propertyValue === '';
-      case 'isNotNull':
-        return propertyValue !== '';
+      case 'regex':
+        return value.some((val) =>
+          testFilterPattern(toFilterPattern(val), propertyValue, logger)
+        );
       case 'gt':
-        return value.some((val) => Number(propertyValue) > Number(val));
+        return value.some((val) =>
+          compareAsNumbers(rawValue, val, (a, b) => a > b)
+        );
       case 'lt':
-        return value.some((val) => Number(propertyValue) < Number(val));
+        return value.some((val) =>
+          compareAsNumbers(rawValue, val, (a, b) => a < b)
+        );
       case 'gte':
-        return value.some((val) => Number(propertyValue) >= Number(val));
+        return value.some((val) =>
+          compareAsNumbers(rawValue, val, (a, b) => a >= b)
+        );
       case 'lte':
-        return value.some((val) => Number(propertyValue) <= Number(val));
+        return value.some((val) =>
+          compareAsNumbers(rawValue, val, (a, b) => a <= b)
+        );
       default:
         return false;
     }
   });
 }
 
+const isExcludeRule = (
+  rule: IChartEvent | IProjectFilterEvent
+): rule is IProjectFilterEvent => 'type' in rule && rule.type === 'event';
+
+/**
+ * A filter that throws counts as not matching: ingest runs project filters
+ * through here, and an error would cost the event. For the same reason an
+ * exclude rule with an unfilled filter matches nothing, while a notification
+ * or funnel rule ignores that filter.
+ */
 export function matchEvent(
   payload: IServiceCreateEventPayload,
-  chartEvent: IChartEvent
+  chartEvent: IChartEvent | IProjectFilterEvent,
+  logger?: Logger
 ): boolean {
   if (payload.name !== chartEvent.name && chartEvent.name !== '*') {
     return false;
   }
 
-  if (chartEvent.filters.length > 0) {
-    return matchEventFilters(payload, chartEvent.filters);
+  try {
+    if (
+      isExcludeRule(chartEvent) &&
+      chartEvent.filters.some(isUnfilledFilter)
+    ) {
+      return false;
+    }
+    return matchEventFilters(payload, chartEvent.filters, logger);
+  } catch (error) {
+    logger?.error(
+      { err: error, projectId: payload.projectId, event: payload.name },
+      'Event filter failed, treating it as non-matching'
+    );
+    return false;
   }
-
-  return true;
 }
 
 const isFunnelRule = (rule: INotificationRuleCached) =>
@@ -179,6 +341,56 @@ export function getFunnelRules(
   return rules.filter(isFunnelRule);
 }
 
+// A placeholder never contains `{{`, so a scan stops at the next one and a
+// run of unclosed braces stays linear.
+const TEMPLATE_TOKEN_REGEX =
+  /\$EVENT_NAME|\$RULE_NAME|{{((?:[^{}]|{(?!{))+)}}/g;
+
+type ITemplateEvent = IServiceCreateEventPayload | IServiceEvent;
+
+/** Events read back from ClickHouse keep nested properties under dotted keys. */
+function getPlaceholderValue(
+  placeholder: string,
+  event: ITemplateEvent | undefined
+) {
+  const value = pathOr('', placeholder.split('.'), event);
+  if (value !== '' || !placeholder.startsWith(PROPERTIES_PREFIX)) {
+    return value;
+  }
+  const propertyKey = placeholder.slice(PROPERTIES_PREFIX.length);
+  return pathOr('', ['properties', propertyKey], event);
+}
+
+function fillTemplate({
+  template,
+  eventName,
+  ruleName,
+  event,
+}: {
+  template: string;
+  eventName: string;
+  ruleName: string;
+  event: ITemplateEvent | undefined;
+}): string {
+  // One pass, so text inserted from an event is never read as a placeholder.
+  return template.replace(
+    TEMPLATE_TOKEN_REGEX,
+    (token, placeholder?: string) => {
+      if (token === '$EVENT_NAME') {
+        return eventName;
+      }
+      if (token === '$RULE_NAME' || placeholder === 'rule_name') {
+        return ruleName;
+      }
+      const value = placeholder ? getPlaceholderValue(placeholder, event) : '';
+      if (value === '') {
+        return token;
+      }
+      return typeof value === 'object' ? JSON.stringify(value) : String(value);
+    }
+  );
+}
+
 export function notificationTemplateEvent({
   payload,
   rule,
@@ -189,27 +401,15 @@ export function notificationTemplateEvent({
   if (!rule.template) {
     return `You received a new "${payload.name}" event`;
   }
-  let template = rule.template
-    .replaceAll('$EVENT_NAME', payload.name)
-    .replaceAll('$RULE_NAME', rule.name)
-    .replaceAll('{{rule_name}}', rule.name);
-
-  const placeholderMatches = template.match(/{{[^}]+}}/g) || [];
-  for (const match of placeholderMatches) {
-    const path = match.slice(2, -2);
-    const value = pathOr('', path.split('.'), payload);
-
-    if (value) {
-      template = template.replaceAll(
-        match,
-        typeof value === 'object' ? JSON.stringify(value) : value
-      );
-    }
-  }
-
-  return template;
+  return fillTemplate({
+    template: rule.template,
+    eventName: payload.name,
+    ruleName: rule.name,
+    event: payload,
+  });
 }
 
+/** `events` must be in funnel order: placeholders read the completing event. */
 export function notificationTemplateFunnel({
   events,
   rule,
@@ -220,9 +420,12 @@ export function notificationTemplateFunnel({
   if (!rule.template) {
     return `Funnel "${rule.name}" completed`;
   }
-  return rule.template
-    .replaceAll('$EVENT_NAME', events.map((e) => e.name).join(' -> '))
-    .replaceAll('$RULE_NAME', rule.name);
+  return fillTemplate({
+    template: rule.template,
+    eventName: events.map((event) => event.name).join(' -> '),
+    ruleName: rule.name,
+    event: events.at(-1),
+  });
 }
 
 /** `Prisma.JsonNull`/`DbNull` don't narrow through `!==`; this predicate does. */
@@ -372,15 +575,34 @@ export async function getNotificationRuleByIdOrThrow(
   return await deps.db.notificationRule.findUniqueOrThrow({ where: { id } });
 }
 
+function assertRegexFiltersAreSafe(input: ICreateNotificationRule) {
+  for (const event of input.config.events) {
+    for (const filter of event.filters) {
+      if (filter.operator !== 'regex') {
+        continue;
+      }
+      for (const value of filter.value) {
+        const error = validateFilterPattern(toFilterPattern(value));
+        if (error) {
+          throw new TRPCBadRequestError(error);
+        }
+      }
+    }
+  }
+}
+
 /**
  * Authorization (`requireProjectAccess`) is the caller's job. Validates that every
  * connected integration belongs to `input.projectId` or is a legacy org-wide one
- * in the same org, then writes the rule.
+ * in the same org and that regex filters compile under RE2 and run fast
+ * enough, then writes the rule.
  */
 export async function createOrUpdateNotificationRule(
   deps: ServiceDeps,
   input: ICreateNotificationRule
 ) {
+  assertRegexFiltersAreSafe(input);
+
   const db = deps.db;
   const project = await db.project.findUniqueOrThrow({
     where: { id: input.projectId },

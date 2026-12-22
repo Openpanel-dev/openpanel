@@ -211,6 +211,7 @@ export const chartTypes = {
   retention: 'Retention',
   conversion: 'Conversion',
   sankey: 'Sankey',
+  distribution: 'Distribution',
 } as const;
 
 export const chartSegments = {
@@ -224,7 +225,24 @@ export const chartSegments = {
   property_average: 'Average of property',
   property_max: 'Max of property',
   property_min: 'Min of property',
+  property_p50: 'Median of property',
+  property_p95: '95th percentile of property',
+  property_p99: '99th percentile of property',
 };
+
+/** How a distribution chart reduces each user's events to the one value it buckets them by. */
+export const perUserAggregations = {
+  count: 'Count of events',
+  sum: 'Sum of property',
+  avg: 'Average of property',
+  min: 'Min of property',
+  max: 'Max of property',
+  median: 'Median of property',
+  p90: 'P90 of property',
+  p95: 'P95 of property',
+  p99: 'P99 of property',
+  distinct_count: 'Distinct values of property',
+} as const;
 
 export const lineTypes = {
   monotone: 'Monotone',
@@ -713,6 +731,22 @@ export const zChartEventSegment = z
   .default('event')
   .describe('Defines how the event data should be segmented or aggregated');
 
+export const zPerUserAggregation = z.enum(
+  objectToZodEnums(perUserAggregations)
+);
+
+export const zChartEventPerUser = z.object({
+  aggregation: zPerUserAggregation.describe(
+    "How each user's events are reduced to one value"
+  ),
+  property: z
+    .string()
+    .optional()
+    .describe(
+      'Event property to aggregate; every aggregation but count needs one'
+    ),
+});
+
 const JOINED_FILTER_PREFIXES = ['profile.', 'group.'];
 const COHORT_OPERATORS: string[] = ['inCohort', 'notInCohort'];
 
@@ -754,10 +788,21 @@ export const zChartEvent = z.object({
       'Optional property of the event used for specific segment calculations (e.g., value for property_sum/average)'
     ),
   segment: zChartEventSegment,
+  perUser: zChartEventPerUser
+    .optional()
+    .describe(
+      'Distribution charts only: the per-user value users are bucketed by. Defaults to the count of events.'
+    ),
   filters: z
     .array(zChartEventFilter)
     .default([])
     .describe('Filters applied specifically to this event'),
+  firstTime: z
+    .boolean()
+    .optional()
+    .describe(
+      "Count only each user's first-ever occurrence of this event, and only when that occurrence falls inside the selected range and matches this event's filters. Ignored for the any-event series ('*')."
+    ),
   customEventId: z
     .string()
     .optional()
@@ -847,12 +892,31 @@ export const zConversionYAxisScale = z.enum(
 );
 export type IConversionYAxisScale = z.infer<typeof zConversionYAxisScale>;
 
+export const timeToConvertAggregations = {
+  avg: 'Average',
+  median: 'Median',
+  min: 'Min',
+  max: 'Max',
+  p25: '25th percentile',
+  p75: '75th percentile',
+  p90: '90th percentile',
+  p99: '99th percentile',
+} as const;
+export const zTimeToConvertAggregation = z.enum(
+  objectToZodEnums(timeToConvertAggregations)
+);
+export type ITimeToConvertAggregation = z.infer<
+  typeof zTimeToConvertAggregation
+>;
+
 // Conversion reports share the funnel options (group, window) and add a y-axis scale.
 export const zFunnelOptions = z.object({
   type: z.literal('funnel'),
   funnelGroup: z.string().optional(),
   funnelWindow: z.number().optional(),
   yAxisScale: zConversionYAxisScale.optional(),
+  /** Funnel only: how each step's time to convert is aggregated; unset hides it. */
+  timeToConvert: zTimeToConvertAggregation.optional(),
 });
 
 export const zRetentionOptions = z.object({
@@ -1016,6 +1080,48 @@ export type IChartFormula = z.infer<typeof zChartFormula>;
 export type IChartEventItem = z.infer<typeof zChartEventItem>;
 export type IChartSeries = z.infer<typeof zChartSeries>;
 export type IChartEventSegment = z.infer<typeof zChartEventSegment>;
+export type IChartEventPerUser = z.infer<typeof zChartEventPerUser>;
+export type IPerUserAggregation = z.infer<typeof zPerUserAggregation>;
+export type PerUserBucketKind = 'fixed' | 'binned';
+
+/** Whether an aggregation lands in the fixed integer buckets or in bins over a value range. */
+export function perUserBucketKind(
+  aggregation: IPerUserAggregation = 'count'
+): PerUserBucketKind {
+  return aggregation === 'count' || aggregation === 'distinct_count'
+    ? 'fixed'
+    : 'binned';
+}
+
+function eventBucketKinds(series: IChartEventItem[]): Set<PerUserBucketKind> {
+  return new Set(
+    series.flatMap((serie) =>
+      serie.type === 'event'
+        ? [perUserBucketKind(serie.perUser?.aggregation)]
+        : []
+    )
+  );
+}
+
+/** Fixed buckets and bins have no x-axis in common, so a chart cannot show both. */
+export function mixesPerUserBucketKinds(series: IChartEventItem[]): boolean {
+  return eventBucketKinds(series).size > 1;
+}
+
+/**
+ * The kind a series has to keep to match the other series, if they agree on
+ * one. A report that already mixes them leaves every series free, so it can be
+ * fixed one series at a time.
+ */
+export function requiredPerUserBucketKind(
+  series: IChartEventItem[],
+  seriesId: string | undefined
+): PerUserBucketKind | undefined {
+  const kinds = eventBucketKinds(
+    series.filter((serie) => serie.id !== seriesId)
+  );
+  return kinds.size === 1 ? [...kinds][0] : undefined;
+}
 export type IChartEventFilter = IChartEvent['filters'][number];
 export type IChartEventFilterValue =
   IChartEvent['filters'][number]['value'][number];
@@ -1089,4 +1195,10 @@ export interface IChartSerie {
 export interface FinalChart {
   series: IChartSerie[];
   metrics: Metrics;
+}
+
+/** A chart with the period it counted, in the organization's timezone. */
+export interface TimeSeriesChart extends FinalChart {
+  startDate: string;
+  endDate: string;
 }

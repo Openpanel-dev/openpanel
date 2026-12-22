@@ -36,9 +36,7 @@ import {
   interceptProcessOutput,
   type KafkaConsumerHandle,
   kafkaLogger,
-  MEMORY_ROUTES_BASE_PATH,
   markEventsActivity,
-  memoryRoutes,
   opsRoutes,
   publicApiRoutes,
   type QueueDefinition,
@@ -56,6 +54,7 @@ import {
   setBooting,
   setShuttingDown,
   startCodeMigrations,
+  startDiagnosticsListener,
   startKafkaEventsConsumer,
   startSchedulers,
   startWorkers,
@@ -187,7 +186,12 @@ function buildDeps(): AppDeps {
     producers,
     logger,
     config: config.core,
-    auth: createAuth({ db, config: config.core, logger }),
+    auth: createAuth({
+      db,
+      config: config.core,
+      logger,
+      redis: getRedisCache(),
+    }),
   };
 }
 
@@ -359,7 +363,6 @@ async function buildHttpApp(deps: AppDeps) {
       router: appRouter,
       logger,
       cookieOptions: cookieOptions(config.core),
-      ipHeaders: config.core.ipHeaders,
       simulateLatency: !config.core.isProduction,
       signCookie,
       demoMode: Boolean(config.core.demoUserId),
@@ -392,14 +395,6 @@ async function buildHttpApp(deps: AppDeps) {
   if (roleConsumes && !config.core.isProduction) {
     app.use(debugRoutes(deps));
     logger.info('Debug routes enabled at /debug/cron');
-  }
-
-  if (config.core.adminAuth) {
-    app.use(memoryRoutes(deps, config.core.adminAuth));
-    logger.info(
-      { path: MEMORY_ROUTES_BASE_PATH },
-      'Memory diagnostics mounted'
-    );
   }
 
   if (roleConsumes && !config.DISABLE_BULLBOARD) {
@@ -464,6 +459,7 @@ async function main() {
   const deps = buildDeps();
 
   registerDefaultMetrics();
+  await startDiagnosticsListener(logger);
   if (roleConsumes) {
     registerConsumerMetrics(deps);
   }

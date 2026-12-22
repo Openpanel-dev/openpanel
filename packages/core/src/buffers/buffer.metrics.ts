@@ -33,6 +33,20 @@ function allBuffers(buffers: Buffers) {
     buffers.replay,
     buffers.group,
     buffers.profileBackfill,
+    buffers.aiEvent,
+  ];
+}
+
+/** The buffers that insert into ClickHouse through `commitBatch`. */
+function committingBuffers(buffers: Buffers) {
+  return [
+    buffers.event,
+    buffers.profile,
+    buffers.bot,
+    buffers.session,
+    buffers.replay,
+    buffers.group,
+    buffers.aiEvent,
   ];
 }
 
@@ -75,6 +89,59 @@ export function registerBufferMetrics(
           this.set(buffers.event.getPendingLocalCount());
         } catch {
           // ignore
+        }
+      },
+    })
+  );
+
+  const committing = committingBuffers(buffers);
+
+  // A stalled queue shows here first: one batch retried run after run.
+  register.registerMetric(
+    new client.Gauge({
+      name: 'buffer_inflight_batch_age_seconds',
+      help: 'Age of the batch a failed flush left in flight; 0 when none is',
+      labelNames: ['buffer'],
+      async collect() {
+        for (const buf of committing) {
+          try {
+            this.set(
+              { buffer: buf.name },
+              (await buf.getInflightBatchAgeMs()) / 1000
+            );
+          } catch {
+            // ignore — scrape continues
+          }
+        }
+      },
+    })
+  );
+
+  register.registerMetric(
+    new client.Gauge({
+      name: 'buffer_dead_letter_count',
+      help: 'Rows ClickHouse rejected, set aside in the buffer dead-letter list',
+      labelNames: ['buffer'],
+      async collect() {
+        for (const buf of committing) {
+          try {
+            this.set({ buffer: buf.name }, await buf.getDeadLetterCount());
+          } catch {
+            // ignore — scrape continues
+          }
+        }
+      },
+    })
+  );
+
+  register.registerMetric(
+    new client.Gauge({
+      name: 'buffer_flush_consecutive_failures',
+      help: 'Flushes in a row that failed in this process; 0 after a success',
+      labelNames: ['buffer'],
+      collect() {
+        for (const buf of bufferList) {
+          this.set({ buffer: buf.name }, buf.consecutiveFlushFailures);
         }
       },
     })

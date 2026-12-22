@@ -1,7 +1,8 @@
 // Duplicates @openpanel/core's `src/pino-logger.ts` on purpose: core depends
-// on db, so db importing it would create a cycle.
+// on db, so db importing it would create a cycle. The redaction is shared.
 
 import * as HyperDX from '@hyperdx/node-opentelemetry';
+import { redactLogArguments, redactSensitive } from '@openpanel/shared/server';
 import pino, { type Logger as PinoLogger } from 'pino';
 
 export type ILogger = PinoLogger;
@@ -14,68 +15,6 @@ const silent = process.env.LOG_SILENT === 'true';
 // - 'stdout': pino writes JSON to stdout; an external collector ships it.
 const logExporter =
   process.env.LOG_EXPORTER ?? (process.env.HYPERDX_API_KEY ? 'otlp' : 'stdout');
-
-// Substring match (lowercased). Catches camelCase, snake_case, prefixed and
-// suffixed variants in one entry — e.g. 'token' covers accessToken,
-// refresh_token, jwtToken, etc.
-const SENSITIVE_KEY_PATTERNS = [
-  'password',
-  'passwd',
-  'pwd',
-  'token',
-  'secret',
-  'authorization',
-  'apikey',
-  'accesskey',
-  'privatekey',
-  'cookie',
-  'bearer',
-  'credential',
-  'salt',
-  'signature',
-  'ip',
-  'email',
-  'firstname',
-  'lastname',
-  'surname',
-];
-
-const MAX_REDACT_DEPTH = 5;
-
-function redactSensitive(value: unknown, depth = 0): unknown {
-  if (value instanceof Error) {
-    return {
-      ...value,
-      message: value.message,
-      stack: value.stack,
-      name: value.name,
-    };
-  }
-  if (
-    depth >= MAX_REDACT_DEPTH ||
-    value === null ||
-    typeof value !== 'object'
-  ) {
-    return value;
-  }
-  if (value instanceof Date) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((v) => redactSensitive(v, depth + 1));
-  }
-
-  const result: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    const lowered = key.toLowerCase();
-    if (SENSITIVE_KEY_PATTERNS.some((k) => lowered.includes(k))) {
-      result[key] = '[REDACTED]';
-    } else {
-      result[key] = redactSensitive(val, depth + 1);
-    }
-  }
-  return result;
-}
 
 // Shared by logs and traces so both signals land under the same service
 // name in ClickStack (e.g. new-api-production).
@@ -103,6 +42,14 @@ export function createLogger({ name }: { name: string }): ILogger {
     formatters: {
       log: (obj) => {
         return redactSensitive(obj) as Record<string, unknown>;
+      },
+    },
+    hooks: {
+      logMethod(args, method) {
+        method.apply(
+          this,
+          redactLogArguments(args) as Parameters<typeof method>
+        );
       },
     },
     // Keep trace_id/span_id on every line even in stdout mode so trace↔log

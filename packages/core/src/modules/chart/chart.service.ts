@@ -20,11 +20,17 @@ import type {
   ICriteria,
   IInterval,
   IReportInput,
+  TimeSeriesChart,
 } from '../report/report.constants';
 import type { IServiceReport } from '../report/report.service';
 import { getChartStartEndDate } from '../report/src/chart-dates';
 import { mergeGlobalFilters, onlyReportEvents } from '../report/src/series';
-import { createConversionService, getConversion } from './conversion.service';
+import { previousRateOn } from './chart.constants';
+import {
+  createConversionService,
+  readConversion,
+  withPointContext,
+} from './conversion.service';
 import {
   createFunnelService,
   getFunnel,
@@ -40,8 +46,10 @@ import {
   getSankey,
 } from './sankey.service';
 import { mapWithConcurrency } from './src/concurrency';
+import { limitPrevious, previousRatesBySerie } from './src/conversion-previous';
 import { formatClickhouseDate } from './src/dates';
 import { executeAggregateChart, executeChart } from './src/engine/execute';
+import { eventNamesOf, matchesEveryEvent } from './src/event-match';
 import {
   getGroupPropertySelect,
   getProfilePropertySelect,
@@ -325,35 +333,57 @@ function toWildcardPropertyKey(key: string): string {
   return key.replace(/\.([0-9]+)\./g, '.*.').replace(/\.([0-9]+)/g, '[*]');
 }
 
+interface EventReference {
+  projectId: string;
+  event?: string;
+  customEventId?: string;
+}
+
+/** The stored event names behind a picker's event; a custom event stands for several. */
+async function storedEventNames(
+  deps: ServiceDeps,
+  { projectId, event = '*', customEventId }: EventReference
+): Promise<string[]> {
+  const series = await expandCustomEvents(deps, projectId, [
+    {
+      type: 'event',
+      name: event,
+      customEventId,
+      segment: 'event',
+      filters: [],
+    },
+  ]);
+  return onlyReportEvents(series).flatMap(eventNamesOf);
+}
+
 export async function listChartProperties(
   deps: ServiceDeps,
-  input: {
-    projectId: string;
-    event?: string;
-  }
+  input: EventReference
 ): Promise<string[]> {
   const { projectId, event } = input;
+  const eventNames = await storedEventNames(deps, input);
   const [profileKeys, eventKeys] = await Promise.all([
     getProfilePropertyKeysCached(deps, projectId),
     runQuery<{ property_key: string; created_at: string }>(
       deps,
-      eventPropertyKeysQuery(projectId, event, EVENT_PROPERTY_KEY_LIMIT)
+      eventPropertyKeysQuery(projectId, eventNames, EVENT_PROPERTY_KEY_LIMIT)
     ),
   ]);
 
-  const properties = [
-    ...eventKeys.map(
-      (item) => `properties.${toWildcardPropertyKey(item.property_key)}`
-    ),
-    ...(event === '*' || !event ? ['name'] : []),
+  const customProperties = eventKeys.map(
+    (item) => `properties.${toWildcardPropertyKey(item.property_key)}`
+  );
+  const otherProperties = [
+    ...(!event || matchesEveryEvent(eventNames) ? ['name'] : []),
     ...FIXED_FILTER_PROPERTIES,
     ...profileKeys.map((key) => `profile.properties.${key}`),
   ];
 
-  return pipe(
-    sort<string>((a, b) => a.length - b.length),
-    uniq
-  )(properties);
+  const shortestFirst = sort<string>((a, b) => a.length - b.length);
+  return uniq([
+    ...shortestFirst(customProperties),
+    ...shortestFirst(otherProperties),
+  ]);
 }
 
 function nonEmptyValues(rows: { values: string }[]): string[] {
@@ -362,13 +392,9 @@ function nonEmptyValues(rows: { values: string }[]): string[] {
 
 export async function getChartPropertyValues(
   deps: ServiceDeps,
-  input: {
-    projectId: string;
-    event: string;
-    property: string;
-  }
+  input: EventReference & { event: string; property: string }
 ): Promise<{ values: string[] }> {
-  const { projectId, event, property } = input;
+  const { projectId, property } = input;
 
   if (property === 'has_profile') {
     return { values: ['true', 'false'] };
@@ -379,8 +405,8 @@ export async function getChartPropertyValues(
       deps,
       eventPropertyValuesQuery(
         projectId,
-        property.replace(/^properties\./, ''),
-        event,
+        property,
+        await storedEventNames(deps, input),
         deps.config.query.eventPropertyValueAutocompleteLimit ??
           DEFAULT_EVENT_PROPERTY_VALUE_AUTOCOMPLETE_LIMIT
       )
@@ -422,7 +448,7 @@ export async function getChartPropertyValues(
       projectId,
       column: resolvedProperty,
       selectExpression: getSelectPropertyKey(resolvedProperty),
-      event,
+      eventNames: await storedEventNames(deps, input),
     })
   );
   return {
@@ -471,31 +497,60 @@ export async function getConversionChart(
   const interval = chartInput.interval;
 
   const [current, previous] = await Promise.all([
-    getConversion(deps, {
+    readConversion(deps, {
       ...chartInput,
       ...currentPeriod,
       interval,
       timezone,
     }),
+    // Unlimited: the limit could drop a breakdown the current period shows.
     chartInput.previous
-      ? getConversion(deps, {
+      ? readConversion(deps, {
           ...chartInput,
           ...previousPeriod,
+          limit: undefined,
           interval,
           timezone,
         })
       : Promise.resolve(null),
   ]);
 
+  const previousRates = previousRatesBySerie({
+    current: current.series,
+    previous: previous?.series ?? [],
+    currentStart: currentPeriod.startDate,
+    previousStart: previousPeriod.startDate,
+    interval,
+  });
+
   return {
-    current: current.map((serie, serieIndex) => ({
-      ...serie,
-      data: serie.data.map((point, pointIndex) => ({
-        ...point,
-        previousRate: previous?.[serieIndex]?.data?.[pointIndex]?.rate,
-      })),
-    })),
-    previous,
+    current: withPointContext(current.series).map((serie) => {
+      const previousRateByDate = previousRates.byId.get(serie.id);
+      return {
+        ...serie,
+        // Also covers the dates only other series have data on.
+        previousRateByDate,
+        data: serie.data.map((point) => ({
+          ...point,
+          previousRate: previousRateOn(
+            point.date,
+            previousRateByDate,
+            previousRates.until
+          ),
+        })),
+      };
+    }),
+    previous:
+      previous &&
+      withPointContext(
+        limitPrevious(previous.series, current.series, chartInput.limit)
+      ),
+    /** The last date to compare: up to here, a date missing from `previousRateByDate` is 0. */
+    previousUntil: previousRates.until,
+    totals: {
+      current: current.totals,
+      previous: previous?.totals ?? null,
+    },
   };
 }
 
@@ -546,19 +601,46 @@ export interface RetentionChartInput {
 }
 
 /**
+ * The events a retention series selects: its `is` filter on `name`, wherever
+ * it sits among the filters. Reading any other filter as the selector would
+ * turn an exclusion into the events the cohort is built from.
+ */
+function retentionEventNames(
+  serie: ReturnType<typeof onlyEventSeries>[number] | undefined
+): string[] {
+  const selector = serie?.filters?.find(
+    (filter) => filter.name === 'name' && filter.operator === 'is'
+  );
+  if (!selector) {
+    return [];
+  }
+  // A series' filters combine with AND, so its `isNot` names are not events
+  // of that series either.
+  const excluded = new Set(
+    (serie?.filters ?? [])
+      .filter((filter) => filter.name === 'name' && filter.operator === 'isNot')
+      .flatMap((filter) => filter.value.map(String))
+  );
+  return selector.value.map(String).filter((name) => !excluded.has(name));
+}
+
+/**
  * A shared retention report takes its events from the saved series: each
- * series' `filters[0]` is the event-name selector, everything else is an
- * audience filter.
+ * series' name filters select its events, everything else is an audience
+ * filter.
  */
 function retentionInputFromReport(
   report: NonNullable<IServiceReport>,
   input: RetentionChartInput
 ): RetentionChartInput {
+  if (report.chartType !== 'retention') {
+    throw new Error('Report is not a retention report');
+  }
   const retentionOptions =
     report.options?.type === 'retention' ? report.options : undefined;
   const eventSeries = onlyEventSeries(report.series);
-  const firstEvent = (eventSeries[0]?.filters?.[0]?.value ?? []).map(String);
-  const secondEvent = (eventSeries[1]?.filters?.[0]?.value ?? []).map(String);
+  const firstEvent = retentionEventNames(eventSeries[0]);
+  const secondEvent = retentionEventNames(eventSeries[1]);
   if (firstEvent.length === 0 || secondEvent.length === 0) {
     throw new Error('Report must have at least 2 event series');
   }
@@ -618,6 +700,12 @@ export interface ChartBucketProfilesRequest {
   projectId: string;
   /** ISO string of the data point's bucket. */
   date: string;
+  /**
+   * The period the chart counted, as it returned it. Resolving a relative range
+   * again would give a later period than the one on screen.
+   */
+  startDate?: string | null;
+  endDate?: string | null;
   interval: IInterval;
   series: IChartSeries;
   breakdowns?: Record<string, string>;
@@ -640,16 +728,20 @@ export async function getChartBucketProfiles(
     throw new Error('Series must be an event');
   }
 
+  const { timezone } = await getSettingsForProject(deps, input.projectId);
   const rows = await runQuery<{ profile_id: string }>(
     deps,
     chartBucketProfilesQuery({
       projectId: input.projectId,
       bucketDate: formatClickhouseDate(new Date(input.date)),
+      startDate: input.startDate ?? undefined,
+      endDate: input.endDate ?? undefined,
       interval: input.interval,
       event: serie,
       breakdowns: input.breakdowns ?? {},
       limit: BUCKET_PROFILES_LIMIT,
-    })
+    }),
+    timezone
   );
   const ids = rows.map((row) => row.profile_id).filter(Boolean);
   if (ids.length === 0) {
@@ -739,7 +831,7 @@ export function createChartService(
   const retention = createRetentionService(deps, services);
 
   return {
-    execute: (input: IReportInput): Promise<FinalChart> =>
+    execute: (input: IReportInput): Promise<TimeSeriesChart> =>
       executeChart(deps, input),
     executeAggregate: (input: IReportInput): Promise<FinalChart> =>
       executeAggregateChart(deps, input),

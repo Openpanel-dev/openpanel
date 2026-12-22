@@ -3,6 +3,7 @@
 // and the derive still runs once per request. The first registration wins, so
 // every module must be built from the same `AppDeps`.
 
+import { redactPath } from '@openpanel/shared/server';
 import { Elysia } from 'elysia';
 import {
   type AppDeps,
@@ -90,7 +91,7 @@ export function requestLogging(
     .use(requestContext(deps))
     .onAfterResponse(
       { as: 'global' },
-      ({ ctx, request, path, query, body, timestamp, clientIpHeader }) => {
+      ({ ctx, request, path, timestamp, clientIpHeader }) => {
         // This global hook also runs for a request that matched no route, whose
         // `derive` never ran: no request logger and no arrival timestamp.
         if (!ctx) {
@@ -108,9 +109,8 @@ export function requestLogging(
         if (path.includes('trpc')) {
           ctx.logger.info(
             {
-              url: path,
+              url: redactPath(path),
               method: request.method,
-              input: parseTrpcInput(query.input),
               elapsed,
             },
             'request done'
@@ -123,11 +123,10 @@ export function requestLogging(
 
         ctx.logger.info(
           {
-            url: path,
+            url: redactPath(path),
             method: request.method,
             elapsed,
             headers: pickHeaders(request.headers, LOGGED_INGEST_HEADERS),
-            body: path.startsWith('/track') ? body : undefined,
             clientIp: verbose ? ctx.ip : '',
             clientIpHeader: verbose ? clientIpHeader : '',
             userAgent: verbose ? (request.headers.get('user-agent') ?? '') : '',
@@ -178,19 +177,7 @@ function writeCookie(
   });
 }
 
-// A batched or malformed tRPC input is not worth an error inside a logging hook.
-function parseTrpcInput(input: string | undefined): unknown {
-  if (typeof input !== 'string') {
-    return input;
-  }
-  try {
-    return (JSON.parse(input) as { json?: unknown }).json;
-  } catch {
-    return undefined;
-  }
-}
-
-function pickHeaders(
+export function pickHeaders(
   headers: Headers,
   names: string[]
 ): Record<string, string> {

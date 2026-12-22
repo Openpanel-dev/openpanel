@@ -1,17 +1,34 @@
 import type { ServiceDeps } from '../../../../services';
 import { stripFixedStringPadding } from '../../../../shared/ch-fixed-string';
 import type { ISerieDataItem } from '../../../../shared/group-by-labels';
-import { groupByLabels } from '../../../../shared/group-by-labels';
+import {
+  assertCompleteSeriesRows,
+  assertSeriesCount,
+  groupByLabels,
+  MAX_SERIES,
+} from '../../../../shared/group-by-labels';
 import type {
   IChartBreakdown,
   IChartEventFilter,
   IChartEventItem,
   IGetChartDataInput,
 } from '../../../report/report.constants';
-import { alphabetIds } from '../../../report/report.constants';
+import {
+  alphabetIds,
+  perUserBucketKind,
+} from '../../../report/report.constants';
 import { mapWithConcurrency } from '../concurrency';
-import { runQuery } from '../run-query';
-import { getAggregateChartSql, getChartSql } from '../statement';
+import { runQuery, runStreamedQuery } from '../run-query';
+import {
+  AGGREGATE_ROW_LIMIT,
+  type DistributionBinRange,
+  seriesRowLimit,
+} from '../sql';
+import {
+  getAggregateChartSql,
+  getChartSql,
+  getDistributionRangeSql,
+} from '../statement';
 import type { NormalizedInput } from './normalize';
 import type { ConcreteSeries, Plan, SeriesDefinition } from './types';
 
@@ -34,6 +51,61 @@ function runChartQuery(
   timezone: string
 ): Promise<ISerieDataItem[]> {
   return runQuery<ISerieDataItem>(deps, statement, timezone);
+}
+
+type LabelKey = `label_${number}`;
+type LabelledRow = ISerieDataItem & Record<LabelKey, unknown>;
+
+/** The columns a chart's breakdowns come back in; `label_0` is the event name. */
+function breakdownLabelKeys(breakdowns: IChartBreakdown[]): LabelKey[] {
+  return breakdowns.map((_, index): LabelKey => `label_${index + 1}`);
+}
+
+function readableLabel(value: unknown): string {
+  return typeof value === 'string' ? stripFixedStringPadding(value) : '';
+}
+
+/** Tells series apart as `groupByLabels` will, once their labels are readable. */
+function seriesKey(row: ISerieDataItem, labelKeys: LabelKey[]): string {
+  const [firstKey, ...otherKeys] = labelKeys;
+  let key = firstKey ? readableLabel((row as LabelledRow)[firstKey]) : '';
+  for (const labelKey of otherKeys) {
+    key += `:::${readableLabel((row as LabelledRow)[labelKey])}`;
+  }
+  return key;
+}
+
+/**
+ * Rows of a time series with breakdowns, read only until they hold more series
+ * than a chart can have: the rest could be millions.
+ */
+async function runBreakdownQuery(
+  deps: ServiceDeps,
+  statement: Awaited<ReturnType<typeof getChartSql>>,
+  timezone: string,
+  labelKeys: LabelKey[]
+): Promise<ISerieDataItem[]> {
+  const rows: ISerieDataItem[] = [];
+  const series = new Set<string>();
+  let countedRows = 0;
+  await runStreamedQuery<ISerieDataItem>(deps, statement, timezone, (chunk) => {
+    for (const row of chunk) {
+      rows.push(row);
+    }
+    // Up to the cap there can't be too many series, so most charts skip the count.
+    if (rows.length <= MAX_SERIES) {
+      return;
+    }
+    for (; countedRows < rows.length; countedRows++) {
+      const row = rows[countedRows]!;
+      const isFillRow = !row.label_0;
+      if (!isFillRow) {
+        series.add(seriesKey(row, labelKeys));
+      }
+    }
+    assertSeriesCount(series.size);
+  });
+  return rows;
 }
 
 function breakdownFilters(
@@ -69,8 +141,6 @@ function breakdownValues(
   return values;
 }
 
-const BREAKDOWN_LABEL_KEYS = ['label_1', 'label_2', 'label_3'] as const;
-
 /**
  * A `WITH FILL` row carries each label column's type default: `\0\0` for the
  * `FixedString(2)` country, the epoch for a date. Grouped as-is those became a
@@ -79,7 +149,10 @@ const BREAKDOWN_LABEL_KEYS = ['label_1', 'label_2', 'label_3'] as const;
  * pads every series to the full range. A real row without geo also comes back
  * NUL-padded; it reads as an empty value, like any other unset breakdown.
  */
-function readableLabels(row: ISerieDataItem): ISerieDataItem {
+function readableLabels(
+  row: ISerieDataItem,
+  labelKeys: LabelKey[]
+): ISerieDataItem {
   if (!row.label_0) {
     return {
       label_0: '',
@@ -88,14 +161,19 @@ function readableLabels(row: ISerieDataItem): ISerieDataItem {
       total_count: row.total_count,
     };
   }
-  const labels: Partial<ISerieDataItem> = {};
-  for (const key of BREAKDOWN_LABEL_KEYS) {
-    const value = row[key];
-    if (typeof value === 'string') {
-      labels[key] = stripFixedStringPadding(value);
+  // Most rows have nothing to strip, and a copy of each would double a large result.
+  let readable = row;
+  for (const key of labelKeys) {
+    const value = (row as LabelledRow)[key];
+    if (typeof value !== 'string') {
+      continue;
+    }
+    const label = stripFixedStringPadding(value);
+    if (label !== value) {
+      readable = { ...readable, [key]: label };
     }
   }
-  return { ...row, ...labels };
+  return readable;
 }
 
 /**
@@ -117,7 +195,9 @@ function expandGroupedRows({
   definitionIndex: number;
   seriesId: (nameParts: string[]) => string;
 }): ConcreteSeries[] {
-  return groupByLabels(rows.map(readableLabels)).map((grouped) => {
+  const labelKeys = breakdownLabelKeys(breakdowns);
+  const readableRows = rows.map((row) => readableLabels(row, labelKeys));
+  return groupByLabels(readableRows).map((grouped) => {
     const hasBreakdownParts = breakdowns.length > 0 && grouped.name.length > 1;
     const breakdownValue = hasBreakdownParts
       ? grouped.name.slice(1).join(' - ')
@@ -159,6 +239,89 @@ function queryEvent(event: EventDefinition): IGetChartDataInput['event'] {
     displayName: event.displayName,
     property: event.property,
     anyOf: event.anyOf,
+    perUser: event.perUser,
+    firstTime: event.firstTime,
+  };
+}
+
+function seriesQueryInput(
+  plan: Plan,
+  event: EventDefinition
+): IGetChartDataInput & { timezone: string } {
+  return {
+    event: queryEvent(event),
+    projectId: plan.input.projectId,
+    startDate: plan.input.startDate,
+    endDate: plan.input.endDate,
+    breakdowns: plan.input.breakdowns,
+    interval: plan.input.interval,
+    chartType: plan.input.chartType,
+    metric: plan.input.metric,
+    previous: plan.input.previous ?? false,
+    limit: plan.input.limit,
+    offset: plan.input.offset,
+    timezone: plan.timezone,
+  };
+}
+
+interface SeriesRange extends DistributionBinRange {
+  users: number;
+}
+
+/** A series' value range, over the same rows `fetch` ends up charting for it. */
+async function seriesBinRange(
+  deps: ServiceDeps,
+  plan: Plan,
+  event: EventDefinition
+): Promise<SeriesRange | undefined> {
+  const input = seriesQueryInput(plan, event);
+  const [range] = await runQuery<SeriesRange>(
+    deps,
+    await getDistributionRangeSql(deps, input),
+    plan.timezone
+  );
+  if (range?.users || plan.input.breakdowns.length === 0) {
+    return range?.users ? range : undefined;
+  }
+  const [unbrokenRange] = await runQuery<SeriesRange>(
+    deps,
+    await getDistributionRangeSql(deps, { ...input, breakdowns: [] }),
+    plan.timezone
+  );
+  return unbrokenRange?.users ? unbrokenRange : undefined;
+}
+
+/**
+ * The range every binned series of a distribution shares, so their bins line
+ * up. One series is left alone: its query finds its own range for free.
+ */
+async function sharedBinRange(
+  deps: ServiceDeps,
+  plan: Plan,
+  events: EventDefinition[]
+): Promise<DistributionBinRange | undefined> {
+  if (plan.input.chartType !== 'distribution') {
+    return undefined;
+  }
+  const binned = events.filter(
+    ({ perUser }) =>
+      perUser?.property && perUserBucketKind(perUser.aggregation) === 'binned'
+  );
+  if (binned.length < 2) {
+    return undefined;
+  }
+  const ranges = await mapWithConcurrency(
+    binned,
+    SERIES_FETCH_CONCURRENCY,
+    (event) => seriesBinRange(deps, plan, event)
+  );
+  const found = ranges.filter((range) => range !== undefined);
+  if (found.length === 0) {
+    return undefined;
+  }
+  return {
+    lo: Math.min(...found.map((range) => range.lo)),
+    hi: Math.max(...found.map((range) => range.hi)),
   };
 }
 
@@ -179,30 +342,34 @@ export async function fetch(
     }
   );
 
+  const binRange = await sharedBinRange(
+    deps,
+    plan,
+    fetchable.map(({ definition }) => definition as EventDefinition)
+  );
+
   const perDefinition = await mapWithConcurrency(
     fetchable,
     SERIES_FETCH_CONCURRENCY,
     async ({ index, definition, placeholder }) => {
       const event = definition as EventDefinition;
-      const queryInput: IGetChartDataInput = {
-        event: queryEvent(event),
-        projectId: plan.input.projectId,
-        startDate: plan.input.startDate,
-        endDate: plan.input.endDate,
-        breakdowns: plan.input.breakdowns,
-        interval: plan.input.interval,
-        chartType: plan.input.chartType,
-        metric: plan.input.metric,
-        previous: plan.input.previous ?? false,
-        limit: plan.input.limit,
-        offset: plan.input.offset,
-      };
+      const queryInput = { ...seriesQueryInput(plan, event), binRange };
 
-      let rows = await runChartQuery(
-        deps,
-        await getChartSql(deps, { ...queryInput, timezone: plan.timezone }),
-        plan.timezone
-      );
+      const isCapped =
+        plan.input.breakdowns.length > 0 &&
+        plan.input.chartType !== 'distribution';
+      const statement = await getChartSql(deps, queryInput);
+      let rows = isCapped
+        ? await runBreakdownQuery(
+            deps,
+            statement,
+            plan.timezone,
+            breakdownLabelKeys(plan.input.breakdowns)
+          )
+        : await runChartQuery(deps, statement, plan.timezone);
+      if (isCapped) {
+        assertCompleteSeriesRows(rows.length, seriesRowLimit(queryInput));
+      }
       // Nothing matched the breakdown: fall back to the plain series.
       if (rows.length === 0 && plan.input.breakdowns.length > 0) {
         rows = await runChartQuery(
@@ -210,7 +377,6 @@ export async function fetch(
           await getChartSql(deps, {
             ...queryInput,
             breakdowns: [],
-            timezone: plan.timezone,
           }),
           plan.timezone
         );
@@ -267,6 +433,9 @@ export async function fetchAggregate(
         await getAggregateChartSql(deps, queryInput),
         timezone
       );
+      if (normalized.breakdowns.length > 0) {
+        assertCompleteSeriesRows(rows.length, AGGREGATE_ROW_LIMIT);
+      }
       if (rows.length === 0 && normalized.breakdowns.length > 0) {
         rows = await runChartQuery(
           deps,

@@ -1,11 +1,15 @@
 // Every query is a `sql` fragment (src/sql.ts). The one write
 // (`writeGroupToCh`) goes through `deps.ch.insert`.
 
-import { toDots } from '@openpanel/shared';
+import { toDots, withoutReservedPropertyKeys } from '@openpanel/shared';
 import { chQuery } from '../../ch-query';
 import { TRPCBadRequestError } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
 import { getProfiles, type IServiceProfile } from '../profile/profile.service';
+import type {
+  GroupMemberSortColumn,
+  GroupMemberSortOrder,
+} from './group.constants';
 import { formatClickhouseDate, toNullIfDefaultMinDate } from './src/dates';
 import {
   GROUPS_TABLE,
@@ -62,7 +66,7 @@ function transformGroup(row: IClickhouseGroup): IServiceGroup {
     projectId: row.project_id,
     type: row.type,
     name: row.name,
-    properties: row.properties,
+    properties: withoutReservedPropertyKeys(row.properties),
     createdAt: new Date(row.created_at),
     updatedAt: new Date(Number(row.version)),
   };
@@ -322,11 +326,21 @@ export interface GetGroupMemberProfilesOptions {
   cursor?: number;
   take: number;
   search?: string;
+  sortBy?: GroupMemberSortColumn;
+  sortOrder?: GroupMemberSortOrder;
 }
 
 export async function getGroupMemberProfiles(
   deps: ServiceDeps,
-  { projectId, groupId, cursor, take, search }: GetGroupMemberProfilesOptions
+  {
+    projectId,
+    groupId,
+    cursor,
+    take,
+    search,
+    sortBy,
+    sortOrder,
+  }: GetGroupMemberProfilesOptions
 ): Promise<{
   data: IServiceProfile[];
   count: number;
@@ -339,6 +353,8 @@ export async function getGroupMemberProfiles(
       take,
       offset: pageOffset(cursor, take),
       search: search?.trim() || undefined,
+      sortBy,
+      sortOrder,
     })
   );
 

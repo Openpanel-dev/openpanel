@@ -153,6 +153,9 @@ function makeDeps() {
   const enqueueSessionEnd = mock<IncomingEventDeps['enqueueSessionEnd']>(
     async () => undefined
   );
+  const addAiEvent = mock<IncomingEventDeps['aiEvents']['add']>(
+    async () => undefined
+  );
   const deps: IncomingEventDeps = {
     logger: noopLogger,
     sessions: { getExistingSession, ingest },
@@ -161,12 +164,14 @@ function makeDeps() {
     projects: {
       getCached: mock(async () => ({ firstEventAt: new Date(), filters: [] })),
       markFirstEvent: mock(async () => undefined),
+      getAiStoreContent: mock(async () => true),
     },
     enqueueSessionEnd,
     metrics: {
       sessionStarted: mock(() => undefined),
       sessionEndEnqueued: mock(() => undefined),
     },
+    aiEvents: { add: addAiEvent },
   };
   return {
     deps,
@@ -174,6 +179,7 @@ function makeDeps() {
     getExistingSession,
     ingest,
     enqueueSessionEnd,
+    addAiEvent,
   };
 }
 
@@ -586,5 +592,376 @@ describe('incomingEvent', () => {
     );
     expect(sessionStartCalls).toHaveLength(1);
     expect(enqueueSessionEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe('incomingEvent with an ai row', () => {
+  const aiDraft = {
+    type: 'generation' as const,
+    trace_id: 'trace_1',
+    span_id: '',
+    parent_id: '',
+    conversation_id: '',
+    name: 'summarize',
+    model: 'gpt-5-mini',
+    provider: 'openai',
+    input_tokens: 10,
+    output_tokens: 5,
+    cache_read_tokens: 0,
+    cache_write_tokens: 0,
+    reasoning_tokens: 0,
+    input_cost: 0.1,
+    output_cost: 0.2,
+    total_cost: 0.3,
+    cost_source: 'catalog' as const,
+    latency_ms: 100,
+    time_to_first_token_ms: 0,
+    is_error: false,
+    http_status: 0,
+    stop_reason: 'stop',
+    is_stream: false,
+    model_parameters: '',
+    input: '[{"role":"user"}]',
+    output: '[{"role":"assistant"}]',
+    tools: '[]',
+    error: '',
+    properties: {},
+  };
+  const storedDocument = {
+    id: producedEventId,
+    project_id: projectId,
+    profile_id: 'usr_1',
+    device_id: deviceId,
+    session_id: 'session-from-profile',
+    groups: ['acme'],
+    created_at: '2026-10-26 10:00:00.000',
+  };
+
+  function aiJob(): IncomingEventPayload {
+    return buildJobData({
+      id: producedEventId,
+      uaInfo: uaInfoServer,
+      event: {
+        name: 'ai_generation',
+        profileId: 'usr_1',
+        groups: ['acme'],
+        properties: { ai_model: 'gpt-5-mini' },
+        timestamp: Date.now(),
+        isTimestampFromThePast: false,
+      },
+      ai: aiDraft,
+    });
+  }
+
+  test('writes the ai row with the identity the events row resolved to', async () => {
+    const { deps, createEvent, addAiEvent } = ctx;
+    createEvent.mockResolvedValueOnce({ document: storedDocument });
+
+    await incomingEvent(aiJob(), deps);
+
+    expect(createEvent).toHaveBeenCalledTimes(1);
+    expect(addAiEvent).toHaveBeenCalledTimes(1);
+    expect(addAiEvent.mock.calls[0]![0]).toMatchObject({
+      ...storedDocument,
+      span_id: producedEventId,
+      model: 'gpt-5-mini',
+      input: '[{"role":"user"}]',
+    });
+  });
+
+  test('the project privacy setting blanks the content', async () => {
+    const { deps, createEvent, addAiEvent } = ctx;
+    createEvent.mockResolvedValueOnce({ document: storedDocument });
+    (
+      deps.projects.getAiStoreContent as ReturnType<typeof mock>
+    ).mockResolvedValue(false);
+
+    await incomingEvent(aiJob(), deps);
+
+    expect(addAiEvent).toHaveBeenCalledTimes(1);
+    expect(addAiEvent.mock.calls[0]![0]).toMatchObject({
+      input: '',
+      output: '',
+      tools: '',
+      input_tokens: 10,
+    });
+  });
+
+  test('an anonymous ai event opens no session and keeps no device id, even with a browser user-agent', async () => {
+    const { deps, createEvent, addAiEvent, ingest, getExistingSession } = ctx;
+    const anonymousDocument = {
+      ...storedDocument,
+      profile_id: '',
+      device_id: '',
+      session_id: '',
+    };
+    createEvent.mockResolvedValueOnce({ document: anonymousDocument });
+
+    await incomingEvent(
+      buildJobData({
+        uaInfo,
+        deviceId: '',
+        sessionId: '',
+        event: {
+          name: 'ai_generation',
+          properties: {},
+          timestamp: Date.now(),
+          isTimestampFromThePast: false,
+        },
+        ai: aiDraft,
+      }),
+      deps
+    );
+
+    expect(ingest).not.toHaveBeenCalled();
+    expect(getExistingSession).not.toHaveBeenCalled();
+    expect(createdEvents(createEvent)).toEqual([
+      expect.objectContaining({
+        name: 'ai_generation',
+        deviceId: '',
+        sessionId: '',
+        profileId: '',
+      }),
+    ]);
+    expect(addAiEvent.mock.calls[0]![0]).toMatchObject({
+      profile_id: '',
+      device_id: '',
+      session_id: '',
+    });
+  });
+
+  test('an event the project filter excludes leaves no ai row', async () => {
+    const { deps, createEvent, addAiEvent } = ctx;
+    (deps.projects.getCached as ReturnType<typeof mock>).mockResolvedValue({
+      firstEventAt: new Date(),
+      filters: [
+        { type: 'event', name: 'ai_generation', segment: 'event', filters: [] },
+      ],
+    });
+
+    await incomingEvent(aiJob(), deps);
+
+    expect(createEvent).not.toHaveBeenCalled();
+    expect(addAiEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe('incomingEvent logging', () => {
+  const SENTINEL_URL =
+    'https://shop.example/reset?token=SENTINEL_RESET_TOKEN#access_token=SENTINEL_FRAGMENT';
+
+  function sentinelJob() {
+    return buildJobData({
+      event: {
+        name: 'screen_view',
+        timestamp: new Date().toISOString(),
+        isTimestampFromThePast: false,
+        properties: {
+          __path: SENTINEL_URL,
+          __referrer: 'https://idp.example/cb?code=SENTINEL_CODE',
+          plan: 'SENTINEL_PROPERTY',
+        },
+      },
+      headers: {
+        'request-id': '123',
+        'user-agent': 'SENTINEL_USER_AGENT',
+        'x-forwarded-for': '203.0.113.7',
+        'openpanel-sdk-name': 'web',
+        'openpanel-sdk-version': '1.0.0',
+      },
+    });
+  }
+
+  const SENTINELS = [
+    'SENTINEL_RESET_TOKEN',
+    'SENTINEL_FRAGMENT',
+    'SENTINEL_CODE',
+    'SENTINEL_PROPERTY',
+    'SENTINEL_USER_AGENT',
+    '203.0.113.7',
+  ];
+
+  function leakedSentinels(lines: unknown[]): string[] {
+    const logged = JSON.stringify(lines);
+    return SENTINELS.filter((sentinel) => logged.includes(sentinel));
+  }
+
+  test('a stored event is logged by name and project at debug, never its payload', async () => {
+    const lines: { level: string; args: unknown[] }[] = [];
+    const record =
+      (level: string) =>
+      (...args: unknown[]) => {
+        lines.push({ level, args });
+      };
+    const logger = {
+      fatal: record('fatal'),
+      error: record('error'),
+      warn: record('warn'),
+      info: record('info'),
+      debug: record('debug'),
+      trace: record('trace'),
+      child: () => logger,
+    };
+    const { deps, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+
+    await incomingEvent(sentinelJob(), { ...deps, logger });
+
+    expect(lines.some((line) => line.level === 'debug')).toBe(true);
+    expect(lines.filter((line) => line.level === 'info')).toEqual([]);
+    expect(leakedSentinels(lines)).toEqual([]);
+  });
+
+  test('a failed session_start logs the event name, not the event', async () => {
+    const lines: unknown[] = [];
+    const record = (...args: unknown[]) => {
+      lines.push(args);
+    };
+    const logger = {
+      fatal: record,
+      error: record,
+      warn: record,
+      info: record,
+      debug: record,
+      trace: record,
+      child: () => logger,
+    };
+    const { deps, ingest, createEvent } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+    createEvent.mockRejectedValueOnce(new Error('clickhouse down'));
+
+    await expect(
+      incomingEvent(sentinelJob(), { ...deps, logger })
+    ).rejects.toThrow('clickhouse down');
+
+    expect(JSON.stringify(lines)).toContain(
+      'Error creating session start event'
+    );
+    expect(leakedSentinels(lines)).toEqual([]);
+  });
+});
+
+describe('incomingEvent URL sanitizing', () => {
+  // Messages queued before the producer sanitized still carry raw URLs.
+  test('the stored event, session_start and its referrer keep only the URL parts analytics uses', async () => {
+    const { deps, createEvent, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'new',
+      current: makeSession({ id: newSessionId }),
+    });
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'screen_view',
+          timestamp: new Date().toISOString(),
+          isTimestampFromThePast: false,
+          properties: {
+            __path:
+              'https://shop.example/checkout/success?session_id=cs_SENTINEL&reset_token=SENTINEL_RESET&utm_source=mail&gclid=g1#access_token=SENTINEL_FRAGMENT',
+            __referrer:
+              'https://accounts.example/oauth/authorize?code=SENTINEL_CODE',
+            __query: { token: 'SENTINEL_CLIENT_QUERY', utm_medium: 'email' },
+          },
+        },
+      }),
+      deps
+    );
+
+    const stored = createdEvents(createEvent);
+    expect(stored).toHaveLength(2);
+    expect(JSON.stringify(stored)).not.toContain('SENTINEL');
+    for (const event of stored) {
+      expect(event).toMatchObject({
+        path: '/checkout/success',
+        origin: 'https://shop.example',
+        referrer: 'https://accounts.example/oauth/authorize',
+      });
+    }
+    const pageView = stored.find((event) => event.name === 'screen_view');
+    expect(pageView?.properties).toMatchObject({
+      __query: { utm_source: 'mail', gclid: 'g1', utm_medium: 'email' },
+    });
+    expect(
+      (pageView?.properties as Record<string, unknown>).__hash
+    ).toBeUndefined();
+  });
+
+  test('a plain anchor is not stored either', async () => {
+    const { deps, createEvent } = ctx;
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'screen_view',
+          timestamp: new Date().toISOString(),
+          isTimestampFromThePast: false,
+          properties: { __path: 'https://shop.example/pricing#plans' },
+        },
+      }),
+      deps
+    );
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.path).toBe('/pricing');
+    expect(
+      (event?.properties as Record<string, unknown>).__hash
+    ).toBeUndefined();
+  });
+
+  test('a referrer inherited from a session stored before the upgrade is cut', async () => {
+    const { deps, createEvent, ingest } = ctx;
+    ingest.mockResolvedValueOnce({
+      kind: 'extend',
+      current: makeSession({
+        referrer: 'https://accounts.example/oauth/authorize?code=SENTINEL_OLD',
+        referrer_name:
+          'https://accounts.example/oauth/authorize?code=SENTINEL_OLD_NAME',
+      }),
+    });
+
+    await incomingEvent(buildJobData(), deps);
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.referrer).toBe('https://accounts.example/oauth/authorize');
+    expect(event?.referrerName).toBe(
+      'https://accounts.example/oauth/authorize'
+    );
+  });
+
+  test('a server event keeps utm labels and cleans a legacy session path', async () => {
+    const { deps, createEvent, getExistingSession } = ctx;
+    getExistingSession.mockResolvedValueOnce(
+      makeSession({
+        exit_path: 'Checkout?session_id=SENTINEL_EXIT&tab=2',
+        referrer_name: 'summer?email',
+      })
+    );
+
+    await incomingEvent(
+      buildJobData({
+        event: {
+          name: 'server_event',
+          timestamp: new Date().toISOString(),
+          properties: {},
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+      }),
+      deps
+    );
+
+    const [event] = createdEvents(createEvent);
+    expect(event?.path).toBe('Checkout?tab=2');
+    expect(event?.referrerName).toBe('summer?email');
   });
 });

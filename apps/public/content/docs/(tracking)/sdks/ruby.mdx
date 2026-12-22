@@ -77,6 +77,8 @@ To track an event, use the `track` method:
 tracker.track('test_event', payload: { name: 'test' })
 ```
 
+Events sent from your backend get the location of your server by default. See [Location and IP address](/docs/api/track#location-and-ip-address) to use the visitor's location or none at all.
+
 ### Identifying Users
 
 Create an `IdentifyUser` object and pass it to the `identify` method:

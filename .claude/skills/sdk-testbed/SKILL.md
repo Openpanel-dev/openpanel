@@ -102,6 +102,11 @@ when the change touches identify, groups or session handling.
   not.
 - **Latency.** Rows take a few seconds to show up (Kafka, the worker, the
   buffer). Poll with a deadline; never assert right after the click.
+- **Other browsers.** `TESTBED_BROWSERS=all` adds Firefox and WebKit (run
+  `bunx playwright install firefox webkit` once). They run without Playwright's
+  device presets: a preset's spoofed user agent is skipped on keepalive
+  requests, which splits one page into two devices. On macOS 14 Playwright's
+  frozen WebKit build cannot open a page.
 - **`op1.js` (the script tag build) is not what the testbed runs.** It uses the
   npm entry. To check the IIFE, `bun run --filter @openpanel/web build` and load
   `packages/sdks/web/dist/src/tracker.global.js` in a page yourself.

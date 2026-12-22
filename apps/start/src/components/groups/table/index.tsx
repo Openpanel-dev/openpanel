@@ -116,7 +116,7 @@ function GroupsTableToolbar({
   const { search, setSearch } = useSearchQueryState();
   return (
     <DataTableToolbarContainer>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-1 flex-wrap items-center gap-2">
         {toolbarLeft}
         <AnimatedSearchInput
           onChange={setSearch}

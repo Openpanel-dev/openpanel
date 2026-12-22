@@ -13,14 +13,24 @@
 // clauses by key keeps a stable clause order.
 
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import { MAX_SERIES, MAX_SERIES_POINTS } from '../../../shared/group-by-labels';
+import {
+  assertTimeBucketBudget,
+  countTimeBuckets,
+} from '../../../shared/time-buckets';
 import type {
   IChartBreakdown,
   IChartEvent,
   IInterval,
+  IPerUserAggregation,
 } from '../../report/report.constants';
 import { compiledText, fragmentWithProfileRefs } from './compiled';
 import { formatClickhouseDate } from './dates';
-import { eventMatchCondition, eventNamesOf } from './event-match';
+import {
+  eventMatchCondition,
+  eventNamesOf,
+  matchesEveryEvent,
+} from './event-match';
 import {
   buildAllCohortsLabelExpr,
   buildAllCohortsMembershipQuery,
@@ -42,11 +52,18 @@ import {
   PROFILE_CTE_FIELDS,
   profileIdsInWindow,
   profilePropertiesCteSelect,
+  selectsPropertyArray,
+  transformPropertyKey,
 } from './field-resolution';
 import {
   filterReadsProfileJoin,
   getEventFiltersWhereClause,
 } from './filter-where';
+import {
+  type FirstOccurrencePeriod,
+  firstTimeCondition,
+  rangePeriod,
+} from './first-time';
 
 const EVENTS_ALIAS = 'e';
 const ALL_COHORTS_ALIAS = '_all_cohorts';
@@ -59,7 +76,31 @@ const MATH_FUNCTION_BY_SEGMENT: Record<string, string> = {
   property_average: 'avg',
   property_max: 'max',
   property_min: 'min',
+  property_p50: 'quantile(0.5)',
+  property_p95: 'quantile(0.95)',
+  property_p99: 'quantile(0.99)',
 };
+
+const PER_USER_AGGREGATE_FUNCTION: Record<
+  Exclude<IPerUserAggregation, 'count'>,
+  string
+> = {
+  sum: 'sum',
+  avg: 'avg',
+  min: 'min',
+  max: 'max',
+  median: 'quantile(0.5)',
+  p90: 'quantile(0.9)',
+  p95: 'quantile(0.95)',
+  p99: 'quantile(0.99)',
+  distinct_count: 'uniqExact',
+};
+// Inclusive upper bounds of the integer buckets; values above the last one
+// fall into the open-ended bucket.
+const DISCRETE_BUCKET_BOUNDS = [1, 2, 3, 5, 10];
+const DISCRETE_BUCKET_LABELS = ['1', '2', '3', '4-5', '6-10', '11+'];
+const CONTINUOUS_BUCKET_COUNT = 10;
+const MIN_BIN_LABEL_DIGITS = 2;
 
 export const PROPERTY_VALUES_LIMIT = 100_000;
 /** `profiles` columns a `profile.<field>` reference may select. */
@@ -79,7 +120,13 @@ const PROFILE_COLUMNS = [
 
 export type ChartQueryEvent = Pick<
   IChartEvent,
-  'name' | 'segment' | 'filters' | 'property' | 'anyOf'
+  | 'name'
+  | 'segment'
+  | 'filters'
+  | 'property'
+  | 'anyOf'
+  | 'firstTime'
+  | 'perUser'
 >;
 
 /** Breakdowns after `resolveChartBreakdowns`, plus the cohort rows they need. */
@@ -89,6 +136,11 @@ export interface ResolvedChartBreakdowns {
   cohortMetadata: ReadonlyMap<string, CohortMetadata>;
 }
 
+export interface DistributionBinRange {
+  lo: number;
+  hi: number;
+}
+
 export type ChartSeriesQueryInput = ResolvedChartBreakdowns & {
   event: ChartQueryEvent;
   interval: IInterval;
@@ -96,6 +148,8 @@ export type ChartSeriesQueryInput = ResolvedChartBreakdowns & {
   endDate: string;
   projectId: string;
   timezone: string;
+  /** Bins shared with the chart's other series, instead of this series' own range. */
+  binRange?: DistributionBinRange;
 };
 
 export type AggregateChartQueryInput = ResolvedChartBreakdowns & {
@@ -309,6 +363,21 @@ function chartBody({
   }
   const dateRange = dateRangeWhere(startDate, endDate);
   Object.assign(where, dateRange);
+  const hasDateRange = Boolean(startDate && endDate);
+  const firstTime = hasDateRange
+    ? firstTimeCondition({
+        event,
+        projectId,
+        eventsAlias: EVENTS_ALIAS,
+        period: rangePeriod(
+          formatClickhouseDate(startDate),
+          formatClickhouseDate(endDate)
+        ),
+      })
+    : null;
+  if (firstTime) {
+    where.firstTime = firstTime;
+  }
 
   const needsProfileJoin = anyRefOn('profile.', profileJoinRefs);
   const needsGroupArrayJoin =
@@ -398,6 +467,21 @@ function addBreakdownLabels(
   });
 }
 
+/** `quantile(0.5)` -> `quantileArray(0.5)`: aggregates elements without duplicating rows. */
+function overArrayElements(aggregateFunction: string): SqlFragment {
+  return compiledText(aggregateFunction.replace(/^\w+/, '$&Array'));
+}
+
+function hasNonEmptyElement(propertyArray: SqlFragment): SqlFragment {
+  return sql`arrayExists(x -> notEmpty(x), ${propertyArray})`;
+}
+
+// Stays Nullable, so a group without numeric elements aggregates to NULL like
+// a scalar property does. `toFloat64OrNull` reads "inf" and "nan" as numbers.
+function numericElements(propertyArray: SqlFragment): SqlFragment {
+  return sql`arrayFilter(x -> isFinite(x), arrayMap(x -> toFloat64OrNull(x), ${propertyArray}))`;
+}
+
 function countExpression(
   event: ChartQueryEvent,
   body: ChartBody,
@@ -432,6 +516,10 @@ function countExpression(
     if (isNumericColumn(event.property)) {
       body.where.property = sql`${propertyKey} IS NOT NULL`;
       return sql`${aggregate}(${propertyKey}) as count`;
+    }
+    if (selectsPropertyArray(event.property)) {
+      body.where.property = hasNonEmptyElement(propertyKey);
+      return sql`${overArrayElements(mathFunction)}(${numericElements(propertyKey)}) as count`;
     }
     body.where.property = sql`${propertyKey} IS NOT NULL AND notEmpty(${propertyKey})`;
     return sql`${aggregate}(toFloat64OrNull(${propertyKey})) as count`;
@@ -501,6 +589,37 @@ function intervalBucket(
   }
 }
 
+// When clocks go back an hour repeats, which a count of the local range misses.
+const REPEATED_HOUR_BUCKETS: Record<IInterval, number> = {
+  minute: 60,
+  hour: 1,
+  day: 0,
+  week: 0,
+  month: 0,
+};
+
+/**
+ * LIMIT of a breakdown series: one row past the most a chartable result can
+ * have, so a result that reaches it is too large (`assertCompleteSeriesRows`).
+ */
+export function seriesRowLimit({
+  startDate,
+  endDate,
+  interval,
+}: Pick<ChartSeriesQueryInput, 'startDate' | 'endDate' | 'interval'>): number {
+  if (!(startDate && endDate)) {
+    return MAX_SERIES_POINTS + 1;
+  }
+  // A range can straddle one bucket more than its length: a week can touch
+  // two months.
+  const buckets =
+    countTimeBuckets({ startDate, endDate, interval }) +
+    1 +
+    REPEATED_HOUR_BUCKETS[interval];
+  // Fill rows add at most one row per bucket, like one more series.
+  return Math.min(MAX_SERIES_POINTS, (MAX_SERIES + 1) * buckets) + 1;
+}
+
 /** One series, bucketed by interval, with a windowed unique total. */
 export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
   const { event, interval, startDate, endDate, timezone } = input;
@@ -512,10 +631,16 @@ export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
   const bucket = intervalBucket(interval, timezone);
   // ClickHouse rejects WITH FILL when TO < FROM, so only emit a fill clause
   // for a valid range. The SELECT bucket truncation is always safe.
+  const hasDateRange = !!startDate && !!endDate;
+  if (hasDateRange) {
+    assertTimeBucketBudget({ startDate, endDate, interval });
+  }
   const hasValidFillRange =
-    !!startDate && !!endDate && new Date(endDate) >= new Date(startDate);
+    hasDateRange && new Date(endDate) >= new Date(startDate);
+  // Same ClickHouse date format as the WHERE range. With the default `basic`
+  // cast mode, toDateTime(String) can reject ISO bounds like `...T00:00:00.000Z`.
   const fill = hasValidFillRange
-    ? sql`WITH FILL ${bucket.fill(startDate, endDate)}`
+    ? sql`WITH FILL ${bucket.fill(formatClickhouseDate(startDate), formatClickhouseDate(endDate))}`
     : sql.empty;
   body.select.date = bucket.select;
   groupBy.date = sql`date`;
@@ -524,11 +649,16 @@ export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
   addBreakdownLabels(input, body, groupBy);
   body.select.count = countExpression(event, body, undefined);
 
+  const limit =
+    input.breakdowns.length > 0
+      ? sql`LIMIT ${sql.uint64(seriesRowLimit(input))}`
+      : sql.empty;
+
   if (event.segment === 'one_event_per_user') {
     // Filters were applied inside the subquery, so neither joins nor WHERE
     // are re-emitted; the subquery carries the `e` alias outward.
     const from = oneEventPerUserFrom(body);
-    return sql`${withClause(body.ctes)}${selectClause(body.select)} FROM ${from}   ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${fill}`;
+    return sql`${withClause(body.ctes)}${selectClause(body.select)} FROM ${from}   ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${fill} ${limit}`;
   }
 
   // Single-pass total_count: aggregate uniqState(profile_id) alongside the
@@ -544,14 +674,167 @@ export function chartSeriesQuery(input: ChartSeriesQueryInput): SqlFragment {
       ? sql`uniqMerge(_uc_state) OVER (PARTITION BY ${sql.join(partition, ', ')}) as total_count`
       : sql`uniqMerge(_uc_state) OVER () as total_count`;
 
-  return sql`${withClause(body.ctes)}SELECT * EXCEPT (_uc_state), ${totalCount} FROM (${selectClause(body.select)} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)}) ${orderByClause(orderBy)} ${fill}`;
+  return sql`${withClause(body.ctes)}SELECT * EXCEPT (_uc_state), ${totalCount} FROM (${selectClause(body.select)} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)}) ${orderByClause(orderBy)} ${fill} ${limit}`;
+}
+
+/** The per-user value a distribution buckets by: one aggregate over each user's events. */
+function perUserValue(
+  event: ChartQueryEvent,
+  body: ChartBody,
+  projectId: string
+): { value: SqlFragment; discrete: boolean } {
+  const aggregation = event.perUser?.aggregation ?? 'count';
+  const property = event.perUser?.property;
+  if (aggregation === 'count') {
+    return { value: sql`count(*)`, discrete: true };
+  }
+  if (!property) {
+    // Nothing to aggregate yet: no rows, so the chart shows its empty state.
+    body.where.property = sql`0 = 1`;
+    return { value: sql`count(*)`, discrete: true };
+  }
+  const propertyKey = fragmentWithProfileRefs(
+    getSelectPropertyKey(
+      property,
+      projectId,
+      undefined,
+      undefined,
+      EVENTS_ALIAS
+    ),
+    body.profileKeys
+  );
+  const aggregateFunction = PER_USER_AGGREGATE_FUNCTION[aggregation];
+  const aggregate = compiledText(aggregateFunction);
+  if (isNumericColumn(property)) {
+    body.where.property = sql`${propertyKey} IS NOT NULL`;
+    return {
+      value: sql`${aggregate}(${propertyKey})`,
+      discrete: aggregation === 'distinct_count',
+    };
+  }
+  if (selectsPropertyArray(property)) {
+    body.where.property = hasNonEmptyElement(propertyKey);
+    const isDistinctCount = aggregation === 'distinct_count';
+    const elements = isDistinctCount
+      ? sql`arrayFilter(x -> notEmpty(x), ${propertyKey})`
+      : numericElements(propertyKey);
+    return {
+      value: sql`${overArrayElements(aggregateFunction)}(${elements})`,
+      discrete: isDistinctCount,
+    };
+  }
+  body.where.property = sql`${propertyKey} IS NOT NULL AND notEmpty(${propertyKey})`;
+  if (aggregation === 'distinct_count') {
+    return { value: sql`${aggregate}(${propertyKey})`, discrete: true };
+  }
+  // `toFloat64OrNull` reads "inf" and "nan" as numbers, and one of them would
+  // make the whole range unusable.
+  body.where.finiteProperty = sql`isFinite(toFloat64OrZero(${propertyKey}))`;
+  return {
+    value: sql`${aggregate}(toFloat64OrNull(${propertyKey}))`,
+    discrete: false,
+  };
+}
+
+/** One row per user and breakdown, carrying the value a distribution buckets by. */
+function perUserRows(input: ChartSeriesQueryInput) {
+  // The segment does not apply: every user counts once per series.
+  const event = { ...input.event, segment: 'event' as const };
+  const body = chartBody({
+    ...input,
+    event: { ...event, property: event.perUser?.property },
+  });
+  const groupBy: Parts = {};
+  addBreakdownLabels({ ...input, event }, body, groupBy);
+  const { value, discrete } = perUserValue(event, body, input.projectId);
+
+  const labels = Object.keys(body.select).map((key) => compiledText(key));
+  body.select.profile_id = sql`profile_id`;
+  body.select.user_value = sql`${value} as user_value`;
+  groupBy.profile_id = sql`profile_id`;
+
+  const rows = sql`SELECT * FROM (${selectClause(body.select)} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)}) WHERE user_value IS NOT NULL AND isFinite(user_value)`;
+  return { ctes: body.ctes, labels, rows, discrete };
+}
+
+/** The smallest and largest user value of one series, to share its bins with the others. */
+export function perUserRangeQuery(input: ChartSeriesQueryInput): SqlFragment {
+  const { ctes, rows } = perUserRows(input);
+  return sql`${withClause(ctes)}SELECT count() as users, toFloat64(min(user_value)) as lo, toFloat64(max(user_value)) as hi FROM (${rows})`;
+}
+
+/**
+ * Users bucketed by a per-user value (event count, or an aggregate of an
+ * event property). Counts and distinct counts use fixed integer buckets,
+ * everything else equal-width bins between the smallest and largest value,
+ * shared by every breakdown so the series line up. `binRange` extends that to
+ * the chart's other series.
+ *
+ * Rows keep the series shape: the bucket label rides in `date` and the rows
+ * come back in bucket order, which `groupByLabels` preserves.
+ */
+export function perUserDistributionQuery(
+  input: ChartSeriesQueryInput
+): SqlFragment {
+  const { ctes, labels, rows, discrete } = perUserRows(input);
+
+  const bins = sql.uint64(CONTINUOUS_BUCKET_COUNT);
+  const width = sql`((hi - lo) / ${bins})`;
+  const bucketCount = discrete
+    ? sql.uint64(DISCRETE_BUCKET_LABELS.length)
+    : sql`if(hi = lo, 1, ${bins})`;
+  const bucket = discrete
+    ? sql`arrayCount(bound -> user_value > bound, ${sql.array('Float64', DISCRETE_BUCKET_BOUNDS)})`
+    : // Events landing after a shared range was read can sit outside it.
+      sql`if(hi = lo, 0, least(toUInt32(greatest(floor((user_value - lo) / ${width}), 0)), ${bins} - 1))`;
+  // Read after the ARRAY JOIN, where the range travels as bucket_lo/bucket_hi.
+  const binWidth = sql`((bucket_hi - bucket_lo) / ${bins})`;
+  // The label is what series points are keyed by, so two bins must never round
+  // to the same text: keep one digit more than the bin width needs.
+  const labelDigits = sql`greatest(toInt32(${sql.uint64(MIN_BIN_LABEL_DIGITS)}), toInt32(ceil(-log10(${binWidth}))) + 1)`;
+  const bucketLabel = discrete
+    ? sql`${sql.array('String', DISCRETE_BUCKET_LABELS)}[bucket + 1]`
+    : sql`if(bucket_hi = bucket_lo, toString(round(bucket_lo, ${sql.uint64(MIN_BIN_LABEL_DIGITS)})), concat(toString(round(bucket_lo + bucket * ${binWidth}, ${labelDigits})), ' - ', toString(round(bucket_lo + (bucket + 1) * ${binWidth}, ${labelDigits}))))`;
+  const ownRange = sql`, min(user_value) OVER () as lo, max(user_value) OVER () as hi`;
+  const sharedRange = input.binRange
+    ? sql`, ${sql.float64(input.binRange.lo)} as lo, ${sql.float64(input.binRange.hi)} as hi`
+    : ownRange;
+  const range = discrete ? sql`, 0 as lo, 0 as hi` : sharedRange;
+
+  // One count per bucket and series, empty buckets included, so the x-axis
+  // keeps its shape; ARRAY JOIN turns them back into rows.
+  return sql`${withClause(ctes)}SELECT ${sql.join(labels, ', ')}, ${bucketLabel} as date, count, total_count
+    FROM (
+      SELECT ${sql.join(labels, ', ')}, any(lo) as bucket_lo, any(hi) as bucket_hi, count(*) as total_count,
+        sumForEach(arrayMap(index -> toUInt64(index = bucket), range(${bucketCount}))) as counts
+      FROM (
+        SELECT *, ${bucket} as bucket
+        FROM (SELECT *${range} FROM (${rows}))
+      )
+      GROUP BY ${sql.join(labels, ', ')}
+    )
+    ARRAY JOIN counts as count, range(length(counts)) as bucket
+    ORDER BY bucket ASC`;
+}
+
+/** LIMIT of an aggregate chart with breakdowns: one row past the series cap. */
+export const AGGREGATE_ROW_LIMIT = MAX_SERIES + 1;
+
+function aggregateLimit({
+  breakdowns,
+  limit,
+}: AggregateChartQueryInput): SqlFragment {
+  if (breakdowns.length === 0) {
+    return limit ? sql`LIMIT ${sql.uint64(limit)}` : sql.empty;
+  }
+  return sql`LIMIT ${sql.uint64(Math.min(limit || AGGREGATE_ROW_LIMIT, AGGREGATE_ROW_LIMIT))}`;
 }
 
 /** One row per breakdown combination over the whole range. */
 export function aggregateChartQuery(
   input: AggregateChartQueryInput
 ): SqlFragment {
-  const { event, startDate, projectId, limit } = input;
+  const { event, startDate, projectId } = input;
   const body = chartBody(input);
   const groupBy: Parts = {};
   const orderBy: Parts = {};
@@ -571,12 +854,12 @@ export function aggregateChartQuery(
     // group filter, or the ARRAY JOIN's _group_id). Same shape as the series
     // branch below.
     const from = oneEventPerUserFrom(body);
-    return sql`${head} FROM ${from} ${groupByClause(groupBy)}`;
+    // Unordered, so a requested `limit` would keep arbitrary series here.
+    return sql`${head} FROM ${from} ${groupByClause(groupBy)} ${aggregateLimit({ ...input, limit: undefined })}`;
   }
 
   orderBy.count = sql`count DESC`;
-  const limitClause = limit ? sql`LIMIT ${sql.uint64(limit)}` : sql.empty;
-  return sql`${head} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${limitClause}`;
+  return sql`${head} FROM ${sql.id(CHART_TABLE.events)} e ${joinsClause(body.joins)} ${whereClause(body.where)} ${groupByClause(groupBy)} ${orderByClause(orderBy)} ${aggregateLimit(input)}`;
 }
 
 /**
@@ -611,27 +894,35 @@ export function eventNamesWithCountQuery(projectId: string): SqlFragment {
   return sql`SELECT name, sum(event_count) as count FROM ${sql.id(CHART_TABLE.eventNamesMv)} WHERE project_id = ${sql.string(projectId)} GROUP BY name ORDER BY count DESC, name ASC`;
 }
 
-function optionalEventName(event: string | undefined): SqlFragment {
-  return event && event !== '*'
-    ? sql` AND name = ${sql.string(event)}`
-    : sql.empty;
+/** A picker without a chosen event sends an empty name, which means every event. */
+function optionalEventNames(eventNames: string[]): SqlFragment {
+  const chosenNames = eventNames.filter(Boolean);
+  return chosenNames.length === 0 || matchesEveryEvent(chosenNames)
+    ? sql.empty
+    : sql` AND name IN ${sql.array('String', chosenNames)}`;
 }
 
 export function eventPropertyKeysQuery(
   projectId: string,
-  event: string | undefined,
+  eventNames: string[],
   limit: number
 ): SqlFragment {
-  return sql`SELECT distinct property_key, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)}${optionalEventName(event)} GROUP BY property_key ORDER BY created_at DESC, property_key ASC LIMIT ${sql.uint64(limit)}`;
+  return sql`SELECT distinct property_key, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)}${optionalEventNames(eventNames)} GROUP BY property_key ORDER BY created_at DESC, property_key ASC LIMIT ${sql.uint64(limit)}`;
+}
+
+function propertyKeyMatch(property: string): SqlFragment {
+  return selectsPropertyArray(property)
+    ? sql`property_key LIKE ${sql.string(transformPropertyKey(property))}`
+    : sql`property_key = ${sql.string(property.replace(/^properties\./, ''))}`;
 }
 
 export function eventPropertyValuesQuery(
   projectId: string,
-  propertyKey: string,
-  event: string | undefined,
+  property: string,
+  eventNames: string[],
   limit: number
 ): SqlFragment {
-  return sql`SELECT distinct property_value, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)} AND property_key = ${sql.string(propertyKey)}${optionalEventName(event)} GROUP BY property_value ORDER BY created_at DESC, property_value ASC LIMIT ${sql.uint64(limit)}`;
+  return sql`SELECT distinct property_value, max(created_at) as created_at FROM ${sql.id(CHART_TABLE.eventPropertyValuesMv)} WHERE project_id = ${sql.string(projectId)} AND ${propertyKeyMatch(property)}${optionalEventNames(eventNames)} GROUP BY property_value ORDER BY created_at DESC, property_value ASC LIMIT ${sql.uint64(limit)}`;
 }
 
 /** Distinct values of a `profile.*` field straight off the profiles table. */
@@ -654,26 +945,34 @@ export interface ChartBucketProfilesInput {
   projectId: string;
   /** Bucket start as a `YYYY-MM-DD HH:mm:ss` string. */
   bucketDate: string;
+  /** The chart's period: an edge bucket reaches past it. */
+  startDate?: string;
+  endDate?: string;
   interval: IInterval;
-  event: Pick<IChartEvent, 'name' | 'filters' | 'anyOf'>;
+  event: Pick<IChartEvent, 'name' | 'filters' | 'anyOf' | 'firstTime'>;
   breakdowns: Record<string, string>;
   /** Cap on the ids handed to the drill-down modal. */
   limit: number;
 }
 
-function bucketEquals(interval: IInterval, bucketDate: string): SqlFragment {
+/** Matches `intervalBucket`'s Monday weeks; the timezone travels as `session_timezone`. */
+function bucketEquals(
+  interval: IInterval,
+  bucketDate: string,
+  column: SqlFragment = sql`created_at`
+): SqlFragment {
   const date = sql.string(bucketDate);
   switch (interval) {
     case 'minute':
-      return sql`toStartOfMinute(created_at) = toDateTime(${date})`;
+      return sql`toStartOfMinute(${column}) = toDateTime(${date})`;
     case 'hour':
-      return sql`toStartOfHour(created_at) = toDateTime(${date})`;
+      return sql`toStartOfHour(${column}) = toDateTime(${date})`;
     case 'day':
-      return sql`toStartOfDay(created_at) = toDate(${date})`;
+      return sql`toStartOfDay(${column}) = toDate(${date})`;
     case 'week':
-      return sql`toStartOfWeek(toDateTime(created_at)) = toDate(${date})`;
+      return sql`toStartOfWeek(toDateTime(${column}), 1) = toDate(${date})`;
     case 'month':
-      return sql`toStartOfMonth(toDateTime(created_at)) = toDate(${date})`;
+      return sql`toStartOfMonth(toDateTime(${column})) = toDate(${date})`;
     default:
       throw new Error(`Unsupported chart interval: ${String(interval)}`);
   }
@@ -699,7 +998,16 @@ function profileFieldsToSelect(refs: string[]): SqlFragment[] {
 export function chartBucketProfilesQuery(
   input: ChartBucketProfilesInput
 ): SqlFragment {
-  const { projectId, event, interval, bucketDate, breakdowns, limit } = input;
+  const {
+    projectId,
+    event,
+    interval,
+    bucketDate,
+    startDate = '',
+    endDate = '',
+    breakdowns,
+    limit,
+  } = input;
   const breakdownKeys = Object.keys(breakdowns);
 
   const where: Parts = {};
@@ -709,11 +1017,26 @@ export function chartBucketProfilesQuery(
     where[key] = clause;
   }
   where.projectId = sql`project_id = ${sql.string(projectId)}`;
-  const dateRange = bucketEquals(interval, bucketDate);
-  where.dateRange = dateRange;
+  const bucketWindow: Parts = {
+    bucket: bucketEquals(interval, bucketDate),
+    ...dateRangeWhere(startDate, endDate),
+  };
+  Object.assign(where, bucketWindow);
   const eventMatch = eventMatchCondition(event, projectId);
   if (eventMatch) {
     where.eventName = eventMatch;
+  }
+  const bucketPeriod: FirstOccurrencePeriod = {
+    contains: (firstSeen) => bucketEquals(interval, bucketDate, firstSeen),
+  };
+  const firstTime = firstTimeCondition({
+    event,
+    projectId,
+    eventsAlias: EVENTS_ALIAS,
+    period: bucketPeriod,
+  });
+  if (firstTime) {
+    where.firstTime = firstTime;
   }
 
   const joins: Parts = {};
@@ -728,7 +1051,7 @@ export function chartBucketProfilesQuery(
     const activeProfiles = profileIdsInWindow({
       projectId,
       eventNames: eventNamesOf(event),
-      window: [dateRange],
+      window: Object.values(bucketWindow),
     });
     joins.profiles = sql`LEFT ANY JOIN (SELECT id, ${fields} FROM ${sql.id(CHART_TABLE.profiles)} WHERE project_id = ${sql.string(projectId)} AND ${activeProfiles} GROUP BY id) as profile on profile.id = profile_id`;
   }

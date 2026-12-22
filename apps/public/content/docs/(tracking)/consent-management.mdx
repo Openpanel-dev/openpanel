@@ -43,6 +43,22 @@ op.ready();
 The replay recorder starts as soon as the page loads (so no interactions are missed), but no data is sent until `ready()` is called.
 </Callout>
 
+## Remembering visitors after consent
+
+OpenPanel's own device id is cookieless and changes every day. Once a visitor consents, you can store a device id in your own cookie so they are the same device when they come back. Set it before you call `ready()` and the queued events are sent with it:
+
+```ts
+import { readDeviceId, writeDeviceId } from './device-id';
+
+// User accepts consent:
+const deviceId = readDeviceId() ?? crypto.randomUUID();
+writeDeviceId(deviceId);
+op.setDeviceId(deviceId);
+op.ready();
+```
+
+[Remember returning visitors](/docs/device-id) has the `readDeviceId` and `writeDeviceId` helpers and both consent setups.
+
 ## Waiting for a user profile
 
 If you want to hold events until you know who the user is rather than waiting for explicit consent, use `waitForProfile` instead. Events are queued until `identify()` is called with a `profileId`.
@@ -72,5 +88,6 @@ op.ready();
 ## Related
 
 - [Consent management guide](/guides/consent-management) — full walkthrough with a cookie banner example
+- [Remember returning visitors](/docs/device-id) — keep the device id in a first-party cookie
 - [Session replay](/docs/session-replay) — privacy controls for replay recordings
 - [Identify users](/docs/get-started/identify-users) — link events to a user profile

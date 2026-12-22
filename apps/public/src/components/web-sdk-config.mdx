@@ -1,12 +1,14 @@
 ##### Web options
 
+- `deviceId` - A device id you store yourself, for example in a first-party cookie, so returning visitors keep the same device. See [Remember returning visitors](/docs/device-id)
 - `trackScreenViews` - If true, the library will automatically track screen views (default: false)
 - `trackOutgoingLinks` - If true, the library will automatically track outgoing links (default: false)
 - `trackAttributes` - If true, you can trigger events by using html attributes (`<button type="button" data-track="your_event" />`) (default: false)
 - `sessionReplay` - Session replay configuration object (default: disabled). See [session replay docs](/docs/session-replay) for full options.
   - `enabled` - Enable session replay recording (default: false)
   - `maskAllInputs` - Mask all input field values (default: true)
-  - `maskTextSelector` - CSS selector for text elements to mask (default: `[data-openpanel-replay-mask]`)
+  - `maskAllText` - Mask all text content in the recording (default: true)
+  - `unmaskTextSelector` - CSS selector for elements whose text stays visible when `maskAllText` is true
   - `blockSelector` - CSS selector for elements to replace with a placeholder (default: `[data-openpanel-replay-block]`)
   - `blockClass` - Class name that blocks elements from being recorded
   - `ignoreSelector` - CSS selector for elements excluded from interaction tracking

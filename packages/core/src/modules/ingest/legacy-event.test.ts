@@ -146,6 +146,46 @@ describe('ingestLegacyEvent', () => {
     expect(partitionKey).toBe(payload.deviceId);
   });
 
+  it('forwards only the legacy fields, never a stray groups or secret', async () => {
+    await ingestLegacyEvent(
+      {
+        ...makeRequest(),
+        body: {
+          ...legacyBody({ profileId: 'user-1' }),
+          groups: { not: 'an array' },
+          clientSecret: 'sec_from_body',
+        } as unknown as DeprecatedPostEventPayload,
+      },
+      { buffers, produceIncomingEvent, deps: transportDeps }
+    );
+
+    const { event } = produced[0]!.payload;
+    expect(event.groups).toEqual([]);
+    expect(event.profileId).toBe('user-1');
+    expect(JSON.stringify(event)).not.toContain('sec_from_body');
+  });
+
+  it('drops reserved property keys and keeps the event', async () => {
+    await ingestLegacyEvent(
+      {
+        ...makeRequest(),
+        body: legacyBody({
+          properties: JSON.parse(
+            '{"foo":"bar","constructor":"x","__proto__":{"x":"y"},"a.prototype.b":"x","nested":{"kept":"x","prototype":"x"}}'
+          ),
+        }),
+      },
+      { buffers, produceIncomingEvent, deps: transportDeps }
+    );
+
+    const { properties } = produced[0]!.payload.event;
+    expect(properties).toMatchObject({ foo: 'bar', nested: { kept: 'x' } });
+    expect(Object.keys(properties ?? {})).not.toContain('constructor');
+    expect(Object.keys(properties ?? {})).not.toContain('__proto__');
+    expect(Object.keys(properties ?? {})).not.toContain('a.prototype.b');
+    expect(Object.keys(properties?.nested ?? {})).toEqual(['kept']);
+  });
+
   it('mints the event id at the producer, like /track', async () => {
     await ingestLegacyEvent(makeRequest(), {
       buffers,
@@ -166,6 +206,16 @@ describe('ingestLegacyEvent', () => {
     const { payload } = produced[0]!;
     expect(payload.event.timestamp).toBe(requestTimestamp);
     expect(payload.event.isTimestampFromThePast).toBe(false);
+  });
+
+  it('writes nothing for a name with a lone surrogate, still reporting ok', async () => {
+    const outcome = await ingestLegacyEvent(
+      { ...makeRequest(), body: legacyBody({ name: JSON.parse('"\\ud800"') }) },
+      { buffers, produceIncomingEvent, deps: transportDeps }
+    );
+
+    expect(outcome.status).toBe('ok');
+    expect(produced).toHaveLength(0);
   });
 
   it('refuses when the client carries no project', async () => {

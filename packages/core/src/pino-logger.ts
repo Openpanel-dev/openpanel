@@ -1,12 +1,12 @@
 import { createRequire } from 'node:module';
 import * as HyperDX from '@hyperdx/node-opentelemetry';
-import pino, { type Logger as PinoLogger } from 'pino';
+import { redactLogArguments, redactSensitive } from '@openpanel/shared/server';
+import pino, {
+  type DestinationStream,
+  type LoggerOptions,
+  type Logger as PinoLogger,
+} from 'pino';
 import type { CoreConfig } from './config';
-import {
-  isSensitiveKey,
-  REDACTED,
-  sanitizeUrlQuery,
-} from './shared/sanitize-url';
 
 export type ILogger = PinoLogger;
 
@@ -14,46 +14,6 @@ export type ILogger = PinoLogger;
 // bypass capture (crash handlers mirroring fatals) is not re-ingested twice.
 export const rawStdoutWrite = process.stdout.write.bind(process.stdout);
 export const rawStderrWrite = process.stderr.write.bind(process.stderr);
-
-const MAX_REDACT_DEPTH = 5;
-
-export function redactSensitive(value: unknown, depth = 0): unknown {
-  if (value instanceof Error) {
-    return {
-      ...value,
-      message: value.message,
-      stack: value.stack,
-      name: value.name,
-    };
-  }
-  if (
-    depth >= MAX_REDACT_DEPTH ||
-    value === null ||
-    typeof value !== 'object'
-  ) {
-    return value;
-  }
-  if (value instanceof Date) {
-    return value;
-  }
-  if (Array.isArray(value)) {
-    return value.map((v) => redactSensitive(v, depth + 1));
-  }
-
-  const result: Record<string, unknown> = {};
-  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
-    if (isSensitiveKey(key)) {
-      result[key] = REDACTED;
-    } else if (key.toLowerCase().includes('url') && typeof val === 'string') {
-      // Backstop for anything that logs a raw URL: the credentials sit in the
-      // query, not the key.
-      result[key] = sanitizeUrlQuery(val);
-    } else {
-      result[key] = redactSensitive(val, depth + 1);
-    }
-  }
-  return result;
-}
 
 // Shared by logs and traces so both signals land under one service name.
 export function getServiceName(config: CoreConfig, name: string): string {
@@ -90,9 +50,12 @@ export function hyperdxTransport(
 export function createLogger({
   name,
   config,
+  destination,
 }: {
   name: string;
   config: CoreConfig;
+  /** Where lines go instead of the configured transport; tests read them back. */
+  destination?: DestinationStream;
 }): ILogger {
   const service = getServiceName(config, name);
   const { level, silent, exporter, hyperdxApiKey } = config.logging;
@@ -100,13 +63,21 @@ export function createLogger({
   const useHyperDX = exporter === 'otlp' && !!hyperdxApiKey;
   const usePretty = !(useHyperDX || isBun || config.isProduction);
 
-  return pino({
+  const options: LoggerOptions = {
     name: service,
     level,
     enabled: !silent,
     formatters: {
       log: (obj) => {
         return redactSensitive(obj) as Record<string, unknown>;
+      },
+    },
+    hooks: {
+      logMethod(args, method) {
+        method.apply(
+          this,
+          redactLogArguments(args) as Parameters<typeof method>
+        );
       },
     },
     // Keep trace_id/span_id on every line even in stdout mode so trace↔log
@@ -124,7 +95,12 @@ export function createLogger({
             },
           }
         : undefined,
-  });
+  };
+
+  if (destination) {
+    return pino({ ...options, transport: undefined }, destination);
+  }
+  return pino(options);
 }
 
 const MAX_INTERCEPTED_LINE_LENGTH = 8192;

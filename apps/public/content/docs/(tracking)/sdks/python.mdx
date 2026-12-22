@@ -83,6 +83,8 @@ op.track("login_successful", {
 }, profile_id="user_123")
 ```
 
+Events sent from your backend get the location of your server by default. See [Location and IP address](/docs/api/track#location-and-ip-address) to use the visitor's location or none at all.
+
 ### Identifying Users
 
 To identify a user, use the `identify` method with the profile ID as the first argument and a dictionary of traits as the second:

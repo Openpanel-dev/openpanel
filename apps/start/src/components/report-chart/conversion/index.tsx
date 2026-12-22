@@ -10,6 +10,7 @@ import { Chart } from './chart';
 import { Summary } from './summary';
 import { ConversionTable } from './table';
 import { changeVisibleSeries } from '@/components/report/reportSlice';
+import { getConversionDates } from '@/hooks/use-conversion-rechart-data-model';
 import { useVisibleConversionSeries } from '@/hooks/use-visible-conversion-series';
 import { useTRPC } from '@/integrations/trpc/react';
 import { useDispatch } from '@/redux';
@@ -72,6 +73,7 @@ function ConversionWithTable({
         : undefined,
     });
 
+  const dates = useMemo(() => getConversionDates(data.current), [data.current]);
   const visibleIds = useMemo(
     () => new Set(series.map((serie) => serie.id)),
     [series]
@@ -86,12 +88,19 @@ function ConversionWithTable({
 
   return (
     <ChartWithTable
-      chart={<Chart series={series} />}
+      chart={
+        <Chart
+          dates={dates}
+          previousUntil={data.previousUntil}
+          series={series}
+        />
+      }
       summary={<Summary data={data} />}
       tables={
         <TableCard>
           <ConversionTable
             data={data}
+            dates={dates}
             onReset={isEditMode && !isDefaultSelection ? reset : undefined}
             onToggle={isEditMode ? toggleSeries : undefined}
             onUnselectAll={

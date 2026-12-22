@@ -1,10 +1,15 @@
-import { sql } from '@openpanel/db/src/clickhouse/sql';
+import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import { sum } from '@openpanel/shared';
 import { omit } from 'ramda';
 import type { ServiceDeps, Services } from '../../services';
 import { expandCustomEvents } from '../custom-event/custom-event.service';
 import type { IReportInput } from '../report/report.constants';
 import { NOT_SET_VALUE } from '../report/report.constants';
-import { mergeGlobalFilters, onlyReportEvents } from '../report/src/series';
+import {
+  mergeGlobalFilters,
+  onlyReportEvents,
+  type ReportEventItem,
+} from '../report/src/series';
 import { JOINABLE_PROFILE_COLUMNS } from './chart.constants';
 import { compiledText } from './src/compiled';
 import { type ConversionGroup, conversionQuery } from './src/conversion.sql';
@@ -20,6 +25,11 @@ import {
   getEventFiltersWhereClause,
   joinFilterClauses,
 } from './src/filter-where';
+import {
+  type FirstOccurrencePeriod,
+  firstTimeCondition,
+  rangePeriod,
+} from './src/first-time';
 import { runQuery } from './src/run-query';
 import { fetchCohortsMetadata } from './src/statement';
 
@@ -75,7 +85,34 @@ function profileJoinFields(profileBreakdowns: { name: string }[]): string[] {
   return Array.from(fields);
 }
 
-export async function getConversion(
+/** A step's filters, plus the first-occurrence condition for a "first time" step. */
+function stepWhere(
+  event: ReportEventItem,
+  projectId: string,
+  period: FirstOccurrencePeriod
+): SqlFragment | null {
+  // Qualify with 'events' so event-level `properties[...]` becomes
+  // `events.properties[...]`, required when the conversion query also joins
+  // the profiles table (which exposes a `properties` column). Without the
+  // qualifier ClickHouse fails with "ambiguous identifier 'properties'"
+  // whenever a step filters on properties.X while a breakdown is on
+  // profile.properties.Y.
+  const filters = getEventFiltersWhereClause(
+    event.filters,
+    projectId,
+    'events'
+  );
+  const firstTime = firstTimeCondition({
+    event,
+    projectId,
+    eventsAlias: 'events',
+    period,
+  });
+  return joinFilterClauses(firstTime ? { ...filters, firstTime } : filters);
+}
+
+/** The series within the limit, and the totals of every series before it. */
+export async function readConversion(
   deps: ServiceDeps,
   {
     projectId,
@@ -108,7 +145,7 @@ export async function getConversion(
   );
 
   const cohortIds = collectBreakdownCohortIds(knownBreakdowns);
-  const cohortMetadata = await fetchCohortsMetadata(deps, cohortIds);
+  const cohortMetadata = await fetchCohortsMetadata(deps, projectId, cohortIds);
   const cohortJoins = cohortIds.map((id) =>
     buildInlineCohortJoin(id, projectId, 'events')
   );
@@ -148,18 +185,9 @@ export async function getConversion(
 
   const eventA = events[0] as (typeof events)[number];
   const eventB = events[1] as (typeof events)[number];
-  // Qualify with 'events' so event-level `properties[...]` becomes
-  // `events.properties[...]` — required when the conversion query also joins
-  // the profiles table (which exposes a `properties` column). Without the
-  // qualifier ClickHouse fails with "ambiguous identifier 'properties'"
-  // whenever a step filters on properties.X while a breakdown is on
-  // profile.properties.Y.
-  const whereA = joinFilterClauses(
-    getEventFiltersWhereClause(eventA.filters, projectId, 'events')
-  );
-  const whereB = joinFilterClauses(
-    getEventFiltersWhereClause(eventB.filters, projectId, 'events')
-  );
+  const period = rangePeriod(startDate, endDate);
+  const whereA = stepWhere(eventA, projectId, period);
+  const whereB = stepWhere(eventB, projectId, period);
 
   const results = await runQuery<ConversionRow>(
     deps,
@@ -188,7 +216,26 @@ export async function getConversion(
     timezone
   );
 
-  return toSeries(results, knownBreakdowns, limit).map((serie, serieIndex) => ({
+  return {
+    series: toSeries(results, knownBreakdowns, limit),
+    totals: {
+      total: sum(results.map((row) => row.total_first)),
+      conversions: sum(results.map((row) => row.conversions)),
+    },
+  };
+}
+
+export async function getConversion(
+  deps: ServiceDeps,
+  input: ConversionChartInput
+) {
+  const { series } = await readConversion(deps, input);
+  return withPointContext(series);
+}
+
+/** Adds to each point its place in the chart and the series it belongs to. */
+export function withPointContext(series: ConversionSerie[]) {
+  return series.map((serie, serieIndex) => ({
     ...serie,
     data: serie.data.map((point, index) => ({
       ...point,
@@ -213,7 +260,7 @@ function toSeries(
   data: ConversionRow[],
   breakdowns: { name: string }[] = [],
   limit: number | undefined = undefined
-) {
+): ConversionSerie[] {
   if (breakdowns.length === 0) {
     return [
       {
@@ -226,14 +273,15 @@ function toSeries(
 
   const series = data.reduce(
     (acc, row) => {
-      if (limit && Object.keys(acc).length >= limit) {
-        return acc;
-      }
-
       const key =
         breakdowns.map((_, index) => row[`b_${index}`]).join('|') ||
         NOT_SET_VALUE;
       if (!acc[key]) {
+        // Rows are ordered by day, so the limit may only reject new series:
+        // later rows of a kept series are its later days.
+        if (limit && Object.keys(acc).length >= limit) {
+          return acc;
+        }
         acc[key] = {
           id: key,
           breakdowns: breakdowns.map(

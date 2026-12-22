@@ -7,6 +7,8 @@ const GOLDEN_SCHEDULER_IDS = [
   'cohortRefresh',
   'dataHealth',
   'delete',
+  'deletedRowsPurge',
+  'flushAiEvents',
   'flushBots',
   'flushEvents',
   'flushExports',
@@ -20,6 +22,7 @@ const GOLDEN_SCHEDULER_IDS = [
   'insightsDaily',
   'onboarding',
   'ping',
+  'profileDeletion',
   'salt',
   'sessionReaper',
   'sessionVacuum',
@@ -118,6 +121,8 @@ test('the cron queue carries the insight module cron fragment', () => {
       'cohortRefresh',
       'dataHealth',
       'delete',
+      'deletedRowsPurge',
+      'flushAiEvents',
       'flushBots',
       'flushExports',
       'flushEvents',
@@ -131,6 +136,7 @@ test('the cron queue carries the insight module cron fragment', () => {
       'insightsDaily',
       'onboarding',
       'ping',
+      'profileDeletion',
       'salt',
       'sessionReaper',
       'sessionVacuum',
@@ -232,7 +238,7 @@ test('the notification queue carries the notification module job', () => {
   });
 });
 
-test('the cron queue derives the golden 21 scheduler ids', () => {
+test('the cron queue derives the golden 22 scheduler ids', () => {
   const derivedIds = [
     ...schedulersFromRegistry(queues.cron).map((s) => s.id),
     PING_SCHEDULE.id,

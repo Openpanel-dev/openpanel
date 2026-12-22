@@ -13,6 +13,7 @@ import type { ConfirmProps } from './confirm';
 import Confirm from './confirm';
 import ConfirmDeleteAccount from './confirm-delete-account';
 import ConfirmDeleteOrganization from './confirm-delete-organization';
+import ConfirmDeleteProfile from './confirm-delete-profile';
 import CreateInvite from './create-invite';
 import CustomEvent from './custom-event';
 import DateRangerPicker from './date-ranger-picker';
@@ -65,6 +66,7 @@ const modals = {
   Confirm,
   ConfirmDeleteAccount,
   ConfirmDeleteOrganization,
+  ConfirmDeleteProfile,
   SaveReport,
   MoveReport,
   AddDashboard,

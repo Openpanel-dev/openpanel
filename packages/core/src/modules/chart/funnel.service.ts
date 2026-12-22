@@ -8,6 +8,7 @@ import type {
   IChartBreakdown,
   IChartEvent,
   IReportInput,
+  ITimeToConvertAggregation,
 } from '../report/report.constants';
 import { mergeGlobalFilters, onlyReportEvents } from '../report/src/series';
 import { collectBreakdownCohortIds } from './src/field-resolution';
@@ -20,6 +21,7 @@ import {
   funnelChartQuery,
   funnelProfilesQuery,
   funnelSessionsQuery,
+  funnelTimeToConvertQuery,
   knownFunnelBreakdowns,
 } from './src/funnel.sql';
 import { runQuery } from './src/run-query';
@@ -48,6 +50,8 @@ export interface FunnelStep {
   previousCount: number;
   nextCount: number | null;
   isHighestDropoff: boolean;
+  /** Seconds from the previous step; null on the first step or when not requested. */
+  timeToConvert: number | null;
 }
 
 interface FunnelRow {
@@ -63,6 +67,19 @@ interface FunnelSerieRow {
   count: number;
 }
 
+interface TimeToConvertRow {
+  step: number;
+  from_previous_step: number;
+  from_first_step: number;
+  [key: string]: string | number;
+}
+
+/** Seconds per 1-based step, keyed by the same series id `toSeries` gives. */
+interface SerieTimeToConvert {
+  fromPreviousStep: Map<number, number>;
+  fromFirstStep: Map<number, number>;
+}
+
 function normalizeBreakdownValue(value: unknown): string {
   if (value === null || value === undefined || value === '') {
     return EMPTY_BREAKDOWN_LABEL;
@@ -73,11 +90,12 @@ function normalizeBreakdownValue(value: unknown): string {
 
 /**
  * Returns the grouping strategy for the funnel: whether windowFunnel is
- * computed per session_id or per profile_id. profile_id correctly handles
- * cross-session funnel completions.
+ * computed per session_id, per profile_id or per group. profile_id handles
+ * cross-session completions; group handles completions by different profiles
+ * of the same group (events with no group are left out).
  */
 export function getFunnelGroup(group?: string): FunnelGroup {
-  return group === 'profile_id' ? 'profile_id' : 'session_id';
+  return group === 'profile_id' || group === 'group' ? group : 'session_id';
 }
 
 export interface BuildFunnelBaseInput {
@@ -90,6 +108,7 @@ export interface BuildFunnelBaseInput {
   funnelWindow?: number;
   funnelGroup?: string;
   timezone: string;
+  withStepTimes?: boolean;
 }
 
 /**
@@ -109,6 +128,7 @@ export async function buildFunnelBase(
     funnelWindow = DEFAULT_FUNNEL_WINDOW_HOURS,
     funnelGroup,
     timezone,
+    withStepTimes,
   }: BuildFunnelBaseInput
 ): Promise<FunnelBase> {
   const breakdowns = knownFunnelBreakdowns(initialBreakdowns);
@@ -120,6 +140,7 @@ export async function buildFunnelBase(
   );
   const cohortMetadata = await fetchCohortsMetadata(
     deps,
+    projectId,
     collectBreakdownCohortIds(breakdowns)
   );
 
@@ -134,6 +155,7 @@ export async function buildFunnelBase(
     funnelGroup,
     cohortMetadata,
     timezone,
+    withStepTimes,
   });
 }
 
@@ -148,11 +170,11 @@ export function buildSessionsCte(input: {
 function fillFunnel(funnel: { level: number; count: number }[], steps: number) {
   const filled = Array.from({ length: steps }, (_, index) => {
     const level = index + 1;
-    const matchingResult = funnel.find((result) => result.level === level);
-    return {
-      level,
-      count: matchingResult ? matchingResult.count : 0,
-    };
+    // Raw values sharing a display label arrive as several rows per level.
+    const count = funnel
+      .filter((result) => result.level === level)
+      .reduce((sum, result) => sum + result.count, 0);
+    return { level, count };
   });
 
   // Accumulate counts from the bottom of the funnel upwards.
@@ -164,6 +186,33 @@ function fillFunnel(funnel: { level: number; count: number }[], steps: number) {
     }
   }
   return filled.reverse();
+}
+
+function breakdownKey(
+  row: Record<string, string | number>,
+  breakdowns: { name: string }[]
+): string {
+  return breakdowns
+    .map((_, index) => normalizeBreakdownValue(row[`b_${index}`]))
+    .join('|');
+}
+
+export function toTimeToConvertBySerie(
+  rows: TimeToConvertRow[],
+  breakdowns: { name: string }[] = []
+): Map<string, SerieTimeToConvert> {
+  const bySerie = new Map<string, SerieTimeToConvert>();
+  for (const row of rows) {
+    const id = breakdowns.length === 0 ? 'none' : breakdownKey(row, breakdowns);
+    const serie = bySerie.get(id) ?? {
+      fromPreviousStep: new Map(),
+      fromFirstStep: new Map(),
+    };
+    serie.fromPreviousStep.set(Number(row.step), row.from_previous_step);
+    serie.fromFirstStep.set(Number(row.step), row.from_first_step);
+    bySerie.set(id, serie);
+  }
+  return bySerie;
 }
 
 export function toSeries(
@@ -185,9 +234,7 @@ export function toSeries(
   // Group by breakdown values (normalize empty/null to "Not set").
   const series = funnel.reduce(
     (acc, row) => {
-      const key = breakdowns
-        .map((_, index) => normalizeBreakdownValue(row[`b_${index}`]))
-        .join('|');
+      const key = breakdownKey(row, breakdowns);
       if (!acc[key]) {
         // The limit caps how many breakdown series come back, so it must only
         // reject NEW keys. Bailing out of the whole reduce dropped the
@@ -236,7 +283,8 @@ function isHighestDropoff(
 
 function toFunnelSteps(
   data: FunnelSerieRow[],
-  eventSeries: IChartEvent[]
+  eventSeries: IChartEvent[],
+  timeToConvert: SerieTimeToConvert | undefined
 ): { steps: FunnelStep[]; totalSessions: number } {
   const filledFunnel = fillFunnel(
     data.map((row) => ({ level: row.level, count: row.count })),
@@ -263,6 +311,8 @@ function toFunnelSteps(
             : null,
           previousCount: previous.count,
           nextCount: next?.count ?? null,
+          timeToConvert:
+            timeToConvert?.fromPreviousStep.get(item.level) ?? null,
         });
         return acc;
       },
@@ -297,6 +347,7 @@ export async function getFunnel(
   }
 
   const funnelOptions = options?.type === 'funnel' ? options : undefined;
+  const timeToConvertAggregation = funnelOptions?.timeToConvert;
   const base = await buildFunnelBase(deps, {
     projectId,
     startDate,
@@ -307,22 +358,30 @@ export async function getFunnel(
     funnelWindow: funnelOptions?.funnelWindow,
     funnelGroup: funnelOptions?.funnelGroup,
     timezone,
+    withStepTimes: timeToConvertAggregation !== undefined,
   });
 
-  const funnelData = await runQuery<FunnelRow>(
-    deps,
-    funnelChartQuery(base),
-    base.timezone
-  );
+  const [funnelData, timeToConvertBySerie] = await Promise.all([
+    runQuery<FunnelRow>(deps, funnelChartQuery(base), base.timezone),
+    getTimeToConvertBySerie(deps, base, timeToConvertAggregation),
+  ]);
 
   return toSeries(funnelData, base.breakdowns, limit)
     .map((data) => {
-      const { steps, totalSessions } = toFunnelSteps(data, base.eventSeries);
+      const id = data[0]?.id ?? 'none';
+      const timeToConvert = timeToConvertBySerie.get(id);
+      const { steps, totalSessions } = toFunnelSteps(
+        data,
+        base.eventSeries,
+        timeToConvert
+      );
       return {
-        id: data[0]?.id ?? 'none',
+        id,
         breakdowns: data[0]?.breakdowns ?? [],
         steps,
         totalSessions,
+        timeToConvert:
+          timeToConvert?.fromFirstStep.get(base.eventSeries.length) ?? null,
         lastStep: last(steps) as FunnelStep,
         mostDropoffsStep: steps.find(
           (step) => step.isHighestDropoff
@@ -336,6 +395,22 @@ export async function getFunnel(
     });
 }
 
+async function getTimeToConvertBySerie(
+  deps: ServiceDeps,
+  base: FunnelBase,
+  aggregation: ITimeToConvertAggregation | undefined
+): Promise<Map<string, SerieTimeToConvert>> {
+  if (aggregation === undefined) {
+    return new Map();
+  }
+  const rows = await runQuery<TimeToConvertRow>(
+    deps,
+    funnelTimeToConvertQuery(base, aggregation),
+    base.timezone
+  );
+  return toTimeToConvertBySerie(rows, base.breakdowns);
+}
+
 export async function getFunnelCore(
   deps: ServiceDeps,
   input: {
@@ -345,6 +420,7 @@ export async function getFunnelCore(
     steps: string[];
     windowHours?: number;
     groupBy?: FunnelGroup;
+    timeToConvert?: ITimeToConvertAggregation;
   }
 ) {
   const { timezone } = await getSettingsForProject(deps, input.projectId);
@@ -372,6 +448,7 @@ export async function getFunnelCore(
       type: 'funnel',
       funnelWindow: input.windowHours ?? DEFAULT_FUNNEL_WINDOW_HOURS,
       funnelGroup: input.groupBy ?? 'session_id',
+      timeToConvert: input.timeToConvert,
     },
     timezone,
   });
@@ -386,6 +463,7 @@ export async function getFunnelCore(
     };
   }
 
+  const withTimeToConvert = input.timeToConvert !== undefined;
   const steps = primarySeries.steps.map((step, index) => ({
     step: index + 1,
     eventName: step.event.displayName || step.event.name,
@@ -398,6 +476,7 @@ export async function getFunnelCore(
         : Math.round(step.dropoffPercent * ROUND_TO_TWO_DECIMALS) /
           ROUND_TO_TWO_DECIMALS,
     isHighestDropoff: step.isHighestDropoff,
+    ...(withTimeToConvert ? { timeToConvertSeconds: step.timeToConvert } : {}),
   }));
 
   const totalUsers = steps[0]?.users ?? 0;
@@ -413,6 +492,9 @@ export async function getFunnelCore(
             (completedUsers / totalUsers) * ROUND_RATE_TO_TWO_DECIMALS
           ) / ROUND_TO_TWO_DECIMALS
         : 0,
+    ...(withTimeToConvert
+      ? { timeToConvertSeconds: primarySeries.timeToConvert }
+      : {}),
   };
 }
 

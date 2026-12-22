@@ -73,12 +73,12 @@ const SESSION_ACTIONS: PropertiesComboboxAction[] = [
   {
     value: 'session.duration',
     label: 'Duration',
-    description: 'Session length in milliseconds',
+    description: 'Session length in seconds',
   },
   {
     value: 'session.revenue',
     label: 'Revenue',
-    description: 'Revenue attributed to the session',
+    description: 'Revenue attributed to the session, in cents',
   },
   {
     value: 'session.performed_event',
@@ -133,6 +133,7 @@ export function PropertiesCombobox({
   const [open, setOpen] = useState(false);
   const properties = useEventProperties({
     event: event?.name,
+    customEventId: event?.customEventId,
     projectId,
   });
   const groupPropertiesQuery = useQuery(
@@ -159,6 +160,7 @@ export function PropertiesCombobox({
   useEffect(() => {
     if (!open) {
       setState(initialState);
+      setSearch('');
     }
   }, [open, initialState]);
 

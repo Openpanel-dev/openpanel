@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from 'bun:test';
 import { testCoreConfig } from '../../../test/config-fixture';
 import { recordingLogger } from '../../../test/service-deps';
+import { PROJECT_TABLES } from '../../shared/project-tables';
 
 interface FakeOrganization {
   id: string;
@@ -55,6 +56,7 @@ interface FakeInvite {
 interface FakeUser {
   id: string;
   email: string;
+  emailVerified?: boolean;
 }
 
 const EPOCH = new Date('2026-09-03T00:00:00.000Z');
@@ -377,6 +379,9 @@ const invite = {
     inviteStore.delete(id);
     return found;
   }),
+  deleteMany: mock(async ({ where: { id } }: { where: { id: string } }) => ({
+    count: inviteStore.delete(id) ? 1 : 0,
+  })),
 };
 
 const user = {
@@ -384,6 +389,15 @@ const user = {
     async ({ where }: { where: { email: { equals: string } } }) =>
       [...userStore.values()].find((u) => u.email === where.email.equals) ??
       null
+  ),
+  findUniqueOrThrow: mock(
+    async ({ where: { id } }: { where: { id: string } }) => {
+      const found = userStore.get(id);
+      if (!found) {
+        throw new Error(`user ${id} not found`);
+      }
+      return found;
+    }
   ),
 };
 
@@ -407,7 +421,21 @@ const $transaction = mock(async (ops: Promise<unknown>[]) => Promise.all(ops));
 
 // `connectUserToOrganization` reaches `shared/access-lookups.ts` (cacheable, on
 // the unscoped db), which is why the `@openpanel/redis` stand-in below stays.
-const chCommand = mock(async () => undefined);
+const chCommand = mock(
+  async (_params: { query: string; query_params: Record<string, unknown> }) =>
+    undefined
+);
+let missingTables: string[] = [];
+const chQuery = mock(
+  async ({ query_params }: { query_params: Record<string, string[]> }) => ({
+    json: async () => ({
+      data: Object.values(query_params)
+        .flat()
+        .filter((name) => !missingTables.includes(name))
+        .map((name) => ({ name })),
+    }),
+  })
+);
 const deps = {
   logger: recordingLogger(),
   db: {
@@ -419,7 +447,7 @@ const deps = {
     memberProject,
     $transaction,
   },
-  ch: { command: chCommand },
+  ch: { command: chCommand, query: chQuery },
   config: testCoreConfig(),
 } as unknown as import('../../services').ServiceDeps;
 
@@ -503,6 +531,8 @@ beforeEach(() => {
   resetStores();
   sentEmails.length = 0;
   clearedCacheKeys.length = 0;
+  missingTables = [];
+  chCommand.mockClear();
 });
 
 test('scheduleOrganizationDeletion sets deleteAt on the org and its projects', async () => {
@@ -724,6 +754,34 @@ test('updateOrganizationMemberAccess with scope all clears the selected projects
   expect(memberStore.get('member_1')?.projectScope).toBe('all');
 });
 
+test('updateOrganizationMemberAccess refuses to restrict an owner', async () => {
+  memberStore.set('member_1', {
+    id: 'member_1',
+    organizationId: 'org_1',
+    userId: 'user_1',
+    role: 'owner',
+    email: 'a@example.com',
+    projectScope: 'all',
+  });
+  projectStore.set('proj_new', {
+    id: 'proj_new',
+    organizationId: 'org_1',
+    deleteAt: null,
+  });
+
+  await expect(
+    subject.updateOrganizationMemberAccess(deps, {
+      organizationId: 'org_1',
+      targetUserId: 'user_1',
+      projectScope: 'selected',
+      access: [{ projectId: 'proj_new', level: 'write' }],
+    })
+  ).rejects.toThrow(/owner/i);
+
+  expect(memberProjectStore).toHaveLength(0);
+  expect(memberStore.get('member_1')?.projectScope).toBe('all');
+});
+
 test("connectUserToOrganization keeps an existing member's scope and grants", async () => {
   memberStore.set('member_1', {
     id: 'member_1',
@@ -886,8 +944,12 @@ test('inviteUserToOrganization refuses a duplicate pending invite', async () => 
   ).rejects.toThrow(/already invited/);
 });
 
-test('inviteUserToOrganization connects an existing user immediately, with no email sent', async () => {
-  userStore.set('user_2', { id: 'user_2', email: 'c@example.com' });
+test('inviteUserToOrganization connects an existing verified user immediately, with no email sent', async () => {
+  userStore.set('user_2', {
+    id: 'user_2',
+    email: 'c@example.com',
+    emailVerified: true,
+  });
 
   const result = await subject.inviteUserToOrganization(deps, {
     organizationId: 'org_1',
@@ -918,6 +980,95 @@ test('inviteUserToOrganization emails a new user and leaves the invite pending',
     templateKey: 'invite',
     to: 'new@example.com',
   });
+});
+
+test('inviteUserToOrganization emails an unverified existing user instead of connecting them', async () => {
+  userStore.set('user_2', { id: 'user_2', email: 'c@example.com' });
+
+  const result = await subject.inviteUserToOrganization(deps, {
+    organizationId: 'org_1',
+    email: 'c@example.com',
+    role: 'member',
+    projectScope: 'all',
+    access: [],
+    invitedById: 'user_admin',
+  });
+
+  expect(result.type).toBe('is_invited');
+  expect(memberStore.size).toBe(0);
+  expect(sentEmails).toMatchObject([
+    { templateKey: 'invite', to: 'c@example.com' },
+  ]);
+});
+
+function seedPendingInvite(overrides: Partial<FakeInvite> = {}) {
+  inviteStore.set('invite_1', {
+    id: 'invite_1',
+    email: 'invitee@example.com',
+    organizationId: 'org_1',
+    role: 'viewer',
+    createdById: 'user_admin',
+    projectScope: 'selected',
+    projectAccess: [{ projectId: 'proj_1', level: 'write' }],
+    expiresAt: new Date(Date.now() + 60_000),
+    createdAt: EPOCH,
+    ...overrides,
+  });
+}
+
+test('acceptInvite joins with the invite role and grants, matching the email case-insensitively', async () => {
+  userStore.set('user_3', { id: 'user_3', email: 'Invitee@Example.com' });
+  seedPendingInvite();
+
+  const result = await subject.acceptInvite(deps, {
+    userId: 'user_3',
+    inviteId: 'invite_1',
+  });
+
+  expect(result).toEqual({ organizationId: 'org_1' });
+  const member = [...memberStore.values()].find((m) => m.userId === 'user_3');
+  expect(member).toMatchObject({ role: 'viewer', projectScope: 'selected' });
+  expect(memberProjectStore).toMatchObject([{ projectId: 'proj_1' }]);
+  expect(inviteStore.has('invite_1')).toBe(false);
+});
+
+test('acceptInvite twice at once creates one membership and both succeed', async () => {
+  userStore.set('user_3', { id: 'user_3', email: 'invitee@example.com' });
+  seedPendingInvite();
+
+  const results = await Promise.all([
+    subject.acceptInvite(deps, { userId: 'user_3', inviteId: 'invite_1' }),
+    subject.acceptInvite(deps, { userId: 'user_3', inviteId: 'invite_1' }),
+  ]);
+
+  expect(results).toEqual([
+    { organizationId: 'org_1' },
+    { organizationId: 'org_1' },
+  ]);
+  expect(
+    [...memberStore.values()].filter((m) => m.userId === 'user_3')
+  ).toHaveLength(1);
+});
+
+test('acceptInvite refuses a session whose email is not the invited one', async () => {
+  userStore.set('user_3', { id: 'user_3', email: 'someone@example.com' });
+  seedPendingInvite();
+
+  await expect(
+    subject.acceptInvite(deps, { userId: 'user_3', inviteId: 'invite_1' })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(memberStore.size).toBe(0);
+  expect(inviteStore.has('invite_1')).toBe(true);
+});
+
+test('acceptInvite refuses an expired invite', async () => {
+  userStore.set('user_3', { id: 'user_3', email: 'invitee@example.com' });
+  seedPendingInvite({ expiresAt: new Date(Date.now() - 60_000) });
+
+  await expect(
+    subject.acceptInvite(deps, { userId: 'user_3', inviteId: 'invite_1' })
+  ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+  expect(memberStore.size).toBe(0);
 });
 
 test('revokeInvite deletes the invite row', async () => {
@@ -977,6 +1128,49 @@ test('runDeleteCron sweeps orphaned and scheduled-for-deletion organizations and
   expect(chCommand).toHaveBeenCalled();
 });
 
+test('deleteFromClickhouse reaches every project table on the whole cluster', async () => {
+  await subject.deleteFromClickhouse(deps, ['proj_1']);
+
+  const queries = chCommand.mock.calls.map(([params]) => params.query);
+  expect(queries).toHaveLength(PROJECT_TABLES.length);
+  for (const { name, isMaterializedView } of PROJECT_TABLES) {
+    const target = `${name}_replicated ON CLUSTER '{cluster}'`;
+    const statement = isMaterializedView
+      ? `ALTER TABLE ${target} DELETE WHERE project_id IN`
+      : `DELETE FROM ${target} WHERE project_id IN`;
+    expect(queries.filter((query) => query.startsWith(statement))).toHaveLength(
+      1
+    );
+  }
+  for (const [params] of chCommand.mock.calls) {
+    expect(Object.values(params.query_params)).toEqual([['proj_1']]);
+  }
+});
+
+test('deleteFromClickhouse skips a table no migration has created yet', async () => {
+  missingTables = ['ai_events_replicated'];
+  await subject.deleteFromClickhouse(deps, ['proj_1']);
+
+  const queries = chCommand.mock.calls.map(([params]) => params.query);
+  expect(queries).toHaveLength(PROJECT_TABLES.length - 1);
+  expect(queries.some((query) => query.includes('ai_events'))).toBe(false);
+});
+
+test('runDeleteCron keeps the project when ClickHouse has none of its tables', async () => {
+  missingTables = PROJECT_TABLES.map((table) => `${table.name}_replicated`);
+  projectStore.set('proj_scheduled', {
+    id: 'proj_scheduled',
+    organizationId: 'org_1',
+    deleteAt: new Date(Date.now() - 1000),
+  });
+
+  await expect(subject.runDeleteCron(deps)).rejects.toThrow(
+    'No project tables found'
+  );
+  expect(projectStore.has('proj_scheduled')).toBe(true);
+  expect(chCommand).not.toHaveBeenCalled();
+});
+
 test('runDeleteCron is a no-op when nothing is due', async () => {
   organizationStore.set('org_healthy', makeOrganization({ id: 'org_healthy' }));
   memberStore.set('member_1', {
@@ -992,7 +1186,8 @@ test('runDeleteCron is a no-op when nothing is due', async () => {
   expect(organizationStore.has('org_healthy')).toBe(true);
 });
 
-// The previous build still writes `org:admin` while a rollout replaces it.
+// An install keeps `org:admin` until code migration 29 has run, and its
+// crons can start first.
 test('runDeleteCron keeps an organization whose only admin has the old role spelling', async () => {
   organizationStore.set('org_rollout', makeOrganization({ id: 'org_rollout' }));
   memberStore.set('member_1', {

@@ -30,7 +30,6 @@ import { produceIncomingEvent } from './src/kafka';
 
 const TAGS = ['Track'];
 const LEGACY_EVENT_TAGS = ['Event'];
-const DUPLICATE_BODY = 'Duplicate event';
 /** Wind-down answers 202 with `{blocked:true}` rather than 402/403 — see
  *  `isIngestionWoundDown`. */
 const WIND_DOWN_STATUS = 202;
@@ -39,6 +38,8 @@ const ACCEPTED_STATUS = 202;
 type StatusFn = (code: number, body?: unknown) => unknown;
 
 const PAYLOAD_TOO_LARGE = 413;
+const RESERVED_PROPERTY_MESSAGE =
+  'Property name cannot be __proto__, constructor or prototype';
 
 /**
  * kafkajs answers a body over the broker's `max.message.bytes` with a raw
@@ -99,6 +100,11 @@ function respondToOutcome(outcome: TrackOutcome, status: StatusFn) {
       return status(400, {
         status: 400,
         message: 'Property value is not a number',
+      });
+    case 'profile-property-reserved':
+      return status(400, {
+        status: 400,
+        message: RESERVED_PROPERTY_MESSAGE,
       });
     default: {
       // `outcome` narrows to `never`: an eighth TrackOutcome variant fails the
@@ -173,7 +179,7 @@ export const ingestRoutes = defineRoutes((app, deps: AppDeps) => {
             body,
           })
         ) {
-          return status(200, DUPLICATE_BODY);
+          return status(200, { duplicate: true });
         }
       },
     },

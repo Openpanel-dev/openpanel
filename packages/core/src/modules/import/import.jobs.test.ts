@@ -42,6 +42,7 @@ function stubJobCtx(
     customEvent: {} as Services['customEvent'],
     event: {} as Services['event'],
     profile: {} as Services['profile'],
+    profileDeletion: {} as Services['profileDeletion'],
     group: {} as Services['group'],
     chart: {} as Services['chart'],
     funnel: {} as Services['funnel'],
@@ -65,6 +66,7 @@ function stubJobCtx(
     conversation: {} as Services['conversation'],
     assistant: {} as Services['assistant'],
     mcp: {} as Services['mcp'],
+    ai: {} as Services['ai'],
   };
   return {
     auth: null,

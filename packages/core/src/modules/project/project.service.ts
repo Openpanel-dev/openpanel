@@ -9,7 +9,10 @@ import { cacheablePerDb, type DbScope } from '../../cacheable-per-deps';
 import { chQuery } from '../../ch-query';
 import { TRPCBadRequestError } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
-import { getMemberProjectGrants } from '../../shared/access-lookups';
+import {
+  getMemberProjectGrants,
+  grantProjectToCreator,
+} from '../../shared/access-lookups';
 import { convertClickhouseDateToJs } from '../../shared/ch-dates';
 import { TABLE_NAMES } from '../../shared/ch-tables';
 import { hashClientSecret, newClientSecret } from '../../shared/client-secret';
@@ -47,11 +50,32 @@ export async function getProjectById(deps: DbScope, id: string) {
   return res;
 }
 
-/** L1 LRU (60s) + L2 Redis, one instance per Postgres client. Empty cache name, so the Redis key is `cachable::<id>`. */
+/**
+ * L1 LRU (60s) + L2 Redis, one instance per Postgres client. Named so its keys
+ * never meet `getClientByIdCached`'s `cachable::<id>`: a project id is a slug
+ * of a user-chosen name and can spell out a client id.
+ */
 export const getProjectByIdCached = cacheablePerDb(
-  '',
+  'getProjectById',
   getProjectById,
   DAY_IN_SECONDS
+);
+
+/**
+ * Whether a project keeps AI prompts and completions. Redis only, no
+ * in-process copy: an opt-out must reach every ingest process at once.
+ */
+export const getProjectAiStoreContentCached = cacheablePerDb(
+  'getProjectAiStoreContent',
+  async (deps: DbScope, id: string): Promise<boolean | null> => {
+    const project = await deps.db.project.findUnique({
+      where: { id },
+      select: { aiStoreContent: true },
+    });
+    return project?.aiStoreContent ?? null;
+  },
+  DAY_IN_SECONDS,
+  { localCache: false }
 );
 
 export async function getProjectWithClients(deps: ServiceDeps, id: string) {
@@ -303,39 +327,53 @@ export function createProjectService(
       cors: string[];
       crossDomain: boolean;
       types: ProjectType[];
+      /** Absent for API clients, which have no membership to extend. */
+      createdByUserId?: string;
     }
   ): Promise<{
     project: IServiceProject;
     client: CreatedProjectClient | null;
   }> {
     const secret = newClientSecret();
-    const project = await deps.db.project.create({
-      data: {
-        id: await getId(deps, 'project', input.name),
-        organizationId,
-        name: input.name,
-        domain: input.domain ? stripTrailingSlash(input.domain) : null,
-        cors: input.cors.map((c) => stripTrailingSlash(c)),
-        crossDomain: input.crossDomain ?? false,
-        allowUnsafeRevenueTracking: false,
-        filters: [],
-        types: input.types,
-        clients: {
-          create: {
-            organizationId,
-            name: 'First client',
-            type: 'write',
-            secret: await hashClientSecret(secret),
+    const hashedSecret = await hashClientSecret(secret);
+    const id = await getId(deps, 'project', input.name);
+    const project = await deps.db.$transaction(async (tx) => {
+      const created = await tx.project.create({
+        data: {
+          id,
+          organizationId,
+          name: input.name,
+          domain: input.domain ? stripTrailingSlash(input.domain) : null,
+          cors: input.cors.map((c) => stripTrailingSlash(c)),
+          crossDomain: input.crossDomain ?? false,
+          allowUnsafeRevenueTracking: false,
+          filters: [],
+          types: input.types,
+          clients: {
+            create: {
+              organizationId,
+              name: 'First client',
+              type: 'write',
+              secret: hashedSecret,
+            },
           },
         },
-      },
-      include: {
-        clients: {
-          select: {
-            id: true,
+        include: {
+          clients: {
+            select: {
+              id: true,
+            },
           },
         },
-      },
+      });
+      if (input.createdByUserId) {
+        await grantProjectToCreator(tx, {
+          userId: input.createdByUserId,
+          organizationId,
+          projectId: created.id,
+        });
+      }
+      return created;
     });
 
     await Promise.all([
@@ -362,6 +400,7 @@ export function createProjectService(
       cors?: string[];
       crossDomain?: boolean;
       allowUnsafeRevenueTracking?: boolean;
+      aiStoreContent?: boolean;
       filters?: IProjectFilters[];
     }
   ): Promise<IServiceProject | null> {
@@ -392,6 +431,9 @@ export function createProjectService(
     if (input.allowUnsafeRevenueTracking !== undefined) {
       updateData.allowUnsafeRevenueTracking = input.allowUnsafeRevenueTracking;
     }
+    if (input.aiStoreContent !== undefined) {
+      updateData.aiStoreContent = input.aiStoreContent;
+    }
     if (input.filters !== undefined) {
       updateData.filters = input.filters;
     }
@@ -403,6 +445,7 @@ export function createProjectService(
 
     await Promise.all([
       getProjectByIdCached.clear(deps, project.id),
+      getProjectAiStoreContentCached.clear(deps, project.id),
       ...existing.clients.map((client) =>
         getClientByIdCached.clear(deps, client.id)
       ),

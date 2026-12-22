@@ -16,6 +16,11 @@ import {
   parseReferrer,
 } from '../../../shared/parse-referrer';
 import {
+  type AiEventIdentitySource,
+  buildAiEventRow,
+  type IClickhouseAiEvent,
+} from '../../ai/ai.service';
+import {
   createEvent,
   type IServiceCreateEventPayload,
   type IServiceCreateEventPayloadWithId,
@@ -23,12 +28,21 @@ import {
 } from '../../event/event.service';
 import { matchEvent } from '../../notification/notification.service';
 import type { IProjectFilters } from '../../project/project.constants';
-import { getProjectByIdCached } from '../../project/project.service';
+import {
+  getProjectAiStoreContentCached,
+  getProjectByIdCached,
+} from '../../project/project.service';
 import type { IClickhouseSession } from '../../session/session.service';
 import { sessionEndsEnqueued } from '../../session/src/session.metrics';
 import type { EnqueueSessionEndInput } from '../../session/src/session-end';
 import type { IncomingEventPayload } from './incoming-event';
 import { sessionsStarted } from './ingest.metrics';
+import {
+  sanitizeReferrerName,
+  sanitizeTrackedProperties,
+  sanitizeTrackedUrl,
+  toOriginAndPath,
+} from './tracked-url';
 
 const GLOBAL_PROPERTIES = ['__path', '__referrer', '__timestamp', '__revenue'];
 
@@ -73,6 +87,7 @@ export interface IncomingEventDelivery {
 export interface IncomingEventProject {
   firstEventAt?: Date | null;
   filters?: IProjectFilters[] | null;
+  /** `false` keeps AI prompts and completions out of `ai_events`. */
 }
 
 /** The session-buffer subset this handler drives. */
@@ -106,9 +121,14 @@ export interface IncomingEventDeps {
     getCached(projectId: string): Promise<IncomingEventProject | null>;
     /** Conditional update + cache clear; idempotent across workers. */
     markFirstEvent(projectId: string): Promise<unknown>;
+    /** Read without an in-process cache, so an opt-out applies at once. */
+    getAiStoreContent(projectId: string): Promise<boolean | null>;
   };
   enqueueSessionEnd(input: EnqueueSessionEndInput): Promise<unknown>;
   metrics: IncomingEventMetrics;
+  aiEvents: {
+    add(row: IClickhouseAiEvent): Promise<unknown>;
+  };
 }
 
 /**
@@ -147,6 +167,8 @@ export function createIncomingEventDeps(
       bindings.checkNotificationRulesForEvent(ctx, payload),
     projects: {
       getCached: (projectId) => getProjectByIdCached(ctx, projectId),
+      getAiStoreContent: (projectId) =>
+        getProjectAiStoreContentCached(ctx, projectId),
       markFirstEvent: async (projectId) => {
         await ctx.db.project.updateMany({
           where: { id: projectId, firstEventAt: null },
@@ -159,6 +181,9 @@ export function createIncomingEventDeps(
     metrics: {
       sessionStarted: (kind) => sessionsStarted.inc({ kind }),
       sessionEndEnqueued: (source) => sessionEndsEnqueued.inc({ source }),
+    },
+    aiEvents: {
+      add: (row) => ctx.buffers.aiEvent.add(row),
     },
   };
 }
@@ -215,7 +240,7 @@ async function createEventAndNotify(
     return null;
   }
 
-  logger.info({ event: payload }, 'Creating event');
+  logger.debug({ event: payload.name, projectId }, 'Creating event');
   const [event] = await Promise.all([
     deps.createEvent(payload),
     deps.checkNotificationRulesForEvent(payload).catch(() => null),
@@ -256,7 +281,43 @@ export async function incomingEvent(
         kafkaOffset: meta.offset,
       })
     : deps.logger;
-  return await ingestIncomingEvent(jobPayload, deps, logger);
+  const result = await ingestIncomingEvent(jobPayload, deps, logger);
+  if (jobPayload.ai && isStoredEvent(result)) {
+    await storeAiEvent(jobPayload, result.document, deps);
+  }
+  return result;
+}
+
+function isStoredEvent(
+  result: unknown
+): result is { document: AiEventIdentitySource } {
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    'document' in result &&
+    typeof result.document === 'object' &&
+    result.document !== null
+  );
+}
+
+/**
+ * The `ai_events` row follows the `events` row, never precedes it: it copies
+ * the identity and session the event resolved to, and an event the project
+ * filters excluded leaves no ai row behind.
+ */
+async function storeAiEvent(
+  jobPayload: IncomingEventPayload,
+  document: AiEventIdentitySource,
+  deps: IncomingEventDeps
+) {
+  if (!jobPayload.ai) {
+    return;
+  }
+  const storeContent =
+    (await deps.projects.getAiStoreContent(jobPayload.projectId)) !== false;
+  await deps.aiEvents.add(
+    buildAiEventRow(jobPayload.ai, document, { storeContent })
+  );
 }
 
 async function ingestIncomingEvent(
@@ -272,12 +333,18 @@ async function ingestIncomingEvent(
     deviceId,
     sessionId,
     uaInfo,
+    ai,
     // Producer-minted; a redelivered message re-creates the same row id.
     // Absent on messages produced before the field existed — createEvent then
     // falls back to a fresh uuid.
     id: eventId,
   } = jobPayload;
-  const properties: Record<string, unknown> = body.properties ?? {};
+  // Again here, not only at the producer: messages queued before the producer
+  // sanitized, and dead-letter replays, still carry the raw URLs.
+  const properties: Record<string, unknown> = sanitizeTrackedProperties(
+    body.name,
+    body.properties ?? {}
+  );
   const getProperty = (name: string): string | undefined => {
     // replace thing is just for older sdks when we didn't have `__`
     // remove when kiddokitchen app (24.09.02) is not used anymore
@@ -293,7 +360,7 @@ async function ingestIncomingEvent(
   const createdAt = new Date(body.timestamp);
   const isTimestampFromThePast = body.isTimestampFromThePast;
   const url = getProperty('__path');
-  const { path, hash, query, origin } = parsePath(url);
+  const { path, query, origin } = parsePath(url);
   const referrer = isSameDomain(getProperty('__referrer'), url)
     ? null
     : parseReferrer(getProperty('__referrer'));
@@ -305,7 +372,6 @@ async function ingestIncomingEvent(
   // literal keys the spread would otherwise infer.
   const eventProperties: Record<string, unknown> = {
     ...properties,
-    __hash: hash,
     __query: clientQuery || query ? { ...clientQuery, ...query } : undefined,
   };
   const sdkName = headers['openpanel-sdk-name'];
@@ -346,10 +412,11 @@ async function ingestIncomingEvent(
         : undefined,
   };
 
-  // Server-side and "timestamp from the past" events ride alongside an
+  // Server-side, AI and "timestamp from the past" events ride alongside an
   // existing client session if there is one — they don't open / close
-  // sessions of their own.
-  if (uaInfo.isServer || isTimestampFromThePast) {
+  // sessions of their own. AI counts as server-side even when the caller
+  // forwards a browser's user-agent.
+  if (uaInfo.isServer || isTimestampFromThePast || ai) {
     const session =
       profileId && !isTimestampFromThePast
         ? await deps.sessions.getExistingSession({ profileId, projectId })
@@ -365,10 +432,17 @@ async function ingestIncomingEvent(
       properties: session
         ? inheritSessionUtm(baseEvent.properties, session)
         : baseEvent.properties,
-      referrer: session?.referrer ?? undefined,
-      referrerName: session?.referrer_name ?? undefined,
+      // A session stored before referrers were cut may still carry a query.
+      referrer: session ? toOriginAndPath(session.referrer) : undefined,
+      referrerName: session
+        ? sanitizeReferrerName(session.referrer_name)
+        : undefined,
       referrerType: session?.referrer_type ?? undefined,
-      path: session?.exit_path ?? baseEvent.path,
+      // A named route stored before this change may still carry its query.
+      path:
+        session?.exit_path == null
+          ? baseEvent.path
+          : sanitizeTrackedUrl(session.exit_path),
       origin: session?.exit_origin ?? baseEvent.origin,
       os: session?.os ?? baseEvent.os,
       osVersion: session?.os_version ?? baseEvent.osVersion,
@@ -441,7 +515,7 @@ async function ingestIncomingEvent(
       deps
     ).catch((error) => {
       logger.error(
-        { err: error, event: baseEvent },
+        { err: error, event: baseEvent.name, projectId },
         'Error creating session start event'
       );
       throw error;
@@ -455,8 +529,8 @@ async function ingestIncomingEvent(
   const finalPayload: IServiceCreateEventPayload = session
     ? {
         ...merge(baseEvent, {
-          referrer: session.current.referrer,
-          referrerName: session.current.referrer_name,
+          referrer: toOriginAndPath(session.current.referrer),
+          referrerName: sanitizeReferrerName(session.current.referrer_name),
           referrerType: session.current.referrer_type,
         } as Partial<IServiceCreateEventPayload>),
         properties: inheritSessionUtm(baseEvent.properties, session.current),

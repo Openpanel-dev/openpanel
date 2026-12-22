@@ -7,7 +7,13 @@ import type {
 } from '@openpanel/core/modules/report/report.constants';
 import { getOperatorsForType } from '@openpanel/core/modules/report/report.constants';
 import { FilterIcon, XIcon } from 'lucide-react';
+import { useId } from 'react';
 import { changeEvent } from '../../reportSlice';
+import {
+  getNumericFilterField,
+  NUMERIC_FILTER_OPERATORS,
+} from './numeric-filter';
+import { NumericFilterValue } from './numeric-filter-value';
 import { FilterOperatorSelect } from '@/components/report/sidebar/filters/FilterOperatorSelect';
 import { FilterTypeSelect } from '@/components/report/sidebar/filters/FilterTypeSelect';
 import { FILTER_CARD_CLASS } from '@/components/report/sidebar/sidebar-section';
@@ -56,6 +62,8 @@ interface FilterProps {
 
 interface PureFilterProps {
   eventName: string;
+  /** Set when the filter belongs to a saved custom event; `eventName` is then only its label. */
+  customEventId?: string;
   filter: IChartEventFilter;
   onRemove: (filter: IChartEventFilter) => void;
   onChangeValue: (
@@ -74,6 +82,8 @@ interface PureFilterProps {
   ) => void;
   className?: string;
   immediateInput?: boolean;
+  /** What the caller's form has against this filter. */
+  error?: string;
 }
 
 export function FilterItem({ filter, event }: FilterProps) {
@@ -175,6 +185,7 @@ export function FilterItem({ filter, event }: FilterProps) {
   return (
     <PureFilterItem
       className={FILTER_CARD_CLASS}
+      customEventId={event.customEventId}
       eventName={event.name}
       filter={filter}
       onChangeOperator={onChangeOperator}
@@ -193,22 +204,29 @@ const BOOLEAN_VALUE_ITEMS = [
 export function PureFilterItem({
   filter,
   eventName,
+  customEventId,
   onRemove,
   onChangeValue,
   onChangeOperator,
   onChangeType,
   className,
   immediateInput,
+  error,
 }: PureFilterProps) {
   const { projectId } = useAppParams();
+  const errorId = useId();
 
   const isBooleanSessionFilter = filter.name === 'session.is_bounce';
   const isPerformedEventFilter = filter.name === 'session.performed_event';
-  // The session.* filters above have a fixed shape (yes/no, event select), so
+  const isNumericFilter = getNumericFilterField(filter) !== undefined;
+  // The filters above have a fixed shape (yes/no, event select, number), so
   // the cast-type control doesn't apply to them. Also requires the caller to
   // opt in by passing onChangeType.
   const showTypeSelect =
-    !!onChangeType && !isBooleanSessionFilter && !isPerformedEventFilter;
+    !!onChangeType &&
+    !isBooleanSessionFilter &&
+    !isPerformedEventFilter &&
+    !isNumericFilter;
   // Only the free-text input path (gt/gte/lt/lte) carries a single typed value
   // we can validate inline; is/isNot use a multi-value combobox.
   const usesTypedInput =
@@ -222,6 +240,7 @@ export function PureFilterItem({
 
   const potentialValues = usePropertyValues({
     event: eventName,
+    customEventId,
     property: filter.name,
     projectId,
     // session.* filters live on the sessions row, not on event properties.
@@ -288,6 +307,17 @@ export function PureFilterItem({
       );
     }
 
+    if (isNumericFilter && NUMERIC_FILTER_OPERATORS.includes(filter.operator)) {
+      return (
+        <NumericFilterValue
+          filter={filter}
+          immediate={immediateInput}
+          onChange={changeFilterValue}
+          suggestions={potentialValues}
+        />
+      );
+    }
+
     if (filter.operator === 'is' || filter.operator === 'isNot') {
       return (
         <ComboboxAdvanced
@@ -297,13 +327,13 @@ export function PureFilterItem({
           placeholder="Select..."
           size="sm"
           value={filter.value}
-          variant="input"
         />
       );
     }
 
     return (
       <InputEnter
+        aria-invalid={!!(valueError || error)}
         error={valueError}
         immediate={immediateInput}
         onChangeValue={(value) => changeFilterValue([value])}
@@ -335,13 +365,27 @@ export function PureFilterItem({
           <FilterTypeSelect onChange={changeFilterType} value={filter.type} />
         )}
         <FilterOperatorSelect
+          allowedOperators={
+            isNumericFilter ? NUMERIC_FILTER_OPERATORS : undefined
+          }
           onChange={changeFilterOperator}
           type={filter.type}
           value={filter.operator}
         />
-        <div className="min-w-40 flex-1">{renderValueControl()}</div>
+        <fieldset
+          aria-describedby={error ? errorId : undefined}
+          aria-label={`${filter.name} value`}
+          className="min-w-40 flex-1"
+        >
+          {renderValueControl()}
+        </fieldset>
       </div>
       {valueError && <p className="text-destructive text-xs">{valueError}</p>}
+      {error && (
+        <p className="text-destructive text-xs" id={errorId} role="alert">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

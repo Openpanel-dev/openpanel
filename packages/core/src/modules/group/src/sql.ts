@@ -3,6 +3,11 @@
 // params, which is a literal list to the planner.
 
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
+import {
+  DEFAULT_GROUP_MEMBER_SORT,
+  type GroupMemberSortColumn,
+  type GroupMemberSortOrder,
+} from '../group.constants';
 
 const TABLE = {
   groups: 'groups',
@@ -143,13 +148,22 @@ export interface GroupMemberProfilesQuery {
   offset: number;
   /** Already trimmed by the caller; empty means no search clause. */
   search?: string;
+  sortBy?: GroupMemberSortColumn;
+  sortOrder?: GroupMemberSortOrder;
 }
 
+const MEMBER_SORT_EXPRESSIONS: Record<GroupMemberSortColumn, SqlFragment> = {
+  createdAt: sql`created_at`,
+  lastSeenAt: sql`newest_seen_at`,
+};
+
 /**
- * The profiles whose newest version belongs to the group, with their first
- * seen. The raw-row `has()` is a superset (the surviving version is one of
- * the rows), so the GROUP BY only sees candidates, matched on a hash so the
- * set stays small; `having` adds conditions on the newest version.
+ * The profiles whose newest version belongs to the group, with their first and
+ * last seen. `newest_seen_at` is not named `last_seen_at`: that alias would
+ * replace the raw column inside the `argMax` calls. The raw-row `has()` is a
+ * superset (the surviving version is one of the rows), so the GROUP BY only
+ * sees candidates, matched on a hash so the set stays small; `having` adds
+ * conditions on the newest version.
  */
 function groupMembers(
   projectId: string,
@@ -159,7 +173,10 @@ function groupMembers(
   const project = sql`project_id = ${sql.string(projectId)}`;
   const group = sql.string(groupId);
   return sql`
-    SELECT id, argMax(created_at, last_seen_at) AS created_at
+    SELECT
+      id,
+      argMax(created_at, last_seen_at) AS created_at,
+      max(last_seen_at) AS newest_seen_at
     FROM ${sql.id(TABLE.profiles)}
     WHERE ${project}
       AND cityHash64(id) IN (SELECT cityHash64(id) FROM ${sql.id(TABLE.profiles)} WHERE ${project} AND has(groups, ${group}))
@@ -179,12 +196,19 @@ export function groupMemberProfilesQuery(
         })(),
       ]
     : [];
+  const sortExpression =
+    MEMBER_SORT_EXPRESSIONS[query.sortBy ?? DEFAULT_GROUP_MEMBER_SORT.sortBy];
+  const sortDirection =
+    (query.sortOrder ?? DEFAULT_GROUP_MEMBER_SORT.sortOrder) === 'asc'
+      ? sql`ASC`
+      : sql`DESC`;
+  // `id` breaks ties, so a member is on exactly one page.
   return sql`
     SELECT
       id,
       count() OVER () AS total_count
     FROM (${groupMembers(query.projectId, query.groupId, search)})
-    ORDER BY created_at DESC
+    ORDER BY ${sortExpression} ${sortDirection}, id
     LIMIT ${sql.uint64(query.take)}
     OFFSET ${sql.uint64(query.offset)}
   `;

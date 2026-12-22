@@ -35,7 +35,7 @@ const getGeoLocation = mock(
     latitude: 59,
   })
 );
-const getAsnInfo = mock(async () => ({
+const getAsnInfo = mock(async (_ip?: string) => ({
   asn: undefined,
   org: undefined,
   isHosting: false,
@@ -52,6 +52,8 @@ mock.module('../../clients/geo', () => ({ getGeoLocation, getAsnInfo }));
 
 let getOverrideDeviceId: typeof import('./ingest.service').getOverrideDeviceId;
 let getTimestamp: typeof import('./ingest.service').getTimestamp;
+let getPropertyTimestamp: typeof import('./ingest.service').getPropertyTimestamp;
+let getUserDefinedTimestamp: typeof import('./ingest.service').getUserDefinedTimestamp;
 let handleReplay: typeof import('./ingest.service').handleReplay;
 let ingestTrack: typeof import('./ingest.service').ingestTrack;
 
@@ -78,8 +80,14 @@ beforeAll(async () => {
     ...realSaltService,
     getSalts,
   }));
-  ({ getOverrideDeviceId, getTimestamp, handleReplay, ingestTrack } =
-    await import('./ingest.service'));
+  ({
+    getOverrideDeviceId,
+    getPropertyTimestamp,
+    getTimestamp,
+    getUserDefinedTimestamp,
+    handleReplay,
+    ingestTrack,
+  } = await import('./ingest.service'));
 });
 
 afterAll(() => {
@@ -98,7 +106,10 @@ const track = (properties?: Record<string, unknown>): ITrackHandlerPayload =>
 describe('getTimestamp', () => {
   const ARRIVED_AT = Date.UTC(2026, 8, 27, 12, 0, 0);
   const withTimestamp = (value: unknown) =>
-    getTimestamp(ARRIVED_AT, track({ __timestamp: value }).payload);
+    getTimestamp(
+      ARRIVED_AT,
+      getUserDefinedTimestamp(track({ __timestamp: value }))
+    );
 
   it('keeps an old but plausible timestamp, so imports still work', () => {
     const result = withTimestamp('2020-01-01T00:00:00.000Z');
@@ -130,6 +141,32 @@ describe('getTimestamp', () => {
     const result = withTimestamp(new Date(recent).toISOString());
     expect(result.timestamp).toBe(recent);
     expect(result.isTimestampFromThePast).toBe(false);
+  });
+
+  it('reads an ai payload back-date from its own field', () => {
+    const at = '2024-01-15T10:30:00.000Z';
+    const body = {
+      type: 'ai',
+      payload: { kind: 'span', traceId: 'trace-1', timestamp: at },
+    } as ITrackHandlerPayload;
+    expect(
+      getTimestamp(ARRIVED_AT, getUserDefinedTimestamp(body)).timestamp
+    ).toBe(Date.parse(at));
+  });
+
+  it('a legacy body that looks like an ai payload still back-dates by properties', () => {
+    const at = '2024-01-15T10:30:00.000Z';
+    const legacyBody = {
+      kind: 'span',
+      traceId: 'trace-1',
+      properties: { __timestamp: at },
+    };
+    expect(
+      getTimestamp(ARRIVED_AT, getPropertyTimestamp(legacyBody)).timestamp
+    ).toBe(Date.parse(at));
+    expect(
+      getTimestamp(ARRIVED_AT, getPropertyTimestamp('garbage')).timestamp
+    ).toBe(ARRIVED_AT);
   });
 });
 
@@ -278,6 +315,36 @@ describe('ingestTrack — events transport', () => {
     expect(partitionKey).toBe(DEVICE_ID);
   });
 
+  it('tidies the page URL and referrer before the event is produced', async () => {
+    const produce = mock(async () => undefined);
+
+    await ingestTrack(
+      request({
+        type: 'track',
+        payload: {
+          name: 'screen_view',
+          properties: {
+            __deviceId: DEVICE_ID,
+            __path:
+              'https://shop.example/checkout?session_id=cs_SENTINEL&utm_source=mail#access_token=SENTINEL_FRAGMENT',
+            __referrer:
+              'https://accounts.example/oauth/authorize?code=SENTINEL_CODE',
+          },
+        },
+      } as ITrackHandlerPayload),
+      transport(produce)
+    );
+
+    const [queueData] = produce.mock.calls[0] as unknown as [
+      { event: { properties: Record<string, unknown> } },
+    ];
+    expect(JSON.stringify(queueData)).not.toContain('SENTINEL');
+    expect(queueData.event.properties).toMatchObject({
+      __path: 'https://shop.example/checkout?utm_source=mail',
+      __referrer: 'https://accounts.example/oauth/authorize',
+    });
+  });
+
   it('surfaces a produce failure instead of falling back to another queue', async () => {
     const produce = mock(() => Promise.reject(new Error('kafka unavailable')));
 
@@ -307,5 +374,274 @@ describe('ingestTrack — events transport', () => {
 
     expect(produce).not.toHaveBeenCalled();
     expect(identifyProfile).toHaveBeenCalledTimes(1);
+  });
+});
+
+// `__identify` has no body schema, and what it carries lands in the shared
+// profile buffer and in the event's profile id.
+describe('ingestTrack — __identify', () => {
+  beforeEach(() => {
+    identifyProfile.mockClear();
+  });
+
+  const trackWithIdentify = async (identify: unknown, profileId?: string) => {
+    const produce = mock(async () => undefined);
+    await ingestTrack(
+      request({
+        type: 'track',
+        payload: {
+          name: 'page_view',
+          profileId,
+          properties: { __deviceId: DEVICE_ID, __identify: identify },
+        },
+      } as ITrackHandlerPayload),
+      transport(produce)
+    );
+    const [queueData] = produce.mock.calls[0] as unknown as [
+      { event: { profileId?: unknown } },
+    ];
+    return queueData.event.profileId;
+  };
+
+  it('drops fields of the wrong type or size and keeps the rest', async () => {
+    await trackWithIdentify({
+      profileId: 'user-1',
+      firstName: 'Ada',
+      lastName: { nested: true },
+      email: ['a@b.co'],
+      avatar: 'x'.repeat(5000),
+      properties: ['not', 'a', 'record'],
+      groups: ['smuggled'],
+    });
+
+    expect(identifyProfile).toHaveBeenCalledTimes(1);
+    const [, , identity] = identifyProfile.mock.calls[0] as unknown as [
+      unknown,
+      string,
+      Record<string, unknown>,
+    ];
+    expect(identity).toEqual({
+      profileId: 'user-1',
+      firstName: 'Ada',
+      lastName: undefined,
+      email: undefined,
+      avatar: undefined,
+      properties: undefined,
+    });
+  });
+
+  it('ignores an identity without a usable profile id', async () => {
+    for (const identify of [{ profileId: { id: 1 } }, 'user-1', null, {}]) {
+      identifyProfile.mockClear();
+      const eventProfileId = await trackWithIdentify(identify, 'fallback');
+      expect([identify, eventProfileId]).toEqual([identify, 'fallback']);
+      expect(identifyProfile).not.toHaveBeenCalled();
+    }
+  });
+});
+
+describe('ingestTrack geolocation opt-out', () => {
+  it.each([
+    'track',
+    'identify',
+  ] as const)('omits location for %s when __geo is false', async (type) => {
+    const produce = mock(async (_payload: unknown) => undefined);
+    identifyProfile.mockClear();
+    getGeoLocation.mockClear();
+    const body: ITrackHandlerPayload =
+      type === 'track'
+        ? { type, payload: { name: 'purchase', properties: { __geo: false } } }
+        : {
+            type,
+            payload: { profileId: 'user-1', properties: { __geo: false } },
+          };
+    await ingestTrack(request(body), transport(produce));
+    expect(getGeoLocation).not.toHaveBeenCalled();
+    if (type === 'track') {
+      expect(produce.mock.calls[0]?.[0]).toHaveProperty(
+        'geo.country',
+        undefined
+      );
+    } else {
+      expect(identifyProfile).toHaveBeenCalledWith(
+        expect.anything(),
+        PROJECT_ID,
+        expect.anything(),
+        expect.objectContaining({
+          geo: expect.objectContaining({ country: undefined }),
+        })
+      );
+    }
+  });
+});
+
+describe('geolocation defaults and identity', () => {
+  it.each([
+    undefined,
+    true,
+    'false',
+    null,
+    0,
+  ])('keeps lookup enabled for %j', async (value) => {
+    getGeoLocation.mockClear();
+    const produce = mock(async (_payload: unknown) => undefined);
+    await ingestTrack(request(track({ __geo: value })), transport(produce));
+    expect(getGeoLocation).toHaveBeenCalledTimes(1);
+    expect(produce.mock.calls[0]?.[0]).toHaveProperty('geo.country', 'SE');
+  });
+  it('preserves identity and ASN detection when location is disabled', async () => {
+    const produce = mock(async (_payload: unknown) => undefined);
+    const baseline = await ingestTrack(request(track()), transport(produce));
+    getAsnInfo.mockClear();
+    const result = await ingestTrack(
+      request(track({ __geo: false })),
+      transport(produce)
+    );
+    expect(result).toEqual(baseline);
+    expect(getAsnInfo).toHaveBeenCalledTimes(1);
+    expect(getAsnInfo).toHaveBeenCalledWith('1.2.3.4');
+    expect(produce.mock.calls[1]?.[0]).not.toHaveProperty(
+      'event.properties.__geo'
+    );
+  });
+});
+
+describe('geolocation opt-out with attached identification', () => {
+  it('omits location from __identify and consumes the control property', async () => {
+    identifyProfile.mockClear();
+    getGeoLocation.mockClear();
+    const produce = mock(async (_payload: unknown) => undefined);
+    await ingestTrack(
+      request(
+        track({
+          __geo: false,
+          __identify: { profileId: 'attached-user', firstName: 'Ada' },
+        })
+      ),
+      transport(produce)
+    );
+    expect(getGeoLocation).not.toHaveBeenCalled();
+    expect(identifyProfile).toHaveBeenCalledTimes(1);
+    expect(identifyProfile).toHaveBeenCalledWith(
+      expect.anything(),
+      PROJECT_ID,
+      expect.objectContaining({ profileId: 'attached-user' }),
+      expect.objectContaining({
+        geo: expect.objectContaining({ country: undefined, city: undefined }),
+      })
+    );
+    expect(produce.mock.calls[0]?.[0]).not.toHaveProperty(
+      'event.properties.__geo'
+    );
+  });
+});
+
+describe('ingestTrack — reserved property keys', () => {
+  // JSON.parse, as the request body is, so `__proto__` stays an own key.
+  const PROPERTIES_WITH_RESERVED_KEYS = JSON.parse(`{
+    "__deviceId": "${DEVICE_ID}",
+    "kept": "x",
+    "constructor": "{\\"prototype\\":{\\"x\\":\\"y\\"}}",
+    "prototype": "x",
+    "__proto__": { "x": "y" },
+    "constructor.prototype.x": "y",
+    "a.__proto__.x": "y",
+    "nested": { "kept": "x", "constructor": { "prototype": "x" } },
+    "list": [{ "kept": "x", "__proto__": "x" }]
+  }`);
+  const KEPT = {
+    kept: 'x',
+    nested: { kept: 'x' },
+    list: [{ kept: 'x' }],
+  };
+
+  beforeEach(() => {
+    identifyProfile.mockClear();
+  });
+
+  it('drops them from a tracked event at every depth and keeps the event', async () => {
+    const produce = mock(async () => undefined);
+
+    const outcome = await ingestTrack(
+      request({
+        type: 'track',
+        payload: {
+          name: 'page_view',
+          properties: PROPERTIES_WITH_RESERVED_KEYS,
+        },
+      } as ITrackHandlerPayload),
+      transport(produce)
+    );
+
+    expect(outcome.status).toBe('ok');
+    const [queueData] = produce.mock.calls[0] as unknown as [
+      { event: { properties: Record<string, unknown> } },
+    ];
+    expect(queueData.event.properties).toMatchObject(KEPT);
+    const keys = Object.keys(queueData.event.properties);
+    expect(keys).not.toContain('constructor');
+    expect(keys).not.toContain('prototype');
+    expect(keys).not.toContain('__proto__');
+    expect(keys).not.toContain('constructor.prototype.x');
+    expect(keys).not.toContain('a.__proto__.x');
+  });
+
+  it('drops them from an identify', async () => {
+    await ingestTrack(
+      request({
+        type: 'identify',
+        payload: {
+          profileId: 'user-1',
+          properties: PROPERTIES_WITH_RESERVED_KEYS,
+        },
+      } as ITrackHandlerPayload),
+      transport(mock(async () => undefined))
+    );
+
+    const [, , payload] = identifyProfile.mock.calls[0] as unknown as [
+      unknown,
+      unknown,
+      { properties: Record<string, unknown> },
+    ];
+    expect(payload.properties).toEqual({
+      __deviceId: DEVICE_ID,
+      ...KEPT,
+    });
+  });
+
+  it('drops them from a group', async () => {
+    const groupTransport = transport(mock(async () => undefined));
+
+    await ingestTrack(
+      request({
+        type: 'group',
+        payload: {
+          id: 'org-1',
+          type: 'company',
+          name: 'Org',
+          properties: PROPERTIES_WITH_RESERVED_KEYS,
+        },
+      } as ITrackHandlerPayload),
+      groupTransport
+    );
+
+    const add = groupTransport.buffers.group.add as ReturnType<typeof mock>;
+    const [group] = add.mock.calls[0] as unknown as [
+      { properties: Record<string, unknown> },
+    ];
+    expect(group.properties).toEqual({ __deviceId: DEVICE_ID, ...KEPT });
+  });
+
+  it('refuses an increment or decrement of a reserved property path', async () => {
+    for (const type of ['increment', 'decrement'] as const) {
+      const outcome = await ingestTrack(
+        request({
+          type,
+          payload: { profileId: 'user-1', property: 'a.constructor.b' },
+        } as ITrackHandlerPayload),
+        transport(mock(async () => undefined))
+      );
+      expect(outcome).toEqual({ status: 'profile-property-reserved' });
+    }
   });
 });

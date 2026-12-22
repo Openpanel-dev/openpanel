@@ -27,6 +27,12 @@ export async function getProjectById(
   return db.project.findUnique({ where: { id: projectId } });
 }
 
+/**
+ * Removing a member or narrowing their grants must take effect on every api
+ * process at once, so access answers live in Redis only.
+ */
+const REVOCABLE_CACHE_OPTIONS = { localCache: false } as const;
+
 export interface IProjectAccess {
   level: AccessLevel;
 }
@@ -90,6 +96,30 @@ export function getMemberProjectGrants(
       projectScope: true,
       projects: { select: { projectId: true, level: true } },
     },
+  });
+}
+
+/**
+ * A `selected`-scope member who creates a project gets it in their selection,
+ * or they cannot open what they just made. Run it in the creating transaction.
+ */
+export async function grantProjectToCreator(
+  db: Pick<Db, 'member' | 'memberProject'>,
+  {
+    userId,
+    organizationId,
+    projectId,
+  }: { userId: string; organizationId: string; projectId: string }
+): Promise<void> {
+  const member = await db.member.findFirst({
+    where: { organizationId, userId, projectScope: 'selected' },
+    select: { id: true },
+  });
+  if (!member) {
+    return;
+  }
+  await db.memberProject.create({
+    data: { memberId: member.id, projectId },
   });
 }
 
@@ -177,7 +207,8 @@ export const getProjectAccess = cacheable(
       return null;
     }
   },
-  60 * 5
+  60 * 5,
+  REVOCABLE_CACHE_OPTIONS
 );
 
 export type IOrganizationAccess = Member;
@@ -200,7 +231,8 @@ export const getOrganizationAccess = cacheable(
       },
     });
   },
-  60 * 5
+  60 * 5,
+  REVOCABLE_CACHE_OPTIONS
 );
 
 export async function getClientAccess({

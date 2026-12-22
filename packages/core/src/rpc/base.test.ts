@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { testCoreConfig } from '../../test/config-fixture';
 import { stubHttpCtx, TEST_SESSION } from '../../test/rpc-fixtures';
 import type { CookieOptions } from '../shared/cookie';
+import { BadRequestError } from '../shared/errors';
 import * as baseModule from './base';
 import {
   createRateLimitMiddleware,
@@ -193,7 +193,6 @@ function mountWith(
     router,
     logger,
     cookieOptions: COOKIE_OPTIONS,
-    ipHeaders: testCoreConfig().ipHeaders,
   });
   return {
     logger,
@@ -327,7 +326,6 @@ test('the rate limit middleware hands the limiter ctx fields, not a request', as
     router,
     logger,
     cookieOptions: COOKIE_OPTIONS,
-    ipHeaders: testCoreConfig().ipHeaders,
   });
 
   await handler(postTo('signIn'), ctx);
@@ -336,6 +334,7 @@ test('the rate limit middleware hands the limiter ctx fields, not a request', as
   expect(calls[0]).toEqual({
     headers: ctx.headers,
     ip: '203.0.113.7',
+    ipHeaders: ctx.config.ipHeaders,
     logger: ctx.logger,
     path: 'signIn',
     max: 5,
@@ -363,7 +362,6 @@ test('a limiter rejection stops the procedure and surfaces as 429', async () => 
     router,
     logger,
     cookieOptions: COOKIE_OPTIONS,
-    ipHeaders: testCoreConfig().ipHeaders,
   });
 
   const response = await handler(postTo('signIn'), ctx);
@@ -371,4 +369,21 @@ test('a limiter rejection stops the procedure and surfaces as 429', async () => 
   expect(ran).toBe(false);
   expect(response.status).toBe(429);
   expect(logger.lines[0]?.message).toBe('trpc rate limited');
+});
+
+test('a BadRequestError from below the transport answers BAD_REQUEST with its message', async () => {
+  const { ctx } = stubHttpCtx();
+  const router = createTRPCRouter({
+    series: procedure.query(() => {
+      throw new BadRequestError('Pick a shorter range.');
+    }),
+  });
+  const caller = router.createCaller(
+    await makeTrpcContext(ctx, new Headers(), { cookieOptions: COOKIE_OPTIONS })
+  );
+
+  await expect(caller.series()).rejects.toMatchObject({
+    code: 'BAD_REQUEST',
+    message: 'Pick a shorter range.',
+  });
 });

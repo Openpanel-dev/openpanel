@@ -10,6 +10,7 @@ import {
 } from '../charts/op-stat-hover-bridge';
 import { PreviousDiffIndicatorPure } from '../report-chart/common/previous-diff-indicator';
 import { Skeleton } from '../skeleton';
+import { formatCost, formatLatency } from '@/components/ai/ai-format';
 import { useFormatDateInterval } from '@/hooks/use-format-date-interval';
 import { fancyMinutes, useNumber } from '@/hooks/use-numer-formatter';
 import { cn } from '@/utils/cn';
@@ -23,7 +24,15 @@ const SPARKLINE_BAR_RADIUS = 1;
 // Below this a count fits the card in full ("25,412"); above it we compact to "12M".
 const FULL_NUMBER_LIMIT = 10_000_000;
 
-export type MetricUnit = '' | 'date' | 'timeAgo' | 'min' | '%' | 'currency';
+export type MetricUnit =
+  | ''
+  | 'date'
+  | 'timeAgo'
+  | 'min'
+  | '%'
+  | 'currency'
+  | 'usd'
+  | 'ms';
 
 interface MetricCardProps {
   id: string;
@@ -97,7 +106,7 @@ export function OverviewMetricCard({
             {label}
           </span>
           {hasValue && (
-            <div className="absolute top-2.5 right-3">
+            <div className="shrink-0">
               <PreviousDiffIndicatorPure
                 {...diff}
                 inverted={inverted}
@@ -169,7 +178,8 @@ export function MetricCardShell({
         'group relative flex flex-col overflow-hidden text-left',
         'shadow-[0_0_0_0.5px] shadow-border transition-colors',
         active ? 'bg-def-100' : 'bg-card hover:bg-def-100/50',
-        onClick && 'cursor-pointer',
+        // The cards sit edge to edge in a clipped grid, so the ring goes inside.
+        onClick && 'cursor-pointer focus-visible:-outline-offset-2',
         className
       )}
       onClick={onClick}
@@ -210,6 +220,14 @@ function MetricValue({ value, unit }: { value: number; unit?: MetricUnit }) {
 
   if (unit === 'min') {
     return <span className={VALUE_CLASS}>{fancyMinutes(value)}</span>;
+  }
+
+  if (unit === 'usd') {
+    return <span className={VALUE_CLASS}>{formatCost(value)}</span>;
+  }
+
+  if (unit === 'ms') {
+    return <span className={VALUE_CLASS}>{formatLatency(value)}</span>;
   }
 
   if (unit === 'currency') {
