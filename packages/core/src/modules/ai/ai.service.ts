@@ -255,7 +255,10 @@ function parseContent(text: string): unknown {
   if (!text) {
     return null;
   }
-  return withoutReservedPropertyKeys(getSafeJson<unknown>(text) ?? text);
+  const parsed = getSafeJson<unknown>(text) ?? text;
+  // Content is shown as captured: one that holds a key the dashboard cannot
+  // serialize is returned as its text instead of being rewritten.
+  return withoutReservedPropertyKeys(parsed) === parsed ? parsed : text;
 }
 
 function toDateOrNull(value: string): Date | null {

@@ -14,6 +14,7 @@ export {
   deepMergeObjects,
   isReservedPropertyKey,
   isSerializedBuffer,
+  MAX_PROPERTY_DEPTH,
   RESERVED_PROPERTY_KEYS,
   strip,
   TO_DOTS_MAX_KEYS,

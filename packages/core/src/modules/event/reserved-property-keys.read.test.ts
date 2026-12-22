@@ -50,17 +50,20 @@ test('a group row drops reserved property keys', async () => {
   expect(group?.properties).toEqual({ kept: 'x' });
 });
 
-test('an AI event drops reserved keys from its properties and its parsed content', () => {
+test('an AI event drops reserved keys from its properties and returns such content as its text', () => {
   const event = transformAiEvent({
     created_at: '2026-12-21 16:36:00',
     properties: STORED_PROPERTIES,
     input: '[{"role":"user","content":"hi","constructor":{"prototype":"x"}}]',
-    output: '',
+    output: '[{"role":"assistant","content":"hello"}]',
     tools: '',
     error: '',
     model_parameters: '',
   } as unknown as IClickhouseAiEvent);
 
   expect(event.properties).toEqual({ kept: 'x' });
-  expect(event.input).toEqual([{ role: 'user', content: 'hi' }]);
+  expect(event.input).toBe(
+    '[{"role":"user","content":"hi","constructor":{"prototype":"x"}}]'
+  );
+  expect(event.output).toEqual([{ role: 'assistant', content: 'hello' }]);
 });

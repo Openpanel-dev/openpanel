@@ -50,6 +50,15 @@ const DEFAULT_FETCH_CHUNK_SIZE = 50;
 // Matches the two lookups (identified, anonymous) that used to run side by side.
 const FETCH_CONCURRENCY = 2;
 
+function withoutReservedProfileKeys(
+  profile: IClickhouseProfile
+): IClickhouseProfile {
+  const properties = withoutReservedPropertyKeys(profile.properties);
+  return properties === profile.properties
+    ? profile
+    : { ...profile, properties };
+}
+
 export class ProfileBuffer extends BaseBuffer {
   private readonly batchSize =
     this.deps.config.buffers.profile.batchSize ?? DEFAULT_BATCH_SIZE;
@@ -163,16 +172,15 @@ export class ProfileBuffer extends BaseBuffer {
 
   private mergeProfiles(
     existing: IClickhouseProfile | null,
-    incoming: IClickhouseProfile
+    queued: IClickhouseProfile
   ): IClickhouseProfile {
+    // Both sides, since either can predate reserved keys being dropped: a
+    // stored row, or a profile queued in Redis by an older producer.
+    const incoming = withoutReservedProfileKeys(queued);
     if (!existing) {
       return incoming;
     }
-    // A row stored before reserved keys were dropped must not carry them on.
-    const stored = {
-      ...existing,
-      properties: withoutReservedPropertyKeys(existing.properties),
-    };
+    const stored = withoutReservedProfileKeys(existing);
 
     let profile = incoming;
     if (

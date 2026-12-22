@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'bun:test';
 import {
   isReservedPropertyKey,
+  MAX_PROPERTY_DEPTH,
   TO_DOTS_MAX_KEYS,
   TO_DOTS_MAX_KEYS_PER_OBJECT,
   toDots,
@@ -221,5 +222,29 @@ describe('withoutReservedPropertyKeys on clean input', () => {
     expect(result).not.toBe(input);
     expect(result.untouched).toBe(untouched);
     expect(input.dirty).toHaveProperty('constructor', 'x');
+  });
+});
+
+describe('withoutReservedPropertyKeys depth', () => {
+  const nest = (levels: number): unknown => {
+    let value: unknown = 'leaf';
+    for (let level = 0; level < levels; level++) {
+      value = [value];
+    }
+    return value;
+  };
+
+  it('keeps a value nested up to the limit as is', () => {
+    const value = nest(MAX_PROPERTY_DEPTH);
+    expect(withoutReservedPropertyKeys(value)).toBe(value);
+  });
+
+  it('cuts a value nested past the limit instead of overflowing the stack', () => {
+    const result = withoutReservedPropertyKeys({
+      kept: 'x',
+      deep: nest(100_000),
+    });
+    expect(result.kept).toBe('x');
+    expect(JSON.stringify(result).length).toBeLessThan(1000);
   });
 });

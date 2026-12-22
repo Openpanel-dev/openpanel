@@ -141,4 +141,18 @@ describe('ingestTrack with an ai body', () => {
     expect(payload.event.properties).not.toHaveProperty('__geo');
     expect(payload.ai?.properties).toEqual({ feature: 'chat' });
   });
+
+  it('drops reserved keys from properties but keeps captured content as sent', async () => {
+    await ingestTrack(
+      aiRequest({
+        properties: { feature: 'chat', constructor: 'x' },
+        input: [{ role: 'user', content: 'hi', constructor: 'kept' }],
+      }),
+      transport
+    );
+
+    const { payload } = produced[0]!;
+    expect(payload.ai?.properties).toEqual({ feature: 'chat' });
+    expect(payload.ai?.input).toContain('"constructor":"kept"');
+  });
 });

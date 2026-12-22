@@ -563,18 +563,36 @@ async function handleAssignGroup(
   });
 }
 
+/**
+ * Reserved keys are dropped rather than refused: properties carry page context
+ * the sender does not choose (`__query` is the page URL's), and the key is
+ * unusable anyway. Only `properties`: AI content is captured verbatim.
+ */
+function withoutReservedProperties<Payload>(payload: Payload): Payload {
+  if (typeof payload !== 'object' || payload === null) {
+    return payload;
+  }
+  if (!('properties' in payload)) {
+    return payload;
+  }
+  const properties = withoutReservedPropertyKeys(payload.properties);
+  return properties === payload.properties
+    ? payload
+    : { ...payload, properties };
+}
+
 /** `POST /track`. An unknown type still resolves geo/device before it is
  *  refused. */
 export async function ingestTrack(
   incoming: TrackRequest,
   transport: IngestTransport
 ): Promise<TrackOutcome> {
-  // Dropped rather than refused: properties carry page context the sender
-  // does not choose (`__query` is the page URL's), and the key is unusable
-  // anyway.
   const request: TrackRequest = {
     ...incoming,
-    body: withoutReservedPropertyKeys(incoming.body),
+    body: {
+      ...incoming.body,
+      payload: withoutReservedProperties(incoming.body.payload),
+    } as ITrackHandlerPayload,
   };
   const body = request.body;
 
@@ -755,7 +773,7 @@ export async function ingestLegacyEvent(
 ): Promise<LegacyEventOutcome> {
   const request = {
     ...incoming,
-    body: withoutReservedPropertyKeys(incoming.body),
+    body: incoming.body && withoutReservedProperties(incoming.body),
   };
   const { projectId } = request;
   if (!projectId) {

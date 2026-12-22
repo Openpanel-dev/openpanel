@@ -211,6 +211,20 @@ describe('ProfileBuffer', () => {
     expect(cached?.properties).toEqual({ plan: 'pro', seen: 'yes' });
   });
 
+  it('drops reserved property keys from a profile queued by an older version', async () => {
+    await profileBuffer.add(
+      makeProfile({
+        properties: JSON.parse(
+          '{"plan":"pro","a.constructor.b":"x","prototype":"x"}'
+        ),
+      })
+    );
+    await profileBuffer.processBuffer();
+
+    const cached = await profileBuffer.fetchFromCache('profile-1', 'project-1');
+    expect(cached?.properties).toEqual({ plan: 'pro' });
+  });
+
   it('finds an anonymous profile last seen days ago and keeps its created_at', async () => {
     const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000)
       .toISOString()
