@@ -55,6 +55,17 @@ end
 return 1
 `);
 
+// Id-gated so a credit never brings back a session the reaper just removed.
+const addRevenueScript = defineRedisScript(`
+local cur = redis.call('GET', KEYS[1])
+if not cur or cjson.decode(cur).id ~= ARGV[1] then
+  return 0
+end
+redis.call('RPUSH', KEYS[2], ARGV[2], ARGV[3])
+redis.call('SET', KEYS[1], ARGV[2])
+return 1
+`);
+
 export type SessionIngestResult =
   | { kind: 'new'; current: IClickhouseSession }
   | { kind: 'extend'; current: IClickhouseSession }
@@ -222,6 +233,43 @@ export class SessionBuffer extends BaseBuffer {
       this.logger.error({ err: error }, 'Failed to ingest session');
       return null;
     }
+  }
+
+  /**
+   * Add a server-side event's revenue to the live session it rides on,
+   * changing nothing else: such events skip `ingest()` and must not stretch
+   * or reopen a session. A session that has already ended is not credited.
+   */
+  async addRevenue({
+    projectId,
+    deviceId,
+    sessionId,
+    revenue,
+  }: {
+    projectId: string;
+    deviceId: string;
+    sessionId: string;
+    revenue: number;
+  }): Promise<void> {
+    const existing = await this.getExistingSession({ projectId, deviceId });
+    if (existing?.id !== sessionId) {
+      return;
+    }
+    const current: IClickhouseSession = {
+      ...existing,
+      sign: 1,
+      version: existing.version + 1,
+      revenue: (existing.revenue ?? 0) + revenue,
+    };
+    await addRevenueScript(
+      this.redis,
+      [sessionKey(projectId, deviceId), this.redisKey],
+      [
+        sessionId,
+        JSON.stringify(current),
+        JSON.stringify({ ...existing, sign: -1 }),
+      ]
+    );
   }
 
   /**
