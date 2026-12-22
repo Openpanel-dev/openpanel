@@ -353,7 +353,7 @@ export function createEventsBatchHandler(
 
     // Group by partition key (= deviceId or `${projectId}:${profileId}`).
     // Same-key messages stay serial so sessionBuffer/session-end-job state
-    // can't race; different keys run in parallel via Promise.all.
+    // can't race; different keys run in parallel.
     // Keyless messages get their own singleton group.
     const groups = new Map<string, KafkaMessage[]>();
     for (const m of batch.messages) {
@@ -379,25 +379,32 @@ export function createEventsBatchHandler(
     const processed = new Set<string>();
     let processedCount = 0;
 
+    // A failed heartbeat (the group is rebalancing) stops every group at its
+    // next message, but the batch only returns once all of them have settled:
+    // KafkaJS hands the partition to another member as soon as we return, and
+    // a handler still writing then duplicates what that member re-reads.
+    let interruption: { error: unknown } | undefined;
     await Promise.all(
       [...groups.values()].map(async (msgs) => {
-        for (const m of msgs) {
-          if (!isRunning() || isStale()) {
-            return;
-          }
+        try {
+          for (const m of msgs) {
+            if (interruption || !isRunning() || isStale()) {
+              return;
+            }
 
-          // No "unresolvable" branch: a message is handled or dropped, and a
-          // dropped one is still finished. The only gap this walk can now stop
-          // at is the isRunning/isStale early return above, and the only
-          // offsets left uncommitted are a whole batch whose durability flush
-          // failed — see below.
-          await processMessage(m, batch.partition);
+            // No "unresolvable" branch: a message is handled or dropped, and a
+            // dropped one is still finished. This walk only stops at the early
+            // return above.
+            await processMessage(m, batch.partition);
 
-          processed.add(m.offset);
-          processedCount += 1;
-          if (processedCount % HEARTBEAT_EVERY === 0) {
-            await heartbeat();
+            processed.add(m.offset);
+            processedCount += 1;
+            if (processedCount % HEARTBEAT_EVERY === 0) {
+              await heartbeat();
+            }
           }
+        } catch (error) {
+          interruption ??= { error };
         }
       })
     );
@@ -407,9 +414,11 @@ export function createEventsBatchHandler(
     // offset resolved below is committed the instant this handler returns. If
     // that push will not land, resolve NOTHING and let the broker redeliver
     // the whole batch — a duplicate is recoverable, a loss is not.
-    if (
-      await bufferedEventsAreDurable(batch.partition, closeDurabilityWindow)
-    ) {
+    const durable = await bufferedEventsAreDurable(
+      batch.partition,
+      closeDurabilityWindow
+    );
+    if (durable) {
       durabilityFailures.delete(pk);
       // Resolve in strict ascending offset order, stopping at the first offset
       // that did not finish (e.g. an isStale/isRunning early-return mid-batch).
@@ -420,7 +429,14 @@ export function createEventsBatchHandler(
         }
         resolveOffset(m.offset);
       }
-    } else if (isRunning() && !isStale()) {
+    }
+
+    // Relies on KafkaJS committing resolved offsets in its eachBatch catch.
+    if (interruption) {
+      throw interruption.error;
+    }
+
+    if (!durable && isRunning() && !isStale()) {
       // Not while shutting down: the redelivery is the next process's problem
       // and the wait would only eat the shutdown budget.
       await waitForRedelivery(pk, batch.partition, heartbeat);
