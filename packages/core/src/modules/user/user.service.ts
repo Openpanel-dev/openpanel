@@ -14,46 +14,6 @@ export function getUserById(deps: ServiceDeps, id: string): Promise<User> {
   });
 }
 
-export async function getUserAccount(
-  deps: ServiceDeps,
-  {
-    email,
-    provider,
-    providerId,
-  }: {
-    email: string;
-    provider: string;
-    providerId?: string;
-  }
-) {
-  const res = await deps.db.user.findFirst({
-    where: {
-      email: {
-        equals: email,
-        mode: 'insensitive',
-      },
-    },
-    include: {
-      accounts: {
-        where: {
-          provider,
-          providerId: providerId ? String(providerId) : undefined,
-        },
-        take: 1,
-      },
-    },
-  });
-
-  if (!res?.accounts[0]) {
-    return null;
-  }
-
-  return {
-    ...res,
-    account: res?.accounts[0],
-  };
-}
-
 export interface UserDeletionBlocker {
   id: string;
   name: string;
@@ -141,9 +101,6 @@ export function createUserService(
   return {
     getUserById: (id: string): ReturnType<typeof getUserById> =>
       getUserById(deps, id),
-    getUserAccount: (
-      args: Parameters<typeof getUserAccount>[1]
-    ): ReturnType<typeof getUserAccount> => getUserAccount(deps, args),
     listUserDeletionBlockers: (
       userId: string
     ): Promise<UserDeletionBlocker[]> => listUserDeletionBlockers(deps, userId),

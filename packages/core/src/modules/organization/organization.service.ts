@@ -1,21 +1,21 @@
 // `cacheable` keys on the call's arguments, so the caller's deps travel beside
 // the key rather than inside it, or the Redis key would change per request.
 
+import { randomUUID } from 'node:crypto';
 import { sql } from '@openpanel/db/src/clickhouse/sql';
 import type {
   AccessLevel,
   Invite,
   Prisma,
-  User,
 } from '@openpanel/db/src/prisma-client';
-import { DateTime, generateSecureId } from '@openpanel/shared';
+import { DateTime } from '@openpanel/shared';
+import { APIError } from 'better-auth';
 import {
   cacheablePerDb,
   cacheablePerDeps,
   type DbScope,
 } from '../../cacheable-per-deps';
 import { chQuery } from '../../ch-query';
-import { sendEmail } from '../../clients/email';
 import {
   TRPCBadRequestError,
   TRPCForbiddenError,
@@ -23,7 +23,7 @@ import {
 } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
 
-type MembershipDeps = Pick<ServiceDeps, 'db' | 'config'>;
+type MembershipDeps = Pick<ServiceDeps, 'db'>;
 
 import {
   getOrganizationAccess,
@@ -38,9 +38,9 @@ import {
   type IProjectAccessGrant,
   isValidTimezone,
   normalizeOrganizationRole,
+  ORGANIZATION_ADMIN_ROLES,
   type OrganizationRole,
   type ProjectScope,
-  STORED_ADMIN_ROLES,
 } from './organization.constants';
 
 export type IServiceOrganization = Awaited<
@@ -61,7 +61,11 @@ export type IServiceMember = Omit<
 const NON_BILLABLE_EVENT_NAMES = ['session_start', 'session_end'];
 
 const DELETE_GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
-const INVITE_EXPIRY_MS = 3 * 24 * 60 * 60 * 1000;
+const PENDING_INVITE = 'pending';
+const CANCELED_INVITE = 'canceled';
+const MEMBER_REMOVAL_LOCK_MS = 10_000;
+const RELEASE_OWN_LOCK =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
 
 export async function getOrganizations(
   deps: ServiceDeps,
@@ -136,6 +140,7 @@ export async function getInvites(
   const invites = await db.invite.findMany({
     where: {
       organizationId,
+      status: PENDING_INVITE,
     },
     orderBy: {
       createdAt: 'desc',
@@ -164,8 +169,9 @@ export async function getInviteById(deps: ServiceDeps, inviteId: string) {
   });
 
   // Spreading a null result gave `{isExpired: undefined}`, a truthy object, so
-  // the onboarding page showed an invitation banner for a bogus id.
-  if (!res) {
+  // the onboarding page showed an invitation banner for a bogus id. Accepted
+  // and canceled invites stay as rows but are gone for the invitee.
+  if (!res || res.status !== PENDING_INVITE) {
     throw new TRPCNotFoundError('Invite not found');
   }
 
@@ -183,9 +189,6 @@ export async function getMembers(
   const members = await db.member.findMany({
     where: {
       organizationId,
-      userId: {
-        not: null,
-      },
     },
     include: {
       user: true,
@@ -230,7 +233,7 @@ function writeMemberProjects(
  * implicit org-wide default on all the others. Call it after the write, or a
  * concurrent request can cache the old answer again.
  */
-async function clearMemberAccessCache(
+export async function clearMemberAccessCache(
   deps: MembershipDeps,
   { userId, organizationId }: { userId: string; organizationId: string }
 ): Promise<void> {
@@ -246,124 +249,122 @@ async function clearMemberAccessCache(
   ]);
 }
 
-export async function connectUserToOrganization(
+/** better-auth created the membership; the invite's project scope is ours. */
+export async function grantInvitedProjects(
   deps: MembershipDeps,
   {
-    user,
-    inviteId,
+    invitation,
+    member,
   }: {
-    user: Pick<User, 'id' | 'email'>;
-    inviteId: string;
+    invitation: { id: string };
+    member: { id: string; userId: string; organizationId: string };
   }
-) {
-  const db = deps.db;
-
-  // Use primary since before this we might have just created the invite
-  // If we use replica it might not find the invite
-  const invite = await db.invite.findUnique({
+): Promise<void> {
+  const invite = await deps.db.invite.findUniqueOrThrow({
+    where: { id: invitation.id },
+    select: { createdById: true, projectScope: true, projectAccess: true },
+  });
+  // A project can be deleted while the invite is open.
+  const projects = await deps.db.project.findMany({
     where: {
-      id: inviteId,
+      id: { in: invite.projectAccess.map((grant) => grant.projectId) },
+      organizationId: member.organizationId,
     },
+    select: { id: true },
   });
+  const existingIds = new Set(projects.map((project) => project.id));
+  await deps.db.$transaction([
+    deps.db.member.update({
+      where: { id: member.id },
+      data: { invitedById: invite.createdById },
+    }),
+    ...writeMemberProjects(
+      deps,
+      member.id,
+      invite.projectScope,
+      invite.projectAccess.filter((grant) => existingIds.has(grant.projectId))
+    ),
+  ]);
+  await clearMemberAccessCache(deps, member);
+}
 
-  if (!invite) {
-    throw new Error('Invite not found');
-  }
+export async function isOrganizationMember(
+  deps: MembershipDeps,
+  { organizationId, userId }: { organizationId: string; userId: string }
+): Promise<boolean> {
+  const member = await deps.db.member.findFirst({
+    where: { organizationId, userId },
+    select: { id: true },
+  });
+  return member !== null;
+}
 
-  if (deps.config.auth.allowInvitation === false) {
-    throw new Error('Invitations are not allowed');
-  }
-
-  if (invite.expiresAt < new Date()) {
-    throw new Error('Invite expired');
-  }
-
-  const { projectScope } = invite;
-
-  const existing = await db.member.findUnique({
+export async function retirePendingInvites(
+  deps: MembershipDeps,
+  { organizationId, email }: { organizationId: string; email: string }
+): Promise<void> {
+  await deps.db.invite.updateMany({
     where: {
-      organizationId_userId: {
-        organizationId: invite.organizationId,
-        userId: user.id,
-      },
+      organizationId,
+      email: { equals: email, mode: 'insensitive' },
+      status: PENDING_INVITE,
     },
+    data: { status: CANCELED_INVITE },
   });
-
-  // The invite might be consumed by a user who is already a member of the
-  // organization (e.g. accepting it a second time). Upsert atomically against
-  // the (organizationId, userId) unique constraint so concurrent consumption
-  // cannot create duplicate membership rows; an existing membership is reused
-  // unchanged, grants included, and the invite is still consumed below.
-  const member = await db.member.upsert({
-    where: {
-      organizationId_userId: {
-        organizationId: invite.organizationId,
-        userId: user.id,
-      },
-    },
-    update: {},
-    create: {
-      organizationId: invite.organizationId,
-      userId: user.id,
-      role: invite.role,
-      email: user.email,
-      invitedById: invite.createdById,
-      projectScope,
-    },
-  });
-
-  if (!existing) {
-    await db.$transaction(
-      writeMemberProjects(deps, member.id, projectScope, invite.projectAccess)
-    );
-  }
-
-  await clearMemberAccessCache(deps, {
-    userId: user.id,
-    organizationId: invite.organizationId,
-  });
-
-  // deleteMany: a concurrent acceptance may already have consumed it.
-  await db.invite.deleteMany({
-    where: {
-      id: inviteId,
-    },
-  });
-
-  return member;
 }
 
 /**
- * Join an organization from an invite while signed in. The session's email must
- * be the invited address, so an account that merely registered that address
- * without proving it still cannot take the invite without the link.
+ * better-auth cancels whatever the status is. Moving it from pending here, in
+ * one statement, means an invite accepted meanwhile stays accepted.
+ */
+export async function claimInviteCancellation(
+  deps: MembershipDeps,
+  inviteId: string
+): Promise<boolean> {
+  const claimed = await deps.db.invite.updateMany({
+    where: { id: inviteId, status: PENDING_INVITE },
+    data: { status: CANCELED_INVITE },
+  });
+  return claimed.count > 0;
+}
+
+/** better-auth's refusals ("already a member", "only owner") are for the user. */
+async function asTrpcError<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    if (!(error instanceof APIError)) {
+      throw error;
+    }
+    if (error.status === 'FORBIDDEN') {
+      throw new TRPCForbiddenError(error.message);
+    }
+    throw new TRPCBadRequestError(error.message);
+  }
+}
+
+function requireAuth(deps: ServiceDeps) {
+  if (!deps.auth) {
+    throw new Error('better-auth is not configured in this process');
+  }
+  return deps.auth;
+}
+
+/**
+ * Join an organization from an invite while signed in. better-auth accepts it
+ * only for the session's own address, while it is pending and unexpired.
  */
 export async function acceptInvite(
   deps: ServiceDeps,
-  { userId, inviteId }: { userId: string; inviteId: string }
+  { inviteId, headers }: { inviteId: string; headers: Headers }
 ): Promise<{ organizationId: string }> {
-  const [user, invite] = await Promise.all([
-    deps.db.user.findUniqueOrThrow({ where: { id: userId } }),
-    deps.db.invite.findUnique({ where: { id: inviteId } }),
-  ]);
-
-  if (!invite) {
-    throw new TRPCNotFoundError('Invite not found');
-  }
-  if (invite.email.toLowerCase() !== user.email.toLowerCase()) {
-    throw new TRPCForbiddenError(
-      'This invitation was sent to a different email address'
-    );
-  }
-  if (deps.config.auth.allowInvitation === false) {
-    throw new TRPCForbiddenError('Invitations are not allowed');
-  }
-  if (invite.expiresAt < new Date()) {
-    throw new TRPCBadRequestError('This invitation has expired');
-  }
-
-  await connectUserToOrganization(deps, { user, inviteId });
-  return { organizationId: invite.organizationId };
+  const { invitation } = await asTrpcError(
+    requireAuth(deps).api.acceptInvitation({
+      headers,
+      body: { invitationId: inviteId },
+    })
+  );
+  return { organizationId: invitation.organizationId };
 }
 
 export async function getOrganizationBillingEventsCount(
@@ -768,7 +769,7 @@ export async function runDeleteCron(
     where: {
       OR: [
         { deleteAt: { lte: now } },
-        { members: { none: { role: { in: STORED_ADMIN_ROLES } } } },
+        { members: { none: { role: { in: [...ORGANIZATION_ADMIN_ROLES] } } } },
       ],
     },
     include: { projects: { select: { id: true } } },
@@ -898,15 +899,13 @@ export async function cancelOrganizationDeletion(
 }
 
 export type InviteUserResult =
-  | {
-      type: 'is_member';
-      member: Awaited<ReturnType<typeof connectUserToOrganization>>;
-    }
-  | {
-      type: 'is_invited';
-      invite: Invite & { organization: { name: string } };
-    };
+  | { type: 'is_member' }
+  | { type: 'is_invited'; invite: Invite };
 
+/**
+ * Someone with a verified account joins straight away; anyone else gets an
+ * invitation email, which only that address can accept.
+ */
 export async function inviteUserToOrganization(
   deps: ServiceDeps,
   input: {
@@ -916,94 +915,58 @@ export async function inviteUserToOrganization(
     projectScope: ProjectScope;
     access: IProjectAccessGrant[];
     invitedById: string;
+    headers: Headers;
   }
 ): Promise<InviteUserResult> {
-  const db = deps.db;
+  const auth = requireAuth(deps);
   const email = input.email.toLowerCase();
-  const userExists = await db.user.findFirst({
-    where: {
-      email: {
-        equals: email,
-        mode: 'insensitive',
-      },
-    },
-  });
-
-  const alreadyMember = await db.member.findFirst({
-    where: {
-      userId: userExists?.id,
-      organizationId: input.organizationId,
-    },
-  });
-
-  if (alreadyMember && userExists) {
-    throw new TRPCBadRequestError(
-      'User is already a member of the organization'
-    );
-  }
-
-  const alreadyInvited = await db.invite.findFirst({
-    where: {
-      email,
-      organizationId: input.organizationId,
-    },
-  });
-
-  if (alreadyInvited) {
-    throw new TRPCBadRequestError(
-      'User is already invited to the organization'
-    );
-  }
-
   const access = input.projectScope === 'all' ? [] : input.access;
   await assertProjectsInOrganization(deps, input.organizationId, access);
 
-  const invite = await db.invite.create({
-    data: {
-      id: generateSecureId('invite'),
-      email,
-      organizationId: input.organizationId,
-      role: input.role,
-      createdById: input.invitedById,
-      projectScope: input.projectScope,
-      projectAccess: access,
-      expiresAt: new Date(Date.now() + INVITE_EXPIRY_MS),
-    },
-    include: {
-      organization: {
-        select: {
-          name: true,
-        },
-      },
-    },
+  const existingUser = await deps.db.user.findFirst({
+    where: { email: { equals: email, mode: 'insensitive' } },
+    select: { id: true, emailVerified: true },
   });
 
   // Only a verified address may join without the link: anyone can register
   // an unverified account under someone else's email.
-  if (userExists?.emailVerified) {
-    const member = await connectUserToOrganization(deps, {
-      user: userExists,
-      inviteId: invite.id,
-    });
-
-    return {
-      type: 'is_member',
-      member,
-    };
+  if (existingUser?.emailVerified) {
+    const member = await asTrpcError(
+      auth.api.addMember({
+        body: {
+          userId: existingUser.id,
+          organizationId: input.organizationId,
+          role: input.role,
+          projectScope: input.projectScope,
+          invitedById: input.invitedById,
+        },
+      })
+    );
+    await deps.db.$transaction(
+      writeMemberProjects(deps, member.id, input.projectScope, access)
+    );
+    await clearMemberAccessCache(deps, member);
+    return { type: 'is_member' };
   }
 
-  await sendEmail('invite', {
-    to: email,
-    data: {
-      url: `${deps.config.dashboardUrl}/onboarding?inviteId=${invite.id}`,
-      organizationName: invite.organization.name,
-    },
+  const invitation = await asTrpcError(
+    auth.api.createInvitation({
+      headers: input.headers,
+      body: {
+        email,
+        organizationId: input.organizationId,
+        role: input.role,
+        projectScope: input.projectScope,
+      },
+    })
+  );
+  // better-auth would store the grants as a JSON string. Accepted before this
+  // lands, the invite gives `selected` with no projects: nothing, not all.
+  const invite = await deps.db.invite.update({
+    where: { id: invitation.id },
+    data: { projectAccess: access },
   });
-
-  return {
-    type: 'is_invited',
-    invite,
-  };
+  return { type: 'is_invited', invite };
 }
 
 export async function getInviteOrThrow(
@@ -1020,47 +983,87 @@ export async function getInviteOrThrow(
 
 export async function revokeInvite(
   deps: ServiceDeps,
-  inviteId: string
-): Promise<Invite> {
-  const db = deps.db;
-  return db.invite.delete({
-    where: {
-      id: inviteId,
-    },
-  });
+  input: { inviteId: string; headers: Headers }
+): Promise<void> {
+  await asTrpcError(
+    requireAuth(deps).api.cancelInvitation({
+      headers: input.headers,
+      body: { invitationId: input.inviteId },
+    })
+  );
 }
 
+/**
+ * better-auth counts the owners before it deletes, outside any transaction, so
+ * two owners removing each other at once could leave none, and an organization
+ * without an admin is deleted.
+ */
+async function withMemberRemovalLock(
+  deps: ServiceDeps,
+  organizationId: string,
+  remove: () => Promise<void>
+): Promise<void> {
+  const key = `lock:remove-member:${organizationId}`;
+  const token = randomUUID();
+  const acquired = await deps.redis.set(
+    key,
+    token,
+    'PX',
+    MEMBER_REMOVAL_LOCK_MS,
+    'NX'
+  );
+  if (acquired !== 'OK') {
+    throw new TRPCBadRequestError(
+      'Another member is being removed right now. Try again in a moment.'
+    );
+  }
+  try {
+    await remove();
+  } finally {
+    // The removal has already been decided; an unreleased lock expires by itself.
+    await deps.redis
+      .eval(RELEASE_OWN_LOCK, 1, key, token)
+      .catch((error: unknown) => {
+        deps.logger.warn(
+          { err: error, organizationId },
+          'Member removal lock not released'
+        );
+      });
+  }
+}
+
+/** better-auth refuses to remove the last owner, and an owner unless by one. */
 export async function removeOrganizationMember(
   deps: ServiceDeps,
   input: {
     organizationId: string;
     memberId: string;
-    targetUserId: string;
     requestedByUserId: string;
+    headers: Headers;
   }
 ): Promise<void> {
-  const db = deps.db;
-  const exists = await db.member.count({
-    where: {
-      userId: input.targetUserId,
-      organizationId: input.organizationId,
-    },
+  const member = await deps.db.member.findFirst({
+    where: { id: input.memberId, organizationId: input.organizationId },
+    select: { userId: true },
   });
-
-  if (input.requestedByUserId === input.targetUserId && exists === 1) {
-    throw new Error('You cannot remove yourself from the organization');
+  if (!member) {
+    throw new TRPCNotFoundError('Member not found');
   }
-
-  await db.member.delete({
-    where: {
-      id: input.memberId,
-      userId: input.targetUserId,
-      organizationId: input.organizationId,
-    },
-  });
-  await clearMemberAccessCache(deps, {
-    userId: input.targetUserId,
-    organizationId: input.organizationId,
+  if (member.userId === input.requestedByUserId) {
+    throw new TRPCBadRequestError(
+      'You cannot remove yourself from the organization'
+    );
+  }
+  await withMemberRemovalLock(deps, input.organizationId, async () => {
+    await asTrpcError(
+      requireAuth(deps).api.removeMember({
+        headers: input.headers,
+        body: {
+          organizationId: input.organizationId,
+          memberIdOrEmail: input.memberId,
+        },
+      })
+    );
   });
 }
 
@@ -1156,8 +1159,8 @@ export function createOrganizationService(
     ): Promise<InviteUserResult> => inviteUserToOrganization(deps, input),
     getInviteOrThrow: (inviteId: string): Promise<Invite> =>
       getInviteOrThrow(deps, inviteId),
-    revokeInvite: (inviteId: string): Promise<Invite> =>
-      revokeInvite(deps, inviteId),
+    revokeInvite: (input: Parameters<typeof revokeInvite>[1]): Promise<void> =>
+      revokeInvite(deps, input),
     removeMember: (
       input: Parameters<typeof removeOrganizationMember>[1]
     ): Promise<void> => removeOrganizationMember(deps, input),
@@ -1171,8 +1174,8 @@ export function createOrganizationService(
     getInvite: (inviteId: string): ReturnType<typeof getInviteById> =>
       getInviteById(deps, inviteId),
     acceptInvite: (input: {
-      userId: string;
       inviteId: string;
+      headers: Headers;
     }): Promise<{ organizationId: string }> => acceptInvite(deps, input),
     runDeleteCron: (): Promise<DeleteCronResult> => runDeleteCron(deps),
   };

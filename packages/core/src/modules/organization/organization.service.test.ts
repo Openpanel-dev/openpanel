@@ -31,7 +31,6 @@ interface FakeMember {
   organizationId: string;
   userId: string | null;
   role: string;
-  email: string;
   projectScope?: 'all' | 'selected';
 }
 
@@ -419,8 +418,8 @@ const memberProject = {
 
 const $transaction = mock(async (ops: Promise<unknown>[]) => Promise.all(ops));
 
-// `connectUserToOrganization` reaches `shared/access-lookups.ts` (cacheable, on
-// the unscoped db), which is why the `@openpanel/redis` stand-in below stays.
+// The access-cache clears reach `shared/access-lookups.ts` (cacheable, on the
+// unscoped db), which is why the `@openpanel/redis` stand-in below stays.
 const chCommand = mock(
   async (_params: { query: string; query_params: Record<string, unknown> }) =>
     undefined
@@ -480,7 +479,6 @@ function seedMemberWithTwoProjects() {
     organizationId: 'org_1',
     userId: 'user_1',
     role: 'member',
-    email: 'a@example.com',
   });
   for (const id of ['proj_1', 'proj_2']) {
     projectStore.set(id, { id, organizationId: 'org_1', deleteAt: null });
@@ -608,59 +606,8 @@ test('updateOrganization updates name and timezone', async () => {
   });
 });
 
-test('removeOrganizationMember refuses a user removing themself as the last member', async () => {
-  memberStore.set('member_1', {
-    id: 'member_1',
-    organizationId: 'org_1',
-    userId: 'user_1',
-    role: 'admin',
-    email: 'a@example.com',
-  });
-
-  await expect(
-    subject.removeOrganizationMember(deps, {
-      organizationId: 'org_1',
-      memberId: 'member_1',
-      targetUserId: 'user_1',
-      requestedByUserId: 'user_1',
-    })
-  ).rejects.toThrow(/cannot remove yourself/);
-  expect(memberStore.has('member_1')).toBe(true);
-});
-
-test('removeOrganizationMember deletes the member', async () => {
-  memberStore.set('member_1', {
-    id: 'member_1',
-    organizationId: 'org_1',
-    userId: 'user_1',
-    role: 'member',
-    email: 'a@example.com',
-  });
-  await subject.removeOrganizationMember(deps, {
-    organizationId: 'org_1',
-    memberId: 'member_1',
-    targetUserId: 'user_1',
-    requestedByUserId: 'user_admin',
-  });
-
-  expect(memberStore.has('member_1')).toBe(false);
-});
-
 // The lookups cache a granted answer for minutes; without these clears a
 // removed or restricted member kept their access until the entry expired.
-test('removeOrganizationMember drops the cached access for every project of the organization', async () => {
-  seedMemberWithTwoProjects();
-
-  await subject.removeOrganizationMember(deps, {
-    organizationId: 'org_1',
-    memberId: 'member_1',
-    targetUserId: 'user_1',
-    requestedByUserId: 'user_admin',
-  });
-
-  expect(clearedCacheKeys.sort()).toEqual(EXPECTED_CLEARED_ACCESS_KEYS);
-});
-
 test('updateOrganizationMemberAccess drops the cached access for every project of the organization', async () => {
   seedMemberWithTwoProjects();
 
@@ -674,36 +621,12 @@ test('updateOrganizationMemberAccess drops the cached access for every project o
   expect(clearedCacheKeys.sort()).toEqual(EXPECTED_CLEARED_ACCESS_KEYS);
 });
 
-test('connectUserToOrganization drops the cached access for every project of the organization', async () => {
-  seedMemberWithTwoProjects();
-  memberStore.clear();
-  inviteStore.set('invite_1', {
-    id: 'invite_1',
-    email: 'a@example.com',
-    organizationId: 'org_1',
-    role: 'member',
-    createdById: 'user_admin',
-    projectScope: 'selected',
-    projectAccess: [{ projectId: 'proj_1', level: 'read' }],
-    expiresAt: new Date(Date.now() + 60_000),
-    createdAt: EPOCH,
-  });
-
-  await subject.connectUserToOrganization(deps, {
-    user: { id: 'user_1', email: 'a@example.com' } as never,
-    inviteId: 'invite_1',
-  });
-
-  expect(clearedCacheKeys.sort()).toEqual(EXPECTED_CLEARED_ACCESS_KEYS);
-});
-
 test('updateOrganizationMemberAccess replaces project access with the given grants', async () => {
   memberStore.set('member_1', {
     id: 'member_1',
     organizationId: 'org_1',
     userId: 'user_1',
     role: 'member',
-    email: 'a@example.com',
   });
   projectStore.set('proj_new', {
     id: 'proj_new',
@@ -735,7 +658,6 @@ test('updateOrganizationMemberAccess with scope all clears the selected projects
     organizationId: 'org_1',
     userId: 'user_1',
     role: 'member',
-    email: 'a@example.com',
     projectScope: 'selected',
   });
   memberProjectStore.push({
@@ -760,7 +682,6 @@ test('updateOrganizationMemberAccess refuses to restrict an owner', async () => 
     organizationId: 'org_1',
     userId: 'user_1',
     role: 'owner',
-    email: 'a@example.com',
     projectScope: 'all',
   });
   projectStore.set('proj_new', {
@@ -780,75 +701,6 @@ test('updateOrganizationMemberAccess refuses to restrict an owner', async () => 
 
   expect(memberProjectStore).toHaveLength(0);
   expect(memberStore.get('member_1')?.projectScope).toBe('all');
-});
-
-test("connectUserToOrganization keeps an existing member's scope and grants", async () => {
-  memberStore.set('member_1', {
-    id: 'member_1',
-    organizationId: 'org_1',
-    userId: 'user_1',
-    role: 'member',
-    email: 'a@example.com',
-    projectScope: 'all',
-  });
-  inviteStore.set('invite_1', {
-    id: 'invite_1',
-    email: 'a@example.com',
-    organizationId: 'org_1',
-    role: 'member',
-    createdById: 'user_admin',
-    projectScope: 'selected',
-    projectAccess: [],
-    expiresAt: new Date(Date.now() + 60_000),
-    createdAt: EPOCH,
-  });
-
-  await subject.connectUserToOrganization(deps, {
-    user: { id: 'user_1', email: 'a@example.com' } as never,
-    inviteId: 'invite_1',
-  });
-
-  expect(memberStore.get('member_1')?.projectScope).toBe('all');
-  expect(memberProjectStore).toHaveLength(0);
-  expect(inviteStore.has('invite_1')).toBe(false);
-});
-
-test('connectUserToOrganization writes the invite grants, keeping only read as a level', async () => {
-  projectStore.set('proj_1', {
-    id: 'proj_1',
-    organizationId: 'org_1',
-    deleteAt: null,
-  });
-  projectStore.set('proj_2', {
-    id: 'proj_2',
-    organizationId: 'org_1',
-    deleteAt: null,
-  });
-  inviteStore.set('invite_1', {
-    id: 'invite_1',
-    email: 'a@example.com',
-    organizationId: 'org_1',
-    role: 'member',
-    createdById: 'user_admin',
-    projectScope: 'selected',
-    projectAccess: [
-      { projectId: 'proj_1', level: 'read' },
-      { projectId: 'proj_2', level: 'write' },
-    ],
-    expiresAt: new Date(Date.now() + 60_000),
-    createdAt: EPOCH,
-  });
-
-  const member = await subject.connectUserToOrganization(deps, {
-    user: { id: 'user_1', email: 'a@example.com' } as never,
-    inviteId: 'invite_1',
-  });
-
-  expect(member.projectScope).toBe('selected');
-  expect(memberProjectStore).toEqual([
-    { memberId: member.id, projectId: 'proj_1', level: 'read' },
-    { memberId: member.id, projectId: 'proj_2', level: null },
-  ]);
 });
 
 // Guards: access rows must not be written for a user never confirmed as a
@@ -878,7 +730,6 @@ test('updateOrganizationMemberAccess refuses a project from another organization
     organizationId: 'org_1',
     userId: 'user_1',
     role: 'member',
-    email: 'a@example.com',
   });
   projectStore.set('proj_elsewhere', {
     id: 'proj_elsewhere',
@@ -896,195 +747,6 @@ test('updateOrganizationMemberAccess refuses a project from another organization
   ).rejects.toThrow(/not in this organization/i);
 
   expect(memberProjectStore).toHaveLength(0);
-});
-
-test('inviteUserToOrganization refuses when the email is already a member', async () => {
-  userStore.set('user_1', { id: 'user_1', email: 'a@example.com' });
-  memberStore.set('member_1', {
-    id: 'member_1',
-    organizationId: 'org_1',
-    userId: 'user_1',
-    role: 'member',
-    email: 'a@example.com',
-  });
-
-  await expect(
-    subject.inviteUserToOrganization(deps, {
-      organizationId: 'org_1',
-      email: 'a@example.com',
-      role: 'member',
-      projectScope: 'all',
-      access: [],
-      invitedById: 'user_admin',
-    })
-  ).rejects.toThrow(/already a member/);
-});
-
-test('inviteUserToOrganization refuses a duplicate pending invite', async () => {
-  inviteStore.set('invite_1', {
-    id: 'invite_1',
-    email: 'b@example.com',
-    organizationId: 'org_1',
-    role: 'member',
-    createdById: 'user_admin',
-    projectAccess: [],
-    expiresAt: new Date(Date.now() + 1000),
-    createdAt: EPOCH,
-  });
-
-  await expect(
-    subject.inviteUserToOrganization(deps, {
-      organizationId: 'org_1',
-      email: 'b@example.com',
-      role: 'member',
-      projectScope: 'all',
-      access: [],
-      invitedById: 'user_admin',
-    })
-  ).rejects.toThrow(/already invited/);
-});
-
-test('inviteUserToOrganization connects an existing verified user immediately, with no email sent', async () => {
-  userStore.set('user_2', {
-    id: 'user_2',
-    email: 'c@example.com',
-    emailVerified: true,
-  });
-
-  const result = await subject.inviteUserToOrganization(deps, {
-    organizationId: 'org_1',
-    email: 'c@example.com',
-    role: 'member',
-    projectScope: 'all',
-    access: [],
-    invitedById: 'user_admin',
-  });
-
-  expect(result.type).toBe('is_member');
-  expect(sentEmails).toHaveLength(0);
-});
-
-test('inviteUserToOrganization emails a new user and leaves the invite pending', async () => {
-  const result = await subject.inviteUserToOrganization(deps, {
-    organizationId: 'org_1',
-    email: 'new@example.com',
-    role: 'member',
-    projectScope: 'all',
-    access: [],
-    invitedById: 'user_admin',
-  });
-
-  expect(result.type).toBe('is_invited');
-  expect(sentEmails).toHaveLength(1);
-  expect(sentEmails[0]).toMatchObject({
-    templateKey: 'invite',
-    to: 'new@example.com',
-  });
-});
-
-test('inviteUserToOrganization emails an unverified existing user instead of connecting them', async () => {
-  userStore.set('user_2', { id: 'user_2', email: 'c@example.com' });
-
-  const result = await subject.inviteUserToOrganization(deps, {
-    organizationId: 'org_1',
-    email: 'c@example.com',
-    role: 'member',
-    projectScope: 'all',
-    access: [],
-    invitedById: 'user_admin',
-  });
-
-  expect(result.type).toBe('is_invited');
-  expect(memberStore.size).toBe(0);
-  expect(sentEmails).toMatchObject([
-    { templateKey: 'invite', to: 'c@example.com' },
-  ]);
-});
-
-function seedPendingInvite(overrides: Partial<FakeInvite> = {}) {
-  inviteStore.set('invite_1', {
-    id: 'invite_1',
-    email: 'invitee@example.com',
-    organizationId: 'org_1',
-    role: 'viewer',
-    createdById: 'user_admin',
-    projectScope: 'selected',
-    projectAccess: [{ projectId: 'proj_1', level: 'write' }],
-    expiresAt: new Date(Date.now() + 60_000),
-    createdAt: EPOCH,
-    ...overrides,
-  });
-}
-
-test('acceptInvite joins with the invite role and grants, matching the email case-insensitively', async () => {
-  userStore.set('user_3', { id: 'user_3', email: 'Invitee@Example.com' });
-  seedPendingInvite();
-
-  const result = await subject.acceptInvite(deps, {
-    userId: 'user_3',
-    inviteId: 'invite_1',
-  });
-
-  expect(result).toEqual({ organizationId: 'org_1' });
-  const member = [...memberStore.values()].find((m) => m.userId === 'user_3');
-  expect(member).toMatchObject({ role: 'viewer', projectScope: 'selected' });
-  expect(memberProjectStore).toMatchObject([{ projectId: 'proj_1' }]);
-  expect(inviteStore.has('invite_1')).toBe(false);
-});
-
-test('acceptInvite twice at once creates one membership and both succeed', async () => {
-  userStore.set('user_3', { id: 'user_3', email: 'invitee@example.com' });
-  seedPendingInvite();
-
-  const results = await Promise.all([
-    subject.acceptInvite(deps, { userId: 'user_3', inviteId: 'invite_1' }),
-    subject.acceptInvite(deps, { userId: 'user_3', inviteId: 'invite_1' }),
-  ]);
-
-  expect(results).toEqual([
-    { organizationId: 'org_1' },
-    { organizationId: 'org_1' },
-  ]);
-  expect(
-    [...memberStore.values()].filter((m) => m.userId === 'user_3')
-  ).toHaveLength(1);
-});
-
-test('acceptInvite refuses a session whose email is not the invited one', async () => {
-  userStore.set('user_3', { id: 'user_3', email: 'someone@example.com' });
-  seedPendingInvite();
-
-  await expect(
-    subject.acceptInvite(deps, { userId: 'user_3', inviteId: 'invite_1' })
-  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-  expect(memberStore.size).toBe(0);
-  expect(inviteStore.has('invite_1')).toBe(true);
-});
-
-test('acceptInvite refuses an expired invite', async () => {
-  userStore.set('user_3', { id: 'user_3', email: 'invitee@example.com' });
-  seedPendingInvite({ expiresAt: new Date(Date.now() - 60_000) });
-
-  await expect(
-    subject.acceptInvite(deps, { userId: 'user_3', inviteId: 'invite_1' })
-  ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-  expect(memberStore.size).toBe(0);
-});
-
-test('revokeInvite deletes the invite row', async () => {
-  inviteStore.set('invite_1', {
-    id: 'invite_1',
-    email: 'b@example.com',
-    organizationId: 'org_1',
-    role: 'member',
-    createdById: 'user_admin',
-    projectAccess: [],
-    expiresAt: new Date(Date.now() + 1000),
-    createdAt: EPOCH,
-  });
-
-  await subject.revokeInvite(deps, 'invite_1');
-  expect(inviteStore.has('invite_1')).toBe(false);
 });
 
 test('runDeleteCron sweeps orphaned and scheduled-for-deletion organizations and projects', async () => {
@@ -1105,7 +767,6 @@ test('runDeleteCron sweeps orphaned and scheduled-for-deletion organizations and
     organizationId: 'org_paying',
     userId: 'user_1',
     role: 'admin',
-    email: 'a@example.com',
   });
   projectStore.set('proj_orphaned', {
     id: 'proj_orphaned',
@@ -1178,29 +839,11 @@ test('runDeleteCron is a no-op when nothing is due', async () => {
     organizationId: 'org_healthy',
     userId: 'user_1',
     role: 'admin',
-    email: 'a@example.com',
   });
 
   const result = await subject.runDeleteCron(deps);
   expect(result).toEqual({ organizations: 0, projects: 0 });
   expect(organizationStore.has('org_healthy')).toBe(true);
-});
-
-// An install keeps `org:admin` until code migration 29 has run, and its
-// crons can start first.
-test('runDeleteCron keeps an organization whose only admin has the old role spelling', async () => {
-  organizationStore.set('org_rollout', makeOrganization({ id: 'org_rollout' }));
-  memberStore.set('member_1', {
-    id: 'member_1',
-    organizationId: 'org_rollout',
-    userId: 'user_1',
-    role: 'org:admin',
-    email: 'a@example.com',
-  });
-
-  const result = await subject.runDeleteCron(deps);
-  expect(result).toEqual({ organizations: 0, projects: 0 });
-  expect(organizationStore.has('org_rollout')).toBe(true);
 });
 
 test('getSettingsForOrganization falls back to UTC when the stored timezone is unknown', async () => {

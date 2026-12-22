@@ -86,7 +86,11 @@ beforeAll(async () => {
   deps = await testServiceDeps({ buffers, config, logger });
   await deps.db.organization.upsert({
     where: { id: ORGANIZATION_ID },
-    create: { id: ORGANIZATION_ID, name: 'Profile deletion' },
+    create: {
+      id: ORGANIZATION_ID,
+      name: 'Profile deletion',
+      slug: ORGANIZATION_ID,
+    },
     update: {},
   });
 }, TEST_TIMEOUT_MS);

@@ -158,6 +158,7 @@ beforeAll(async () => {
     data: {
       id: ORG_ID,
       name: 'Better auth test',
+      slug: ORG_ID,
       createdByUserId: EXISTING_ID,
     },
   });
@@ -218,8 +219,9 @@ test('an invite opens closed registration and is consumed by the new user', asyn
   expect(
     await deps.db.invite.findUnique({
       where: { id: `${PREFIX}-invite-signup` },
+      select: { status: true },
     })
-  ).toBeNull();
+  ).toEqual({ status: 'accepted' });
 });
 
 test('signing in with an invite joins the organization', async () => {
@@ -363,7 +365,18 @@ test('a reset link goes to the dashboard and its token sets the new password', a
 
 test('endpoints the dashboard does not use stay unmounted', async () => {
   const auth = authWith();
-  for (const path of ['/list-sessions', '/update-user', '/delete-user']) {
+  // The organization plugin's endpoints are reached only through tRPC, which
+  // runs our access checks first.
+  for (const path of [
+    '/list-sessions',
+    '/update-user',
+    '/delete-user',
+    '/organization/create',
+    '/organization/invite-member',
+    '/organization/accept-invitation',
+    '/organization/remove-member',
+    '/organization/update-member-role',
+  ]) {
     expect((await call(auth, path, {})).status).toBe(404);
   }
 });

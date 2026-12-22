@@ -21,7 +21,12 @@ async function seed() {
     ],
   });
   await db.organization.create({
-    data: { id: ORG_ID, name: 'M31', createdByUserId: id('owner') },
+    data: {
+      id: ORG_ID,
+      name: 'M31',
+      slug: ORG_ID,
+      createdByUserId: id('owner'),
+    },
   });
   await db.project.create({
     data: { id: PROJECT_ID, name: 'M31', organizationId: ORG_ID },
@@ -34,7 +39,6 @@ async function seed() {
       data: {
         organizationId: ORG_ID,
         userId: id(name),
-        email: `m31-${name}@test`,
         role,
         projectScope: 'selected',
         projects: { create: { projectId: PROJECT_ID } },

@@ -32,20 +32,23 @@ async function seed() {
     ],
   });
   await db.organization.create({
-    data: { id: ORG_ID, name: 'M30', createdByUserId: id('creator') },
+    data: {
+      id: ORG_ID,
+      name: 'M30',
+      slug: ORG_ID,
+      createdByUserId: id('creator'),
+    },
   });
   await db.member.createMany({
     data: [
       {
         organizationId: ORG_ID,
         userId: id('creator'),
-        email: 'm30-creator@test',
         role: 'org:admin',
       },
       {
         organizationId: ORG_ID,
         userId: id('mixed'),
-        email: 'm30-mixed@test',
         role: 'org:member',
       },
     ],

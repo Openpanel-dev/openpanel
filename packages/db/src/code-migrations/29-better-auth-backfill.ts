@@ -9,13 +9,9 @@ import { getIsDry, printBoxMessage } from './helpers';
  *   verified the address. Everyone else stays unverified, which locks nobody
  *   out because email verification is not required.
  * - Email accounts become better-auth's `credential` accounts, whose
- *   `accountId` is the user id. Google and GitHub accounts get `accountId`
- *   from `providerId`. Rows without a `providerId` (the bulk-imported `oauth`
- *   ones and a few Google/GitHub ones) have nothing to copy and are left for
- *   the next sign-in to resolve.
- * - Duplicate accounts for the same user, provider and IdP id (a December
- *   2024 import that ran twice) are collapsed into one: the copy with an
- *   email, else the oldest. The same IdP id on two users is left alone.
+ *   `accountId` is the user id. Google and GitHub accounts got theirs from the
+ *   IdP id, and their duplicates were collapsed, in the Prisma migration that
+ *   dropped that column (`20261218120000_…`).
  * - Roles: `org:admin` → `admin`, `org:member` → `member` on members and
  *   pending invites, then the organization creator's admin membership →
  *   `owner`, which is what the previous build derived at read time.
@@ -35,51 +31,31 @@ function toNumber(rows: Count[]): number {
 }
 
 async function countPending() {
-  const [names, verified, duplicates, credentials, oauthIds, roles, owners] =
-    await Promise.all([
-      db.user.count({ where: { name: null } }),
-      db.$queryRaw<Count[]>`
+  const [names, verified, credentials, roles, owners] = await Promise.all([
+    db.user.count({ where: { name: null } }),
+    db.$queryRaw<Count[]>`
         SELECT COUNT(*) AS count FROM users u
         WHERE NOT u."emailVerified" AND EXISTS (
           SELECT 1 FROM accounts a
           WHERE a."userId" = u.id AND a.provider = ANY(${VERIFYING_PROVIDERS})
         )
       `.then(toNumber),
-      db.$queryRaw<Count[]>`
-        SELECT COUNT(*) AS count FROM accounts a
-        WHERE a."providerId" IS NOT NULL AND EXISTS (
-          SELECT 1 FROM accounts b
-          WHERE b."userId" = a."userId"
-            AND b.provider = a.provider
-            AND b."providerId" = a."providerId"
-            AND (b.email IS NULL, b."createdAt", b.id) < (a.email IS NULL, a."createdAt", a.id)
-        )
-      `.then(toNumber),
-      db.account.count({ where: { provider: 'email' } }),
-      db.account.count({
-        where: {
-          provider: { in: VERIFYING_PROVIDERS },
-          providerId: { not: null },
-          accountId: null,
-        },
-      }),
-      Promise.all([
-        db.member.count({ where: { role: { in: LEGACY_ROLES } } }),
-        db.invite.count({ where: { role: { in: LEGACY_ROLES } } }),
-      ]).then(([members, invites]) => members + invites),
-      db.$queryRaw<Count[]>`
+    db.account.count({ where: { provider: 'email' } }),
+    Promise.all([
+      db.member.count({ where: { role: { in: LEGACY_ROLES } } }),
+      db.invite.count({ where: { role: { in: LEGACY_ROLES } } }),
+    ]).then(([members, invites]) => members + invites),
+    db.$queryRaw<Count[]>`
         SELECT COUNT(*) AS count FROM members m
         JOIN organizations o ON o.id = m."organizationId"
         WHERE m."userId" = o."createdByUserId"
           AND m.role IN ('admin', 'org:admin')
       `.then(toNumber),
-    ]);
+  ]);
   return {
     names,
     verified,
-    duplicates,
     credentials,
-    oauthIds,
     roles,
     owners,
   };
@@ -104,33 +80,11 @@ function markIdpVerifiedEmails() {
   `;
 }
 
-function collapseDuplicateAccounts() {
-  return db.$executeRaw`
-    DELETE FROM accounts a
-    USING accounts b
-    WHERE a."providerId" IS NOT NULL
-      AND b."userId" = a."userId"
-      AND b.provider = a.provider
-      AND b."providerId" = a."providerId"
-      AND (b.email IS NULL, b."createdAt", b.id) < (a.email IS NULL, a."createdAt", a.id)
-  `;
-}
-
 function toCredentialAccounts() {
   return db.$executeRaw`
     UPDATE accounts
     SET provider = 'credential', "accountId" = "userId"
     WHERE provider = 'email'
-  `;
-}
-
-function copyOAuthAccountIds() {
-  return db.$executeRaw`
-    UPDATE accounts
-    SET "accountId" = "providerId"
-    WHERE provider = ANY(${VERIFYING_PROVIDERS})
-      AND "providerId" IS NOT NULL
-      AND "accountId" IS NULL
   `;
 }
 
@@ -168,41 +122,27 @@ export async function up() {
     printBoxMessage('🧪 Dry run: better-auth backfill', [
       `Users to get a name: ${pending.names}`,
       `Users to mark email verified: ${pending.verified}`,
-      `Duplicate accounts to remove: ${pending.duplicates}`,
       `Email accounts to turn into credential accounts: ${pending.credentials}`,
-      `Google/GitHub accounts to get an accountId: ${pending.oauthIds}`,
       `Members and invites with a legacy role name: ${pending.roles}`,
       `Creator memberships to make owner: ${pending.owners}`,
     ]);
     return;
   }
 
-  const [
-    names,
-    verified,
-    duplicates,
-    credentials,
-    oauthIds,
-    memberRoles,
-    inviteRoles,
-    owners,
-  ] = await db.$transaction([
-    backfillNames(),
-    markIdpVerifiedEmails(),
-    collapseDuplicateAccounts(),
-    toCredentialAccounts(),
-    copyOAuthAccountIds(),
-    renameMemberRoles(),
-    renameInviteRoles(),
-    promoteCreatorsToOwner(),
-  ]);
+  const [names, verified, credentials, memberRoles, inviteRoles, owners] =
+    await db.$transaction([
+      backfillNames(),
+      markIdpVerifiedEmails(),
+      toCredentialAccounts(),
+      renameMemberRoles(),
+      renameInviteRoles(),
+      promoteCreatorsToOwner(),
+    ]);
 
   printBoxMessage('✅ better-auth backfill', [
     `Users given a name: ${names}`,
     `Users marked email verified: ${verified}`,
-    `Duplicate accounts removed: ${duplicates}`,
     `Credential accounts: ${credentials}`,
-    `Google/GitHub accounts given an accountId: ${oauthIds}`,
     `Roles renamed: ${memberRoles} members, ${inviteRoles} invites`,
     `Creator memberships made owner: ${owners}`,
   ]);

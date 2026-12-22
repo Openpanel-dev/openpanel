@@ -59,7 +59,12 @@ beforeAll(async () => {
   await deps.db.dashboard.deleteMany({ where: { projectId: PROJECT_ID } });
   await deps.db.organization.upsert({
     where: { id: ORGANIZATION_ID },
-    create: { id: ORGANIZATION_ID, name: 'Duplicate org', timezone: 'UTC' },
+    create: {
+      id: ORGANIZATION_ID,
+      name: 'Duplicate org',
+      slug: ORGANIZATION_ID,
+      timezone: 'UTC',
+    },
     update: {},
   });
   await deps.db.project.upsert({

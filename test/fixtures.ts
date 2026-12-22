@@ -387,7 +387,7 @@ export async function setupPostgresFixtures(
   try {
     await db.organization.upsert({
       where: { id: orgId },
-      create: { id: orgId, name: 'Test Org', timezone: 'UTC' },
+      create: { id: orgId, name: 'Test Org', slug: orgId, timezone: 'UTC' },
       update: { timezone: 'UTC' },
     });
     await db.project.upsert({

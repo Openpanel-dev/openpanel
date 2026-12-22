@@ -45,12 +45,17 @@ export const authRouter = createTRPCRouter({
   ),
 
   /**
-   * Whether the dashboard should offer sign-up to this visitor. The same rule
-   * the sign-up itself is held to, so an invite that can register sees the form.
+   * Whether the dashboard should offer sign-up to this visitor. The address is
+   * not known yet; the sign-up itself also requires the invited one.
    */
   registrationAllowed: publicProcedure
     .input(zRegistrationAllowed)
-    .query(({ input, ctx }) => getIsRegistrationAllowed(ctx, input.inviteId)),
+    .query(({ input, ctx }) =>
+      getIsRegistrationAllowed(
+        ctx,
+        input.inviteId ? { inviteId: input.inviteId } : null
+      )
+    ),
 
   /** Ends either kind of session and clears both cookies. */
   signOut: publicProcedure.mutation(async ({ ctx }) => {

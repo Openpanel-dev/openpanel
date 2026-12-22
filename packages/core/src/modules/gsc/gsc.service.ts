@@ -13,7 +13,8 @@ import type { Logger } from '../../logger';
 import { TRPCNotFoundError } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
 import { TABLE_NAMES } from '../../shared/ch-tables';
-import { getAccessChecks, googleGscClient } from '../auth/auth.service';
+import { getAccessChecks } from '../auth/auth.service';
+import { googleGscClient } from './src/oauth';
 
 const BACKFILL_MONTHS = 6;
 const CHUNK_DAYS = 14;

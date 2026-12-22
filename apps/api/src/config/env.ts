@@ -420,7 +420,7 @@ const rawSchema = z.object({
   ),
   /** Signs better-auth's session cookie. Falls back to COOKIE_SECRET. */
   AUTH_SECRET: optionalString,
-  /** Set on the demo deployment only. `validateSessionToken` short-circuits on
+  /** Set on the demo deployment only. Session resolution short-circuits on
    *  it, and `enforceAccess` bans mutations for it. */
   DEMO_USER_ID: optionalString,
   /** The client ids whose requests log ip/UA. */

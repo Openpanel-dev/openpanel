@@ -48,7 +48,12 @@ beforeAll(async () => {
 
   await deps.db.organization.upsert({
     where: { id: ORGANIZATION_ID },
-    create: { id: ORGANIZATION_ID, name: 'Cohort org', timezone: 'UTC' },
+    create: {
+      id: ORGANIZATION_ID,
+      name: 'Cohort org',
+      slug: ORGANIZATION_ID,
+      timezone: 'UTC',
+    },
     update: {},
   });
   await deps.db.project.upsert({

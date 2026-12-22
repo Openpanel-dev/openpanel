@@ -49,11 +49,12 @@ export const TEST_REQUEST_ID = 'req_abcdefghijklmnopqrstu';
 
 const TEST_EPOCH = new Date('2026-09-03T00:00:00.000Z');
 
-/** A real `SessionValidationResult`, so an assertion on `ctx.session` types. */
+/** A real `Session`, so an assertion on `ctx.session` types. */
 export const TEST_SESSION: Session = {
   session: {
     id: 'sess_1',
-    token: null,
+    token: 'sess_1_token',
+    activeOrganizationId: null,
     userId: 'user_1',
     createdAt: TEST_EPOCH,
     updatedAt: TEST_EPOCH,
