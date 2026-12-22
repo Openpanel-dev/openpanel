@@ -74,13 +74,13 @@ export function getDatesFromRange(
 
   if (range === 'yesterday') {
     const startDate = DateTime.now()
-      .minus({ day: 1 })
       .setZone(timezone)
+      .minus({ day: 1 })
       .startOf('day')
       .toFormat('yyyy-MM-dd HH:mm:ss');
     const endDate = DateTime.now()
-      .minus({ day: 1 })
       .setZone(timezone)
+      .minus({ day: 1 })
       .endOf('day')
       .toFormat('yyyy-MM-dd HH:mm:ss');
     return {
@@ -91,8 +91,8 @@ export function getDatesFromRange(
 
   if (range === '7d') {
     const startDate = DateTime.now()
-      .minus({ day: 7 })
       .setZone(timezone)
+      .minus({ day: 7 })
       .startOf('day')
       .toFormat('yyyy-MM-dd HH:mm:ss');
     const endDate = DateTime.now()
@@ -109,8 +109,8 @@ export function getDatesFromRange(
 
   if (range === '3m') {
     const startDate = DateTime.now()
-      .minus({ month: 3 })
       .setZone(timezone)
+      .minus({ month: 3 })
       .startOf('day')
       .toFormat('yyyy-MM-dd HH:mm:ss');
     const endDate = DateTime.now()
@@ -127,8 +127,8 @@ export function getDatesFromRange(
 
   if (range === '6m') {
     const startDate = DateTime.now()
-      .minus({ month: 6 })
       .setZone(timezone)
+      .minus({ month: 6 })
       .startOf('day')
       .toFormat('yyyy-MM-dd HH:mm:ss');
     const endDate = DateTime.now()
@@ -145,8 +145,8 @@ export function getDatesFromRange(
 
   if (range === '12m') {
     const startDate = DateTime.now()
-      .minus({ month: 12 })
       .setZone(timezone)
+      .minus({ month: 12 })
       .startOf('month')
       .toFormat('yyyy-MM-dd HH:mm:ss');
     const endDate = DateTime.now()
@@ -180,8 +180,8 @@ export function getDatesFromRange(
 
   if (range === 'lastMonth') {
     const month = DateTime.now()
-      .minus({ month: 1 })
       .setZone(timezone)
+      .minus({ month: 1 })
       .startOf('month');
 
     const startDate = month.toFormat('yyyy-MM-dd HH:mm:ss');
@@ -214,7 +214,7 @@ export function getDatesFromRange(
   }
 
   if (range === 'lastYear') {
-    const year = DateTime.now().minus({ year: 1 }).setZone(timezone);
+    const year = DateTime.now().setZone(timezone).minus({ year: 1 });
     const startDate = year.startOf('year').toFormat('yyyy-MM-dd HH:mm:ss');
     const endDate = year.endOf('year').toFormat('yyyy-MM-dd HH:mm:ss');
 
@@ -226,8 +226,8 @@ export function getDatesFromRange(
 
   // range === '30d'
   const startDate = DateTime.now()
-    .minus({ day: 30 })
     .setZone(timezone)
+    .minus({ day: 30 })
     .startOf('day')
     .toFormat('yyyy-MM-dd HH:mm:ss');
   const endDate = DateTime.now()
