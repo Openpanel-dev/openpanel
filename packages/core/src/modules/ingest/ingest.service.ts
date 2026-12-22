@@ -355,6 +355,28 @@ async function buildContext(
   };
 }
 
+// A server-side `revenue` event is credited to its profile's live session, so
+// it keys on that session's device to stay in order with the device's events.
+async function serverPartitionGroup(
+  projectId: string,
+  payload: ITrackPayload,
+  buffers: IngestBuffers
+): Promise<string | undefined> {
+  if (!payload.profileId) {
+    return undefined;
+  }
+  if (payload.name === 'revenue') {
+    const live = await buffers.session.getExistingSession({
+      projectId,
+      profileId: String(payload.profileId),
+    });
+    if (live) {
+      return live.device_id;
+    }
+  }
+  return `${projectId}:${payload.profileId}`;
+}
+
 async function handleTrack(
   payload: ITrackPayload,
   context: TrackContext,
@@ -375,9 +397,7 @@ async function handleTrack(
     payload.properties
   );
   const groupId = uaInfo.isServer
-    ? payload.profileId
-      ? `${projectId}:${payload.profileId}`
-      : undefined
+    ? await serverPartitionGroup(projectId, payload, transport.buffers)
     : deviceId;
   const promises: Promise<unknown>[] = [];
 

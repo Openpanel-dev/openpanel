@@ -99,6 +99,12 @@ export interface IncomingEventSessions {
   ingest(
     payload: IServiceCreateEventPayload
   ): Promise<SessionIngestResult | null>;
+  addRevenue(options: {
+    projectId: string;
+    deviceId: string;
+    sessionId: string;
+    revenue: number;
+  }): Promise<void>;
 }
 
 export interface IncomingEventMetrics {
@@ -457,6 +463,21 @@ async function ingestIncomingEvent(
       longitude: session?.longitude ?? baseEvent.longitude,
       latitude: session?.latitude ?? baseEvent.latitude,
     };
+
+    // Server events skip `sessions.ingest()`, so credit the borrowed session.
+    if (
+      session &&
+      baseEvent.name === 'revenue' &&
+      baseEvent.revenue &&
+      !(await isEventExcludedByProjectFilter(payload, projectId, deps))
+    ) {
+      await deps.sessions.addRevenue({
+        projectId,
+        deviceId: session.device_id,
+        sessionId: session.id,
+        revenue: baseEvent.revenue,
+      });
+    }
 
     return createEventAndNotify(
       { ...(payload as IServiceEvent), id: eventId },

@@ -153,12 +153,15 @@ function makeDeps() {
   const enqueueSessionEnd = mock<IncomingEventDeps['enqueueSessionEnd']>(
     async () => undefined
   );
+  const addRevenue = mock<IncomingEventDeps['sessions']['addRevenue']>(
+    async () => undefined
+  );
   const addAiEvent = mock<IncomingEventDeps['aiEvents']['add']>(
     async () => undefined
   );
   const deps: IncomingEventDeps = {
     logger: noopLogger,
-    sessions: { getExistingSession, ingest },
+    sessions: { getExistingSession, ingest, addRevenue },
     createEvent,
     checkNotificationRulesForEvent: mock(async () => true),
     projects: {
@@ -178,6 +181,7 @@ function makeDeps() {
     createEvent,
     getExistingSession,
     ingest,
+    addRevenue,
     enqueueSessionEnd,
     addAiEvent,
   };
@@ -465,6 +469,56 @@ describe('incomingEvent', () => {
       city: 'Toronto',
       country: 'CA',
       referrer: 'https://google.com',
+    });
+  });
+
+  test('credits server-side revenue to the profile session it rides on', async () => {
+    const { deps, createEvent, ingest, getExistingSession, addRevenue } = ctx;
+    getExistingSession.mockResolvedValueOnce(
+      makeSession({
+        id: 'paying-session',
+        device_id: 'paying-device',
+        profile_id: 'profile-123',
+        exit_path: '/pricing',
+      })
+    );
+
+    await incomingEvent(
+      buildJobData({
+        id: 'revenue-event-1',
+        event: {
+          name: 'revenue',
+          timestamp: new Date().toISOString(),
+          properties: { __revenue: 1080 },
+          profileId: 'profile-123',
+          isTimestampFromThePast: false,
+        },
+        uaInfo: uaInfoServer,
+        deviceId: '',
+        sessionId: '',
+        headers: {
+          'user-agent': 'OpenPanel Server/1.0',
+          'openpanel-sdk-name': 'server',
+          'openpanel-sdk-version': '1.0.0',
+          'request-id': '123',
+        },
+      }),
+      deps
+    );
+
+    expect(ingest).not.toHaveBeenCalled();
+    expect(addRevenue).toHaveBeenCalledTimes(1);
+    expect(addRevenue.mock.calls[0]![0]).toEqual({
+      projectId: expect.any(String),
+      deviceId: 'paying-device',
+      sessionId: 'paying-session',
+      revenue: 1080,
+    });
+    expect(createdEvents(createEvent)[0]!).toMatchObject({
+      name: 'revenue',
+      revenue: 1080,
+      sessionId: 'paying-session',
+      path: '/pricing',
     });
   });
 
