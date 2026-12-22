@@ -34,6 +34,13 @@ import {
  */
 const COHORT_ACTIVITY_DEFAULT_RANGE = '3m';
 
+/**
+ * The lowest cap on an explicit `exportProfiles` limit. Lowering
+ * COHORT_MATERIALIZE_LIMIT below this must not shrink what a paging caller may
+ * ask for in one request.
+ */
+const EXPORT_PROFILES_LIMIT_FLOOR = 10_000;
+
 // Refused on save and preview, so the builder shows why instead of the refresh
 // job failing later or, worse, the cohort matching everyone.
 function requireSupportedDefinition(
@@ -365,11 +372,17 @@ export const cohortRouter = createTRPCRouter({
       })
     )
     .query(async ({ input, ctx }) => {
-      // A compute stores at most this many members, so defaulting to it returns
-      // the whole cohort. It depends on config, which the zod schema cannot see.
-      // A larger explicit limit is refused, not clamped: clamping would bring
-      // back a silently short file.
-      const maxLimit = cohortMaterializeLimit(ctx.config);
+      // With no limit the query has no LIMIT, so the file holds every stored
+      // member. COHORT_MATERIALIZE_LIMIT cannot bound that: it only caps what a
+      // compute stores, and a static cohort is never recomputed, so it keeps the
+      // members stored under a higher setting. An explicit limit is capped at the
+      // larger of that setting and the old fixed 10,000. A larger one is refused,
+      // not clamped: clamping would bring back a silently short file. The cap
+      // depends on config, which the zod schema cannot see.
+      const maxLimit = Math.max(
+        cohortMaterializeLimit(ctx.config),
+        EXPORT_PROFILES_LIMIT_FLOOR
+      );
       if (input.limit !== undefined && input.limit > maxLimit) {
         throw new TRPCBadRequestError(`limit must be at most ${maxLimit}`);
       }
@@ -395,7 +408,7 @@ export const cohortRouter = createTRPCRouter({
         input.cohortId,
         cohort.projectId,
         {
-          limit: input.limit ?? maxLimit,
+          limit: input.limit,
           offset: input.offset,
         }
       );
