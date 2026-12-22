@@ -716,7 +716,7 @@ export async function getCohortMembers(
     FROM ${sql.id(TABLE.cohortMembers)} FINAL
     WHERE project_id = ${sql.string(projectId)}
       AND cohort_id = ${sql.string(cohortId)}
-    ORDER BY matched_at DESC
+    ORDER BY matched_at DESC, profile_id ASC
     ${opts?.limit ? sql`LIMIT ${sql.uint64(opts.limit)}` : sql.empty}
     ${opts?.offset ? sql`OFFSET ${sql.uint64(opts.offset)}` : sql.empty}
   `;

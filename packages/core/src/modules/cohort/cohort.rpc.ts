@@ -15,6 +15,7 @@ import {
 } from './cohort.constants';
 import {
   assertCohortDefinitionSupported,
+  cohortMaterializeLimit,
   computeCohort,
   countCohort,
   deleteCohortMembership,
@@ -26,9 +27,6 @@ import {
   listCohortMemberProfiles,
   UnsupportedCohortFilterError,
 } from './cohort.service';
-
-const EXPORT_PROFILES_MAX_LIMIT = 10_000;
-const EXPORT_PROFILES_DEFAULT_LIMIT = 10_000;
 
 /**
  * Bounds the event scan behind `mostEvents` and `popularRoutes`. The cohort page
@@ -362,16 +360,20 @@ export const cohortRouter = createTRPCRouter({
     .input(
       z.object({
         cohortId: z.string(),
-        limit: z
-          .number()
-          .int()
-          .min(1)
-          .max(EXPORT_PROFILES_MAX_LIMIT)
-          .default(EXPORT_PROFILES_DEFAULT_LIMIT),
+        limit: z.number().int().min(1).optional(),
         offset: z.number().int().min(0).default(0),
       })
     )
     .query(async ({ input, ctx }) => {
+      // A compute stores at most this many members, so defaulting to it returns
+      // the whole cohort. It depends on config, which the zod schema cannot see.
+      // A larger explicit limit is refused, not clamped: clamping would bring
+      // back a silently short file.
+      const maxLimit = cohortMaterializeLimit(ctx.config);
+      if (input.limit !== undefined && input.limit > maxLimit) {
+        throw new TRPCBadRequestError(`limit must be at most ${maxLimit}`);
+      }
+
       const userId = ctx.session.userId;
       const db = ctx.db;
       const cohort = await db.cohort.findUnique({
@@ -393,7 +395,7 @@ export const cohortRouter = createTRPCRouter({
         input.cohortId,
         cohort.projectId,
         {
-          limit: input.limit,
+          limit: input.limit ?? maxLimit,
           offset: input.offset,
         }
       );
