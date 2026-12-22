@@ -1,3 +1,4 @@
+import { HOLD_PROPERTY_EXCLUDED_FIELDS } from '@openpanel/core/modules/report/report.constants';
 import { LockIcon, PlusIcon, XIcon } from 'lucide-react';
 import { changeHoldProperties } from '../reportSlice';
 import { PropertiesCombobox } from './PropertiesCombobox';
@@ -58,7 +59,7 @@ export function ReportHoldProperties() {
       <PropertiesCombobox
         categories={['event']}
         event={firstEvent?.type === 'event' ? firstEvent : undefined}
-        exclude={holdProperties}
+        exclude={[...HOLD_PROPERTY_EXCLUDED_FIELDS, ...holdProperties]}
         onSelect={(action) => {
           dispatch(changeHoldProperties([...holdProperties, action.value]));
         }}

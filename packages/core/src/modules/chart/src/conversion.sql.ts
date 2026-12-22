@@ -106,21 +106,28 @@ function groupJoin(needed: boolean, projectId: string): SqlFragment {
 }
 
 /**
- * With held properties, windowFunnel runs per (group, held values), so a step
- * pair only converts when both carry the same value. This folds those rows
- * back to one per group (and breakdown), keeping the best held value's
- * result and its bucket, so a group is counted once in `total_first`.
- * Columns are qualified because the aliases reuse their names.
+ * Folds the per-(group, held values) rows back to one per group and breakdown,
+ * so `total_first` counts a group once. Ties go to the chain that started
+ * first. Columns are qualified because the aliases reuse their names.
  */
 function collapseHeldRows(
   groupKey: SqlFragment,
   breakdownAliases: SqlFragment[],
+  holdCount: number,
   funnelRows: SqlFragment
 ): SqlFragment {
   const keys = [groupKey, ...breakdownAliases];
+  const heldValues = Array.from({ length: holdCount }, (_, index) =>
+    compiledText(`held.h_${index}`)
+  );
+  const rank = sql`(${sql.join([
+    sql`held.steps`,
+    sql`-toUnixTimestamp64Milli(held.started_at)`,
+    ...heldValues,
+  ])})`;
   return sql`SELECT
           ${sql.join(keys)},
-          argMax(held.event_day, held.steps) AS event_day,
+          argMax(held.event_day, ${rank}) AS event_day,
           max(held.steps) AS steps
         FROM ${funnelRows} AS held
         GROUP BY ${sql.join(keys)}`;
@@ -171,10 +178,15 @@ export function conversionQuery(input: ConversionQueryInput): SqlFragment {
     sql`round(100.0 * ${converted} / uniqExact(${groupKey}), ${sql.uint64(CONVERSION_RATE_DECIMALS)}) AS conversion_rate_percentage`,
   ]);
 
+  const innerSelects = [
+    ...breakdownSelects,
+    ...holdExpressions.map(
+      (expression, index) => sql`${expression} AS ${compiledText(`h_${index}`)}`
+    ),
+    ...(holdExpressions.length > 0 ? [sql`min(created_at) AS started_at`] : []),
+  ];
   const innerBreakdownSelects =
-    breakdownSelects.length > 0
-      ? sql`${sql.join(breakdownSelects)},`
-      : sql.empty;
+    innerSelects.length > 0 ? sql`${sql.join(innerSelects)},` : sql.empty;
   const innerGroupBy = [...breakdownExpressions, ...holdExpressions];
   const innerBreakdownGroupBy =
     innerGroupBy.length > 0 ? sql`, ${sql.join(innerGroupBy)}` : sql.empty;
@@ -199,6 +211,6 @@ export function conversionQuery(input: ConversionQueryInput): SqlFragment {
         GROUP BY ${groupKey}${innerBreakdownGroupBy})`;
 
   return sql`SELECT ${outerSelect} FROM (
-        ${holdExpressions.length > 0 ? collapseHeldRows(groupKey, breakdownAliases, funnelRows) : funnelRows}
+        ${holdExpressions.length > 0 ? collapseHeldRows(groupKey, breakdownAliases, holdExpressions.length, funnelRows) : funnelRows}
       ) WHERE steps > 0 GROUP BY ${sql.join(outerKeys)} ORDER BY ${sql.join(outerKeys.map((key) => sql`${key} ASC`))}`;
 }

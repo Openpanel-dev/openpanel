@@ -909,6 +909,16 @@ export type ITimeToConvertAggregation = z.infer<
   typeof zTimeToConvertAggregation
 >;
 
+/** Fields that differ on every event, or are not event values: a hold on them never chains. */
+export const HOLD_PROPERTY_EXCLUDED_FIELDS = [
+  'id',
+  'name',
+  'created_at',
+  'duration',
+  'revenue',
+  'has_profile',
+];
+
 // Conversion reports share the funnel options (group, window) and add a y-axis scale.
 export const zFunnelOptions = z.object({
   type: z.literal('funnel'),

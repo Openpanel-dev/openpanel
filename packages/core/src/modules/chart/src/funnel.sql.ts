@@ -406,15 +406,10 @@ function profileJoinFilters(eventSeries: IChartEvent[]): IChartEventFilter[] {
 }
 
 /**
- * With held properties, windowFunnel runs once per (group, held values), so a
- * user who viewed in one country and bought in another never chains the two.
- * This folds those rows back into one per group: the deepest level any single
- * held value reached, with the breakdowns, profile and step times of that same row. A
- * user is still counted once, and step 1 is unchanged.
- *
- * Columns are qualified with the CTE name because the aliases reuse them: an
- * unqualified `level` inside argMax would resolve to `max(level)` and nest
- * aggregates.
+ * Folds the per-(group, held values) rows back to one per group: the deepest
+ * level, with breakdowns and step times from that row, ties going to the chain
+ * that started first. Columns are qualified because the aliases reuse their
+ * names, and an unqualified `level` would nest aggregates.
  */
 function collapseHeldFunnel(
   input: FunnelBaseInput,
@@ -422,13 +417,22 @@ function collapseHeldFunnel(
   groupedBreakdownKeys: SqlFragment[]
 ): SqlFragment {
   const column = (name: string) => compiledText(`${HELD_FUNNEL_ALIAS}.${name}`);
+  const heldValues = (input.holdProperties ?? []).map((_, index) =>
+    column(`h_${index}`)
+  );
+  const rank = sql`(${sql.join([
+    column('level'),
+    sql`-toUnixTimestamp64Milli(${column('started_at')})`,
+    ...heldValues,
+  ])})`;
   const selects: SqlFragment[] = [
     primaryKey,
     sql`max(${column('level')}) AS level`,
   ];
   if (input.group === 'session_id') {
+    // The session's latest identity, as without a hold.
     selects.push(
-      sql`argMax(${column('profile_id')}, ${column('level')}) AS profile_id`
+      sql`argMax(${column('profile_id')}, ${column('ended_at')}) AS profile_id`
     );
   }
   input.breakdowns.forEach((breakdown, index) => {
@@ -436,13 +440,13 @@ function collapseHeldFunnel(
     selects.push(
       breakdown.name.startsWith('group.')
         ? alias
-        : sql`argMax(${column(`b_${index}`)}, ${column('level')}) AS ${alias}`
+        : sql`argMax(${column(`b_${index}`)}, ${rank}) AS ${alias}`
     );
   });
   // Time to convert reads the step times of the same row the level came from.
   if (input.withStepTimes) {
     selects.push(
-      sql`argMax(${column(STEP_TIMES_ALIAS)}, ${column('level')}) AS ${compiledText(STEP_TIMES_ALIAS)}`
+      sql`argMax(${column(STEP_TIMES_ALIAS)}, ${rank}) AS ${compiledText(STEP_TIMES_ALIAS)}`
     );
   }
   return sql`SELECT ${sql.join(selects)} FROM ${compiledText(HELD_FUNNEL_ALIAS)} GROUP BY ${sql.join([primaryKey, ...groupedBreakdownKeys])}`;
@@ -513,6 +517,15 @@ export function funnelBase(input: FunnelBaseInput): FunnelBase {
     holdPropertyExpression(name, EVENTS_ALIAS)
   );
   const groupByKeys = [primaryKey, ...groupedBreakdownKeys, ...holdKeys];
+  if (holdKeys.length > 0) {
+    cteSelects.push(
+      ...holdKeys.map(
+        (key, index) => sql`${key} AS ${compiledText(`h_${index}`)}`
+      ),
+      sql`min(created_at) AS started_at`,
+      sql`max(created_at) AS ended_at`
+    );
+  }
 
   const dateRange = sql`created_at BETWEEN toDateTime(${sql.string(input.startDate)}) AND toDateTime(${sql.string(input.endDate)})`;
   const eventNames = eventSeries.flatMap(eventNamesOf);

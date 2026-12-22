@@ -18,6 +18,8 @@ import { getFunnel, getFunnelProfileIds } from './funnel.service';
  *   u3    view X, view Y, add Y, buy X     3         2 (Y: view, add)
  *   u4    view X, add X                    2         2
  *   u5    view X                           1         1
+ *   u6    view X, view Y                   1         1 (tied, breaks down as X)
+ *   u7    view X, view Y                   1         1 (identified on the second)
  */
 const PROJECT_ID = 'test-funnel-hold-properties';
 const START = '2024-03-04 00:00:00';
@@ -25,7 +27,7 @@ const END = '2024-03-04 23:59:59';
 const STEPS = ['view', 'add', 'buy'] as const;
 
 type Step = (typeof STEPS)[number];
-const JOURNEYS: Record<string, [Step, string][]> = {
+const JOURNEYS: Record<string, [Step, string, string?][]> = {
   u1: [
     ['view', 'X'],
     ['add', 'X'],
@@ -47,17 +49,25 @@ const JOURNEYS: Record<string, [Step, string][]> = {
     ['add', 'X'],
   ],
   u5: [['view', 'X']],
+  u6: [
+    ['view', 'X'],
+    ['view', 'Y'],
+  ],
+  u7: [
+    ['view', 'X', 'device-u7'],
+    ['view', 'Y'],
+  ],
 };
 
 function buildEvents() {
   return Object.entries(JOURNEYS).flatMap(([user, journey]) =>
-    journey.map(([step, sku], index) =>
+    journey.map(([step, sku, profileId], index) =>
       buildEvent(
         new Date(),
         PROJECT_ID,
         crypto.randomUUID(),
         step,
-        `profile-${user}`,
+        profileId ?? `profile-${user}`,
         `session-${user}`,
         0,
         0,
@@ -170,23 +180,29 @@ describe('funnel and conversion holding a property constant', () => {
   });
 
   it('chains any values without a hold', async () => {
-    expect(await stepCounts(undefined)).toEqual({ all: [5, 4, 3] });
+    expect(await stepCounts(undefined)).toEqual({ all: [7, 4, 3] });
   });
 
   it('only chains steps that share the held value, counting each user once', async () => {
-    expect(await stepCounts(['properties.sku'])).toEqual({ all: [5, 3, 1] });
+    expect(await stepCounts(['properties.sku'])).toEqual({ all: [7, 3, 1] });
   });
 
   it('ignores holds on fields that are not event-level', async () => {
     expect(await stepCounts(['profile.email', 'nope'])).toEqual({
-      all: [5, 4, 3],
+      all: [7, 4, 3],
     });
+  });
+
+  it('ignores holds on per-event values', async () => {
+    expect(
+      await stepCounts(['name', 'created_at', 'revenue', 'has_profile'])
+    ).toEqual({ all: [7, 4, 3] });
   });
 
   it('reads a breakdown from the held value that got furthest', async () => {
     expect(
       await stepCounts(['properties.sku'], [{ name: 'properties.sku' }])
-    ).toEqual({ X: [4, 2, 1], Y: [1, 1, 0] });
+    ).toEqual({ X: [6, 2, 1], Y: [1, 1, 0] });
   });
 
   it('keeps time to convert when a property is held', async () => {
@@ -200,10 +216,49 @@ describe('funnel and conversion holding a property constant', () => {
     expect(
       result[0]?.steps.map((step) => [step.count, step.timeToConvert])
     ).toEqual([
-      [5, null],
+      [7, null],
       [3, 60],
       [1, 60],
     ]);
+  });
+
+  it('breaks a tie on level by the chain that started first', async () => {
+    const ids = await getFunnelProfileIds(deps, {
+      projectId: PROJECT_ID,
+      startDate: START,
+      endDate: END,
+      timezone: 'UTC',
+      series: reportInput(STEPS, undefined).series,
+      funnelWindow: 24,
+      funnelGroup: 'session_id',
+      holdProperties: ['properties.sku'],
+      breakdowns: [{ name: 'properties.sku' }],
+      breakdownValues: ['Y'],
+      targetLevel: 1,
+      showDropoffs: false,
+      limit: 100,
+    });
+    expect(ids).toEqual(['profile-u3']);
+  });
+
+  it('lists a session under its latest identity', async () => {
+    const ids = await getFunnelProfileIds(deps, {
+      projectId: PROJECT_ID,
+      startDate: START,
+      endDate: END,
+      timezone: 'UTC',
+      series: reportInput(STEPS, undefined).series,
+      funnelWindow: 24,
+      funnelGroup: 'session_id',
+      holdProperties: ['properties.sku'],
+      breakdowns: [],
+      breakdownValues: [],
+      targetLevel: 1,
+      showDropoffs: false,
+      limit: 100,
+    });
+    expect(ids).toContain('profile-u7');
+    expect(ids).not.toContain('device-u7');
   });
 
   it('lists the same users as the chart', async () => {
@@ -226,11 +281,11 @@ describe('funnel and conversion holding a property constant', () => {
 
   it('converts only on a matching value and keeps the total distinct', async () => {
     expect(await conversionTotals(undefined)).toEqual({
-      total: 5,
+      total: 7,
       conversions: 3,
     });
     expect(await conversionTotals(['properties.sku'])).toEqual({
-      total: 5,
+      total: 7,
       conversions: 2,
     });
   });

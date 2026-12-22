@@ -8,7 +8,10 @@
 // `sql.id` cannot express and which goes through `compiled.ts`.
 
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
-import type { IChartBreakdown } from '../../report/report.constants';
+import {
+  HOLD_PROPERTY_EXCLUDED_FIELDS,
+  type IChartBreakdown,
+} from '../../report/report.constants';
 import { PROFILE_SELECT_COLUMNS } from '../chart.constants';
 import { compiledText } from './compiled';
 
@@ -175,6 +178,9 @@ export function isKnownEventField(name: string): boolean {
 export function knownHoldProperties(names: string[] = []): string[] {
   return Array.from(new Set(names)).filter((name) => {
     const property = normalizeEventField(name);
+    if (HOLD_PROPERTY_EXCLUDED_FIELDS.includes(property)) {
+      return false;
+    }
     if (property.startsWith('properties.')) {
       return !(property.includes('*') || isWildcardPropertyKey(property));
     }
