@@ -682,6 +682,79 @@ describe('durability before commit', () => {
   });
 });
 
+describe('a rebalance interrupts the batch', () => {
+  // Sixteen messages on one key reach the heartbeat while a second key is
+  // still inside its first handler.
+  const SLOW_OFFSET = '16';
+  const interruptedBatch = () =>
+    makeBatch([
+      ...Array.from({ length: 16 }, (_, offset) => message(offset, 'fast')),
+      message(16, 'slow'),
+      message(17, 'slow'),
+    ]);
+
+  function slowHandler() {
+    const { promise: slow, resolve: releaseSlow } =
+      Promise.withResolvers<void>();
+    const handled: string[] = [];
+    const handleEvent = mock<EventsBatchHandlerDeps['handleEvent']>(
+      async (_payload, meta) => {
+        if (meta.offset === SLOW_OFFSET) {
+          await slow;
+        }
+        handled.push(meta.offset);
+      }
+    );
+    return { handleEvent, handled, releaseSlow };
+  }
+
+  test('waits for running handlers and the durability gate before rethrowing', async () => {
+    const { handleEvent, handled, releaseSlow } = slowHandler();
+    const { deps, flushBufferedEvents } = makeDeps({ handleEvent });
+    const handler = createEventsBatchHandler(deps);
+    const { payload, heartbeat } = interruptedBatch();
+    const rebalance = new Error('The group is rebalancing');
+    heartbeat.mockImplementation(() => Promise.reject(rebalance));
+
+    let settled = false;
+    const outcome = handler.eachBatch(payload).then(
+      () => 'returned',
+      (error: unknown) => {
+        settled = true;
+        return error;
+      }
+    );
+    await Bun.sleep(0);
+
+    expect(heartbeat).toHaveBeenCalled();
+    expect(settled).toBe(false);
+    expect(flushBufferedEvents).not.toHaveBeenCalled();
+
+    releaseSlow();
+
+    expect(await outcome).toBe(rebalance);
+    expect(handled).toContain(SLOW_OFFSET);
+    expect(handled).not.toContain('17');
+    expect(flushBufferedEvents).toHaveBeenCalledTimes(1);
+  });
+
+  test('leaves the batch for redelivery', async () => {
+    const { handleEvent, releaseSlow } = slowHandler();
+    const { deps } = makeDeps({ handleEvent });
+    const handler = createEventsBatchHandler(deps);
+    const { payload, heartbeat, resolveOffset } = interruptedBatch();
+    heartbeat.mockImplementation(() =>
+      Promise.reject(new Error('The group is rebalancing'))
+    );
+
+    const outcome = handler.eachBatch(payload);
+    releaseSlow();
+
+    await expect(outcome).rejects.toThrow('The group is rebalancing');
+    expect(resolvedOffsets(resolveOffset)).toEqual([]);
+  });
+});
+
 /**
  * End to end: the consumer wired to the REAL capped-list recorder
  * (`@openpanel/redis`'s `createDeadLetterRecorder`) instead of a mock, against
