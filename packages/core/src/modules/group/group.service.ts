@@ -1,7 +1,7 @@
 // Every query is a `sql` fragment (src/sql.ts). The one write
 // (`writeGroupToCh`) goes through `deps.ch.insert`.
 
-import { toDots } from '@openpanel/shared';
+import { toDots, withoutReservedPropertyKeys } from '@openpanel/shared';
 import { chQuery } from '../../ch-query';
 import { TRPCBadRequestError } from '../../rpc/errors';
 import type { ServiceDeps, Services } from '../../services';
@@ -66,7 +66,7 @@ function transformGroup(row: IClickhouseGroup): IServiceGroup {
     projectId: row.project_id,
     type: row.type,
     name: row.name,
-    properties: row.properties,
+    properties: withoutReservedPropertyKeys(row.properties),
     createdAt: new Date(row.created_at),
     updatedAt: new Date(Number(row.version)),
   };

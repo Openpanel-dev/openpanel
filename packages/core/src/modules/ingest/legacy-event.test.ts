@@ -165,6 +165,27 @@ describe('ingestLegacyEvent', () => {
     expect(JSON.stringify(event)).not.toContain('sec_from_body');
   });
 
+  it('drops reserved property keys and keeps the event', async () => {
+    await ingestLegacyEvent(
+      {
+        ...makeRequest(),
+        body: legacyBody({
+          properties: JSON.parse(
+            '{"foo":"bar","constructor":"x","__proto__":{"x":"y"},"a.prototype.b":"x","nested":{"kept":"x","prototype":"x"}}'
+          ),
+        }),
+      },
+      { buffers, produceIncomingEvent, deps: transportDeps }
+    );
+
+    const { properties } = produced[0]!.payload.event;
+    expect(properties).toMatchObject({ foo: 'bar', nested: { kept: 'x' } });
+    expect(Object.keys(properties ?? {})).not.toContain('constructor');
+    expect(Object.keys(properties ?? {})).not.toContain('__proto__');
+    expect(Object.keys(properties ?? {})).not.toContain('a.prototype.b');
+    expect(Object.keys(properties?.nested ?? {})).toEqual(['kept']);
+  });
+
   it('mints the event id at the producer, like /track', async () => {
     await ingestLegacyEvent(makeRequest(), {
       buffers,

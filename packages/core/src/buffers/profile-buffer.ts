@@ -1,6 +1,10 @@
 import { sql } from '@openpanel/db/src/clickhouse/sql';
 import { getRedisCache, type Redis } from '@openpanel/redis';
-import { deepMergeObjects, getSafeJson } from '@openpanel/shared';
+import {
+  deepMergeObjects,
+  getSafeJson,
+  withoutReservedPropertyKeys,
+} from '@openpanel/shared';
 import { omit, uniq } from 'ramda';
 import type { IClickhouseProfile } from '../modules/profile/profile.service';
 import { convertClickhouseDateToJs } from '../shared/ch-dates';
@@ -45,6 +49,15 @@ const DEFAULT_TTL_IN_SECONDS = 60 * 60;
 const DEFAULT_FETCH_CHUNK_SIZE = 50;
 // Matches the two lookups (identified, anonymous) that used to run side by side.
 const FETCH_CONCURRENCY = 2;
+
+function withoutReservedProfileKeys(
+  profile: IClickhouseProfile
+): IClickhouseProfile {
+  const properties = withoutReservedPropertyKeys(profile.properties);
+  return properties === profile.properties
+    ? profile
+    : { ...profile, properties };
+}
 
 export class ProfileBuffer extends BaseBuffer {
   private readonly batchSize =
@@ -159,11 +172,15 @@ export class ProfileBuffer extends BaseBuffer {
 
   private mergeProfiles(
     existing: IClickhouseProfile | null,
-    incoming: IClickhouseProfile
+    queued: IClickhouseProfile
   ): IClickhouseProfile {
+    // Both sides, since either can predate reserved keys being dropped: a
+    // stored row, or a profile queued in Redis by an older producer.
+    const incoming = withoutReservedProfileKeys(queued);
     if (!existing) {
       return incoming;
     }
+    const stored = withoutReservedProfileKeys(existing);
 
     let profile = incoming;
     if (
@@ -196,7 +213,7 @@ export class ProfileBuffer extends BaseBuffer {
       // `created_at` is preserved (existing wins → first seen stays put).
       // `last_seen_at` flows through from incoming so the RMT version advances.
       // `groups` get unioned below.
-      ...deepMergeObjects(existing, omit(['created_at', 'groups'], profile)),
+      ...deepMergeObjects(stored, omit(['created_at', 'groups'], profile)),
       groups: uniq([...(existing.groups ?? []), ...(incoming.groups ?? [])]),
     };
   }

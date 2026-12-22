@@ -535,3 +535,113 @@ describe('geolocation opt-out with attached identification', () => {
     );
   });
 });
+
+describe('ingestTrack — reserved property keys', () => {
+  // JSON.parse, as the request body is, so `__proto__` stays an own key.
+  const PROPERTIES_WITH_RESERVED_KEYS = JSON.parse(`{
+    "__deviceId": "${DEVICE_ID}",
+    "kept": "x",
+    "constructor": "{\\"prototype\\":{\\"x\\":\\"y\\"}}",
+    "prototype": "x",
+    "__proto__": { "x": "y" },
+    "constructor.prototype.x": "y",
+    "a.__proto__.x": "y",
+    "nested": { "kept": "x", "constructor": { "prototype": "x" } },
+    "list": [{ "kept": "x", "__proto__": "x" }]
+  }`);
+  const KEPT = {
+    kept: 'x',
+    nested: { kept: 'x' },
+    list: [{ kept: 'x' }],
+  };
+
+  beforeEach(() => {
+    identifyProfile.mockClear();
+  });
+
+  it('drops them from a tracked event at every depth and keeps the event', async () => {
+    const produce = mock(async () => undefined);
+
+    const outcome = await ingestTrack(
+      request({
+        type: 'track',
+        payload: {
+          name: 'page_view',
+          properties: PROPERTIES_WITH_RESERVED_KEYS,
+        },
+      } as ITrackHandlerPayload),
+      transport(produce)
+    );
+
+    expect(outcome.status).toBe('ok');
+    const [queueData] = produce.mock.calls[0] as unknown as [
+      { event: { properties: Record<string, unknown> } },
+    ];
+    expect(queueData.event.properties).toMatchObject(KEPT);
+    const keys = Object.keys(queueData.event.properties);
+    expect(keys).not.toContain('constructor');
+    expect(keys).not.toContain('prototype');
+    expect(keys).not.toContain('__proto__');
+    expect(keys).not.toContain('constructor.prototype.x');
+    expect(keys).not.toContain('a.__proto__.x');
+  });
+
+  it('drops them from an identify', async () => {
+    await ingestTrack(
+      request({
+        type: 'identify',
+        payload: {
+          profileId: 'user-1',
+          properties: PROPERTIES_WITH_RESERVED_KEYS,
+        },
+      } as ITrackHandlerPayload),
+      transport(mock(async () => undefined))
+    );
+
+    const [, , payload] = identifyProfile.mock.calls[0] as unknown as [
+      unknown,
+      unknown,
+      { properties: Record<string, unknown> },
+    ];
+    expect(payload.properties).toEqual({
+      __deviceId: DEVICE_ID,
+      ...KEPT,
+    });
+  });
+
+  it('drops them from a group', async () => {
+    const groupTransport = transport(mock(async () => undefined));
+
+    await ingestTrack(
+      request({
+        type: 'group',
+        payload: {
+          id: 'org-1',
+          type: 'company',
+          name: 'Org',
+          properties: PROPERTIES_WITH_RESERVED_KEYS,
+        },
+      } as ITrackHandlerPayload),
+      groupTransport
+    );
+
+    const add = groupTransport.buffers.group.add as ReturnType<typeof mock>;
+    const [group] = add.mock.calls[0] as unknown as [
+      { properties: Record<string, unknown> },
+    ];
+    expect(group.properties).toEqual({ __deviceId: DEVICE_ID, ...KEPT });
+  });
+
+  it('refuses an increment or decrement of a reserved property path', async () => {
+    for (const type of ['increment', 'decrement'] as const) {
+      const outcome = await ingestTrack(
+        request({
+          type,
+          payload: { profileId: 'user-1', property: 'a.constructor.b' },
+        } as ITrackHandlerPayload),
+        transport(mock(async () => undefined))
+      );
+      expect(outcome).toEqual({ status: 'profile-property-reserved' });
+    }
+  });
+});

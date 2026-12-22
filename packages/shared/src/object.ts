@@ -20,6 +20,100 @@ function removeInvalidSurrogates(value: string): string {
   return value.replace(LONE_SURROGATE_REGEX, '');
 }
 
+// Keys superjson refuses to serialize: one stored property named like this
+// fails every tRPC response that carries it, so they are never stored or
+// returned. A dotted key is checked per segment, since `toObject` splits it.
+export const RESERVED_PROPERTY_KEYS = [
+  '__proto__',
+  'constructor',
+  'prototype',
+] as const;
+const PROPERTY_PATH_SEPARATOR = '.';
+// One regex rather than a split per key: this runs on every key of every
+// event flattened at ingest and every row read back.
+const RESERVED_PROPERTY_SEGMENT = new RegExp(
+  `(?:^|\\.)(?:${RESERVED_PROPERTY_KEYS.join('|')})(?:\\.|$)`
+);
+
+export function isReservedPropertyKey(key: string): boolean {
+  return RESERVED_PROPERTY_SEGMENT.test(key);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+// Far deeper than any real property, and well inside the call stack: a body
+// nested deeper than this is cut there rather than walked to a stack overflow.
+export const MAX_PROPERTY_DEPTH = 100;
+const DROPPED = Symbol('dropped');
+
+function cleanArray(value: unknown[], depth: number): unknown[] {
+  let copy: unknown[] | undefined;
+  for (const [index, item] of value.entries()) {
+    const clean = cleanValue(item, depth);
+    if (clean !== item && !copy) {
+      copy = value.slice(0, index);
+    }
+    if (copy) {
+      // A hole rather than a removal, so later items keep their index.
+      copy.push(clean === DROPPED ? undefined : clean);
+    }
+  }
+  return copy ?? value;
+}
+
+function cleanObject(
+  value: Record<string, unknown>,
+  depth: number
+): Record<string, unknown> {
+  const keys = Object.keys(value);
+  let copy: Record<string, unknown> | undefined;
+  for (const [index, key] of keys.entries()) {
+    const child = value[key];
+    const clean = isReservedPropertyKey(key)
+      ? DROPPED
+      : cleanValue(child, depth);
+    if (clean !== child && !copy) {
+      copy = {};
+      for (const earlierKey of keys.slice(0, index)) {
+        copy[earlierKey] = value[earlierKey];
+      }
+    }
+    if (copy && clean !== DROPPED) {
+      copy[key] = clean;
+    }
+  }
+  return copy ?? value;
+}
+
+function cleanValue(value: unknown, depth: number): unknown {
+  const isArray = Array.isArray(value);
+  if (!(isArray || isPlainObject(value))) {
+    return value;
+  }
+  if (depth >= MAX_PROPERTY_DEPTH) {
+    return DROPPED;
+  }
+  return isArray
+    ? cleanArray(value, depth + 1)
+    : cleanObject(value as Record<string, unknown>, depth + 1);
+}
+
+/**
+ * `value` without reserved keys at any depth, arrays included, and cut at
+ * `MAX_PROPERTY_DEPTH`. Copies only the objects on the way to a dropped key;
+ * a clean value comes back as is, so `!==` tells whether anything was dropped.
+ */
+export function withoutReservedPropertyKeys<T>(value: T): T {
+  const clean = cleanValue(value, 0);
+  return (clean === DROPPED ? undefined : clean) as T;
+}
+
 const OPEN_BRACE = '{'.charCodeAt(0);
 const CLOSE_BRACE = '}'.charCodeAt(0);
 const OPEN_BRACKET = '['.charCodeAt(0);
@@ -116,7 +210,7 @@ export function toDots(
     }
     let seen = 0;
     for (const childKey in value) {
-      if (!Object.hasOwn(value, childKey)) {
+      if (!Object.hasOwn(value, childKey) || isReservedPropertyKey(childKey)) {
         continue;
       }
       if (seen >= maxEntries || count >= TO_DOTS_MAX_KEYS) {
@@ -139,23 +233,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Own-property write, so a `__proto__` segment is a key rather than the prototype setter. */
-function setOwn(target: Record<string, unknown>, key: string, value: unknown) {
-  Object.defineProperty(target, key, {
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  });
-}
-
 /** The inverse of `toDots`: one mutable walk per key, where an immutable `assocPath` per key copied the growing result each time. */
 export function toObject(
   obj: Record<string, string | undefined>
 ): Record<string, unknown> {
   const result: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
-    const segments = key.split('.');
+    if (isReservedPropertyKey(key)) {
+      continue;
+    }
+    const segments = key.split(PROPERTY_PATH_SEPARATOR);
     const leaf = segments.pop();
     if (leaf === undefined) {
       continue;
@@ -168,10 +255,10 @@ export function toObject(
         continue;
       }
       const next: Record<string, unknown> = {};
-      setOwn(node, segment, next);
+      node[segment] = next;
       node = next;
     }
-    setOwn(node, leaf, value);
+    node[leaf] = value;
   }
   return result;
 }

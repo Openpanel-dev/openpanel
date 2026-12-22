@@ -1,7 +1,11 @@
 // Nothing here throws for a caller error: each transport owns its own status
 // codes and bodies, so the pipeline returns a `TrackOutcome` instead.
 
-import { generateId } from '@openpanel/shared';
+import {
+  generateId,
+  isReservedPropertyKey,
+  withoutReservedPropertyKeys,
+} from '@openpanel/shared';
 import { parseUserAgent } from '@openpanel/shared/server';
 import { assocPath, pathOr, pick } from 'ramda';
 import { v4 as uuid } from 'uuid';
@@ -259,7 +263,8 @@ export type TrackOutcome =
   | { status: 'missing-project-id' }
   | { status: 'replay-missing-session-id' }
   | { status: 'profile-not-found' }
-  | { status: 'profile-property-not-a-number' };
+  | { status: 'profile-property-not-a-number' }
+  | { status: 'profile-property-reserved' };
 
 async function buildContext(
   deps: IngestScope,
@@ -467,6 +472,9 @@ async function adjustProfileProperty(
   direction: 1 | -1
 ): Promise<TrackOutcome | null> {
   const { profileId, property, value } = payload;
+  if (isReservedPropertyKey(property)) {
+    return { status: 'profile-property-reserved' };
+  }
   const profile = await getProfileById(deps, String(profileId), projectId);
   if (!profile) {
     return { status: 'profile-not-found' };
@@ -555,12 +563,37 @@ async function handleAssignGroup(
   });
 }
 
+/**
+ * Reserved keys are dropped rather than refused: properties carry page context
+ * the sender does not choose (`__query` is the page URL's), and the key is
+ * unusable anyway. Only `properties`: AI content is captured verbatim.
+ */
+function withoutReservedProperties<Payload>(payload: Payload): Payload {
+  if (typeof payload !== 'object' || payload === null) {
+    return payload;
+  }
+  if (!('properties' in payload)) {
+    return payload;
+  }
+  const properties = withoutReservedPropertyKeys(payload.properties);
+  return properties === payload.properties
+    ? payload
+    : { ...payload, properties };
+}
+
 /** `POST /track`. An unknown type still resolves geo/device before it is
  *  refused. */
 export async function ingestTrack(
-  request: TrackRequest,
+  incoming: TrackRequest,
   transport: IngestTransport
 ): Promise<TrackOutcome> {
+  const request: TrackRequest = {
+    ...incoming,
+    body: {
+      ...incoming.body,
+      payload: withoutReservedProperties(incoming.body.payload),
+    } as ITrackHandlerPayload,
+  };
   const body = request.body;
 
   if (body.type === 'alias') {
@@ -727,7 +760,7 @@ function legacyProfileId(raw: unknown): string | undefined {
 }
 
 export async function ingestLegacyEvent(
-  request: {
+  incoming: {
     projectId: string | null | undefined;
     clientIp: string;
     headers: IngestHeaders;
@@ -738,6 +771,10 @@ export async function ingestLegacyEvent(
   },
   transport: IngestTransport
 ): Promise<LegacyEventOutcome> {
+  const request = {
+    ...incoming,
+    body: incoming.body && withoutReservedProperties(incoming.body),
+  };
   const { projectId } = request;
   if (!projectId) {
     return { status: 'missing-project-id' };

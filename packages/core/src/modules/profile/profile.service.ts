@@ -1,4 +1,10 @@
-import { round, strip, toObject } from '@openpanel/shared';
+import {
+  isReservedPropertyKey,
+  round,
+  strip,
+  toObject,
+  withoutReservedPropertyKeys,
+} from '@openpanel/shared';
 import { assocPath, flatten, map, pathOr, pipe, prop, sort, uniq } from 'ramda';
 import { cacheablePerDeps } from '../../cacheable-per-deps';
 import { chQuery } from '../../ch-query';
@@ -353,7 +359,11 @@ export async function upsertProfile(
     last_name: lastName || '',
     email: email || '',
     avatar: avatar || '',
-    properties: strip((properties as Record<string, string | undefined>) || {}),
+    properties: strip(
+      withoutReservedPropertyKeys(
+        (properties as Record<string, string | undefined>) || {}
+      )
+    ),
     project_id: projectId,
     // First-seen value for brand-new profiles; the buffer's mergeProfiles
     // omits `created_at` from incoming, so an existing profile keeps its own.
@@ -718,7 +728,8 @@ export async function identifyProfile(
 export type AdjustProfilePropertyResult =
   | { status: 'ok'; profileId: string }
   | { status: 'not-found' }
-  | { status: 'not-a-number' };
+  | { status: 'not-a-number' }
+  | { status: 'reserved-property' };
 
 /** `POST /profile/increment|decrement`: `delta` is signed by the caller. */
 export async function adjustProfileProperty(
@@ -726,6 +737,9 @@ export async function adjustProfileProperty(
   projectId: string,
   input: { profileId: string; property: string; delta: number }
 ): Promise<AdjustProfilePropertyResult> {
+  if (isReservedPropertyKey(input.property)) {
+    return { status: 'reserved-property' };
+  }
   const profile = await getProfileById(deps, input.profileId, projectId);
   if (!profile) {
     return { status: 'not-found' };

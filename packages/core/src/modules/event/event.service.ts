@@ -1,7 +1,12 @@
 import type { SqlFragment } from '@openpanel/db/src/clickhouse/sql';
 import type { EventMeta, Prisma } from '@openpanel/db/src/prisma-client';
 import { getCache } from '@openpanel/redis';
-import { DateTime, resolveDateRange, toDots } from '@openpanel/shared';
+import {
+  DateTime,
+  resolveDateRange,
+  toDots,
+  withoutReservedPropertyKeys,
+} from '@openpanel/shared';
 import { clone, mergeDeepRight, uniq } from 'ramda';
 import { cacheablePerDeps } from '../../cacheable-per-deps';
 import { chQuery } from '../../ch-query';
@@ -299,7 +304,7 @@ export function transformEvent(event: IClickhouseEvent): IServiceEvent {
     profileId: event.profile_id,
     projectId: event.project_id,
     sessionId: event.session_id,
-    properties: event.properties,
+    properties: withoutReservedPropertyKeys(event.properties),
     createdAt: convertClickhouseDateToJs(event.created_at),
     country: stripFixedStringPadding(event.country),
     city: event.city,

@@ -12,12 +12,16 @@ export { average, ifNaN, max, min, round, sum } from './math';
 export {
   decodeSerializedBuffer,
   deepMergeObjects,
+  isReservedPropertyKey,
   isSerializedBuffer,
+  MAX_PROPERTY_DEPTH,
+  RESERVED_PROPERTY_KEYS,
   strip,
   TO_DOTS_MAX_KEYS,
   TO_DOTS_MAX_KEYS_PER_OBJECT,
   toDots,
   toObject,
+  withoutReservedPropertyKeys,
 } from './object';
 export { slug } from './slug';
 export {

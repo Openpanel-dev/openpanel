@@ -4,7 +4,7 @@
 
 import { createHash } from 'node:crypto';
 import type { Prisma } from '@openpanel/db/src/prisma-client';
-import { toDots } from '@openpanel/shared';
+import { isReservedPropertyKey, toDots } from '@openpanel/shared';
 import type { Logger } from '../../logger';
 import type { ServiceDeps, Services } from '../../services';
 import {
@@ -91,7 +91,8 @@ export async function insertProfilesBatch(
     is_external: p.is_external ?? true,
     properties: Object.fromEntries(
       Object.entries(p.properties || {}).filter(
-        (kv): kv is [string, string] => kv[1] != null && kv[1] !== ''
+        (kv): kv is [string, string] =>
+          kv[1] != null && kv[1] !== '' && !isReservedPropertyKey(kv[0])
       )
     ) as Record<string, string>,
     created_at: p.created_at,

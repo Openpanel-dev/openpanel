@@ -2,7 +2,7 @@
 // needs (normalisation, cost, the row builder).
 
 import { type SqlFragment, sql } from '@openpanel/db/src/clickhouse/sql';
-import { getSafeJson } from '@openpanel/shared';
+import { getSafeJson, withoutReservedPropertyKeys } from '@openpanel/shared';
 import { chQuery } from '../../ch-query';
 import type { ServiceDeps, Services } from '../../services';
 import { convertClickhouseDateToJs } from '../../shared/ch-dates';
@@ -255,7 +255,10 @@ function parseContent(text: string): unknown {
   if (!text) {
     return null;
   }
-  return getSafeJson<unknown>(text) ?? text;
+  const parsed = getSafeJson<unknown>(text) ?? text;
+  // Content is shown as captured: one that holds a key the dashboard cannot
+  // serialize is returned as its text instead of being rewritten.
+  return withoutReservedPropertyKeys(parsed) === parsed ? parsed : text;
 }
 
 function toDateOrNull(value: string): Date | null {
@@ -300,7 +303,7 @@ export function transformAiEvent(row: IClickhouseAiEvent): IServiceAiEvent {
     deviceId: row.device_id,
     sessionId: row.session_id,
     groups: row.groups ?? [],
-    properties: row.properties ?? {},
+    properties: withoutReservedPropertyKeys(row.properties ?? {}),
     createdAt: convertClickhouseDateToJs(row.created_at),
   };
 }
