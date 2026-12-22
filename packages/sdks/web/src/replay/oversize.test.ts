@@ -1,15 +1,21 @@
 import { describe, expect, test } from 'bun:test';
 import {
   fitOversizedEventPayload,
-  MAX_SINGLE_EVENT_PAYLOAD_LENGTH,
   PLACEHOLDER_IMAGE_DATA_URI,
   shrinkDataUris,
+  trackBodyBytes,
 } from './oversize';
 
 const FULL_SNAPSHOT = 2;
+const CHUNK_CAP_BYTES = 1_048_576;
 
 function base64Of(length: number): string {
   return 'A'.repeat(length);
+}
+
+// Element nodes, as a snapshot serializes them: about a fifth quotes.
+function quoteHeavyNodes(count: number): Record<string, string>[] {
+  return Array.from({ length: count }, () => ({ 'data-a': 'x', class: 'y' }));
 }
 
 function snapshotJson(attributes: Record<string, string>): string {
@@ -57,6 +63,16 @@ describe('shrinkDataUris', () => {
     );
   });
 
+  test('strips a large data URI without a media type', () => {
+    const json = snapshotJson({
+      href: `data:;base64,${base64Of(50_000)}`,
+    });
+
+    const parsed = JSON.parse(shrinkDataUris(json));
+
+    expect(parsed[0].data.node.attributes.href).toBe('');
+  });
+
   test('leaves small data URIs alone', () => {
     const icon = `data:image/png;base64,${base64Of(200)}`;
     const json = snapshotJson({ src: icon });
@@ -66,33 +82,31 @@ describe('shrinkDataUris', () => {
 });
 
 describe('fitOversizedEventPayload', () => {
-  test('sends an event over the chunk cap but within the ingest limit unchanged', () => {
+  test('shrinks an event over the chunk cap until it fits', () => {
     const json = snapshotJson({
       src: `data:image/png;base64,${base64Of(1_500_000)}`,
     });
 
-    expect(fitOversizedEventPayload(json)).toBe(json);
-  });
-
-  test('shrinks an event over the ingest limit until it fits', () => {
-    const json = snapshotJson({
-      src: `data:image/png;base64,${base64Of(MAX_SINGLE_EVENT_PAYLOAD_LENGTH)}`,
-    });
-
-    const fitted = fitOversizedEventPayload(json);
+    const fitted = fitOversizedEventPayload(json, CHUNK_CAP_BYTES);
 
     expect(fitted).not.toBeNull();
-    expect((fitted ?? '').length).toBeLessThanOrEqual(
-      MAX_SINGLE_EVENT_PAYLOAD_LENGTH
-    );
+    expect((fitted ?? '').length).toBeLessThanOrEqual(CHUNK_CAP_BYTES);
     expect(JSON.parse(fitted ?? '')[0].type).toBe(FULL_SNAPSHOT);
   });
 
-  test('gives up when the event is too large without any data URIs', () => {
-    const json = snapshotJson({
-      title: 'x'.repeat(MAX_SINGLE_EVENT_PAYLOAD_LENGTH),
-    });
+  test('gives up on an event that fits raw but not once escaped in the body', () => {
+    const json = JSON.stringify([
+      { type: FULL_SNAPSHOT, timestamp: 1, data: quoteHeavyNodes(30_000) },
+    ]);
 
-    expect(fitOversizedEventPayload(json)).toBeNull();
+    expect(json.length).toBeLessThan(CHUNK_CAP_BYTES);
+    expect(trackBodyBytes(json)).toBeGreaterThan(CHUNK_CAP_BYTES);
+    expect(fitOversizedEventPayload(json, CHUNK_CAP_BYTES)).toBeNull();
+  });
+
+  test('gives up when the event is too large without any data URIs', () => {
+    const json = snapshotJson({ title: 'x'.repeat(CHUNK_CAP_BYTES) });
+
+    expect(fitOversizedEventPayload(json, CHUNK_CAP_BYTES)).toBeNull();
   });
 });

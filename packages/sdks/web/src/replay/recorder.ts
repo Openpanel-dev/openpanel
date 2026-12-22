@@ -1,6 +1,6 @@
 import type { eventWithTime } from 'rrweb';
 import { record } from 'rrweb';
-import { fitOversizedEventPayload } from './oversize';
+import { fitOversizedEventPayload, trackBodyBytes } from './oversize';
 
 export type ReplayRecorderConfig = {
   maskAllInputs?: boolean;
@@ -60,7 +60,7 @@ export function startReplayRecorder(
     }
 
     let payloadJson = JSON.stringify(buffer);
-    const payloadBytes = new TextEncoder().encode(payloadJson).length;
+    const payloadBytes = trackBodyBytes(payloadJson);
 
     if (payloadBytes > maxPayloadBytes) {
       if (buffer.length > 1) {
@@ -73,7 +73,7 @@ export function startReplayRecorder(
         flush(isFullSnapshot && containsFullSnapshot(secondHalf));
         return;
       }
-      const fitted = fitOversizedEventPayload(payloadJson);
+      const fitted = fitOversizedEventPayload(payloadJson, maxPayloadBytes);
       if (!fitted) {
         console.warn(
           '[ReplayRecorder] dropping an event too large to send even without its data URIs',

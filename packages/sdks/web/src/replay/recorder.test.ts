@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from 'bun:test';
 import { JSDOM } from 'jsdom';
 import type { eventWithTime } from 'rrweb';
 
@@ -14,10 +22,13 @@ mock.module('rrweb', () => ({
 }));
 
 const { startReplayRecorder, stopReplayRecorder } = await import('./recorder');
-const { MAX_SINGLE_EVENT_PAYLOAD_LENGTH } = await import('./oversize');
+const { PLACEHOLDER_IMAGE_DATA_URI, trackBodyBytes } = await import(
+  './oversize'
+);
 
 const FULL_SNAPSHOT = 2;
 const META = 4;
+const CHUNK_CAP_BYTES = 1_048_576;
 
 function fullSnapshotWithImage(base64Length: number): eventWithTime {
   return {
@@ -32,6 +43,17 @@ function fullSnapshotWithImage(base64Length: number): eventWithTime {
         },
       },
     },
+  } as unknown as eventWithTime;
+}
+
+const INCREMENTAL_SNAPSHOT = 3;
+
+function quoteHeavyMutation(timestamp: number): eventWithTime {
+  const adds = Array.from({ length: 30_000 }, () => ({ 'data-a': 'x' }));
+  return {
+    type: INCREMENTAL_SNAPSHOT,
+    timestamp,
+    data: { adds },
   } as unknown as eventWithTime;
 }
 
@@ -53,7 +75,7 @@ afterEach(() => {
 });
 
 describe('startReplayRecorder', () => {
-  test('sends a full snapshot that is over the chunk cap instead of dropping it', () => {
+  test('sends a full snapshot over the chunk cap with its images replaced', () => {
     const chunks: { is_full_snapshot: boolean; payload: string }[] = [];
     startReplayRecorder({}, (chunk) => chunks.push(chunk));
 
@@ -64,18 +86,48 @@ describe('startReplayRecorder', () => {
       chunk.payload.includes(`"type":${FULL_SNAPSHOT}`)
     );
     expect(snapshotChunk?.is_full_snapshot).toBe(true);
-    expect(JSON.parse(snapshotChunk?.payload ?? '[]')).toHaveLength(1);
+    expect(snapshotChunk?.payload.length).toBeLessThanOrEqual(CHUNK_CAP_BYTES);
+    const [snapshot] = JSON.parse(snapshotChunk?.payload ?? '[]');
+    expect(snapshot.data.node.attributes.src).toBe(PLACEHOLDER_IMAGE_DATA_URI);
   });
 
-  test('replaces the data URIs of a full snapshot over the ingest limit', () => {
+  test('drops an event that stays over the chunk cap without its data URIs', () => {
+    const chunks: unknown[] = [];
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined);
+    startReplayRecorder({}, (chunk) => chunks.push(chunk));
+
+    emit(
+      {
+        type: FULL_SNAPSHOT,
+        timestamp: 2,
+        data: { title: 'x'.repeat(CHUNK_CAP_BYTES) },
+      } as unknown as eventWithTime,
+      true
+    );
+
+    expect(chunks).toHaveLength(0);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
+  });
+
+  test('splits a chunk that fits raw but not once escaped in the /track body', () => {
     const chunks: { payload: string }[] = [];
     startReplayRecorder({}, (chunk) => chunks.push(chunk));
 
-    emit(fullSnapshotWithImage(MAX_SINGLE_EVENT_PAYLOAD_LENGTH), true);
+    emit(quoteHeavyMutation(1));
+    emit(quoteHeavyMutation(2));
+    stopReplayRecorder();
 
-    expect(chunks).toHaveLength(1);
-    expect(chunks[0]?.payload.length).toBeLessThanOrEqual(
-      MAX_SINGLE_EVENT_PAYLOAD_LENGTH
-    );
+    const rawLength = JSON.stringify([
+      quoteHeavyMutation(1),
+      quoteHeavyMutation(2),
+    ]).length;
+    expect(rawLength).toBeLessThan(CHUNK_CAP_BYTES);
+    expect(chunks).toHaveLength(2);
+    for (const chunk of chunks) {
+      expect(trackBodyBytes(chunk.payload)).toBeLessThanOrEqual(
+        CHUNK_CAP_BYTES
+      );
+    }
   });
 });
