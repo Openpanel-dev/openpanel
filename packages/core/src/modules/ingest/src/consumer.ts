@@ -418,10 +418,6 @@ export function createEventsBatchHandler(
       batch.partition,
       closeDurabilityWindow
     );
-    if (interruption) {
-      throw interruption.error;
-    }
-
     if (durable) {
       durabilityFailures.delete(pk);
       // Resolve in strict ascending offset order, stopping at the first offset
@@ -433,7 +429,14 @@ export function createEventsBatchHandler(
         }
         resolveOffset(m.offset);
       }
-    } else if (isRunning() && !isStale()) {
+    }
+
+    // Relies on KafkaJS committing resolved offsets in its eachBatch catch.
+    if (interruption) {
+      throw interruption.error;
+    }
+
+    if (!durable && isRunning() && !isStale()) {
       // Not while shutting down: the redelivery is the next process's problem
       // and the wait would only eat the shutdown budget.
       await waitForRedelivery(pk, batch.partition, heartbeat);

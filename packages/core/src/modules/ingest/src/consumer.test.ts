@@ -738,7 +738,7 @@ describe('a rebalance interrupts the batch', () => {
     expect(flushBufferedEvents).toHaveBeenCalledTimes(1);
   });
 
-  test('leaves the batch for redelivery', async () => {
+  test('resolves the durable prefix before rethrowing, so it is not redelivered', async () => {
     const { handleEvent, releaseSlow } = slowHandler();
     const { deps } = makeDeps({ handleEvent });
     const handler = createEventsBatchHandler(deps);
@@ -748,10 +748,38 @@ describe('a rebalance interrupts the batch', () => {
     );
 
     const outcome = handler.eachBatch(payload);
+    await Bun.sleep(0);
+    expect(heartbeat).toHaveBeenCalled();
+    releaseSlow();
+
+    await expect(outcome).rejects.toThrow('The group is rebalancing');
+    expect(resolvedOffsets(resolveOffset)).toEqual(
+      Array.from({ length: 17 }, (_, offset) => String(offset))
+    );
+  });
+
+  test('resolves nothing when the flush fails too', async () => {
+    const { handleEvent, releaseSlow } = slowHandler();
+    const { deps, sleep } = makeDeps({
+      handleEvent,
+      flushBufferedEvents: mock(() =>
+        Promise.reject(new Error('redis is unreachable'))
+      ),
+    });
+    const handler = createEventsBatchHandler(deps);
+    const { payload, heartbeat, resolveOffset } = interruptedBatch();
+    heartbeat.mockImplementation(() =>
+      Promise.reject(new Error('The group is rebalancing'))
+    );
+
+    const outcome = handler.eachBatch(payload);
+    await Bun.sleep(0);
+    expect(heartbeat).toHaveBeenCalled();
     releaseSlow();
 
     await expect(outcome).rejects.toThrow('The group is rebalancing');
     expect(resolvedOffsets(resolveOffset)).toEqual([]);
+    expect(sleep).not.toHaveBeenCalled();
   });
 });
 
