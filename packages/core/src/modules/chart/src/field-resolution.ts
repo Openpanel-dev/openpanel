@@ -188,11 +188,18 @@ export function knownHoldProperties(names: string[] = []): string[] {
   });
 }
 
-/** The per-row expression a held property is grouped by. */
+/**
+ * The per-row expression a held property is grouped by. Top-level columns are
+ * qualified: the session funnel also selects an aggregate named `profile_id`.
+ */
 export function holdPropertyExpression(
   name: string,
   eventsAlias: string
 ): SqlFragment {
+  const property = normalizeEventField(name);
+  if (EVENT_TOP_LEVEL_COLUMNS.has(property)) {
+    return sql.id(`${eventsAlias}.${property}`);
+  }
   return getSelectPropertyKey(
     name,
     undefined,

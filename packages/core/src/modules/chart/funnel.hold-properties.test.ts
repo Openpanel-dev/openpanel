@@ -193,6 +193,10 @@ describe('funnel and conversion holding a property constant', () => {
     });
   });
 
+  it('holds a top-level column that shares a name with a funnel alias', async () => {
+    expect(await stepCounts(['profile_id'])).toEqual({ all: [7, 4, 3] });
+  });
+
   it('ignores holds on per-event values', async () => {
     expect(
       await stepCounts(['name', 'created_at', 'revenue', 'has_profile'])
