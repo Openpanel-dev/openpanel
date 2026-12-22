@@ -247,4 +247,18 @@ describe('withoutReservedPropertyKeys depth', () => {
     expect(result.kept).toBe('x');
     expect(JSON.stringify(result).length).toBeLessThan(1000);
   });
+
+  it('keeps the index of the items after a cut one', () => {
+    let value: unknown = ['first', ['too deep'], 'third'];
+    for (let level = 1; level < MAX_PROPERTY_DEPTH; level++) {
+      value = [value];
+    }
+
+    let innermost: unknown = withoutReservedPropertyKeys(value);
+    for (let level = 1; level < MAX_PROPERTY_DEPTH; level++) {
+      innermost = (innermost as unknown[])[0];
+    }
+
+    expect(innermost).toEqual(['first', undefined, 'third']);
+  });
 });

@@ -59,8 +59,9 @@ function cleanArray(value: unknown[], depth: number): unknown[] {
     if (clean !== item && !copy) {
       copy = value.slice(0, index);
     }
-    if (copy && clean !== DROPPED) {
-      copy.push(clean);
+    if (copy) {
+      // A hole rather than a removal, so later items keep their index.
+      copy.push(clean === DROPPED ? undefined : clean);
     }
   }
   return copy ?? value;
