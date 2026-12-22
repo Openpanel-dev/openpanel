@@ -78,10 +78,12 @@ describe('getClientIpFromHeaders private IPv6 ranges', () => {
     expect(resolve(ip)).toBe('');
   });
 
-  it.each(['2001:db8::1', 'fec0::1', 'fb00::1', '2606:4700::1111'])(
-    'keeps public IPv6 address %s',
-    (ip) => {
-      expect(resolve(ip)).toBe(ip);
-    }
-  );
+  it.each([
+    '2001:db8::1',
+    'fec0::1',
+    'fb00::1',
+    '2606:4700::1111',
+  ])('keeps public IPv6 address %s', (ip) => {
+    expect(resolve(ip)).toBe(ip);
+  });
 });

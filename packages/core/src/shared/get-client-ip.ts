@@ -38,8 +38,8 @@ function isPublicIp(ip: string): boolean {
   if (ip.includes(':')) {
     const firstGroup = Number.parseInt(ip.split(':')[0] || '0', 16);
     if (
-      (firstGroup >= 0xfc00 && firstGroup <= 0xfdff) ||
-      (firstGroup >= 0xfe80 && firstGroup <= 0xfebf)
+      (firstGroup >= 0xfc_00 && firstGroup <= 0xfd_ff) ||
+      (firstGroup >= 0xfe_80 && firstGroup <= 0xfe_bf)
     ) {
       return false;
     }
