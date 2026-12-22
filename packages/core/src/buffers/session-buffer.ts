@@ -55,19 +55,14 @@ end
 return 1
 `);
 
-// Writes only over the exact session and version it read, so a credit never
-// brings back a session the reaper just removed; a lost race skips the credit.
+// Id-gated so a credit never brings back a session the reaper just removed.
 const addRevenueScript = defineRedisScript(`
 local cur = redis.call('GET', KEYS[1])
-if not cur then
+if not cur or cjson.decode(cur).id ~= ARGV[1] then
   return 0
 end
-local session = cjson.decode(cur)
-if session.id ~= ARGV[1] or tostring(session.version) ~= ARGV[2] then
-  return 0
-end
-redis.call('RPUSH', KEYS[2], ARGV[3], ARGV[4])
-redis.call('SET', KEYS[1], ARGV[3])
+redis.call('RPUSH', KEYS[2], ARGV[2], ARGV[3])
+redis.call('SET', KEYS[1], ARGV[2])
 return 1
 `);
 
@@ -271,7 +266,6 @@ export class SessionBuffer extends BaseBuffer {
       [sessionKey(projectId, deviceId), this.redisKey],
       [
         sessionId,
-        String(existing.version),
         JSON.stringify(current),
         JSON.stringify({ ...existing, sign: -1 }),
       ]
