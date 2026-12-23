@@ -15,6 +15,12 @@ describe('retentionAverageRate', () => {
     // without the genuine zero 53.33.
     expect(retentionAverageRate(AVERAGE_ROW)).toBeCloseTo(40);
   });
+
+  test('is null, not 0, when no period is reached', () => {
+    const row = { ...AVERAGE_ROW, percentages: [null, null] };
+    expect(retentionAverageRate(row)).toBeNull();
+    expect(retentionAverageRate({ ...row, percentages: [0, null] })).toBe(0);
+  });
 });
 
 describe('buildRetentionPoints', () => {

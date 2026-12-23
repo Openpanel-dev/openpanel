@@ -2,6 +2,7 @@ import { round } from '@openpanel/shared';
 import { curveMonotoneX } from 'd3-shape';
 import { useCallback, useMemo } from 'react';
 import { useChartChrome } from '../common/chart-size';
+import { POINT_MARKER } from '../common/time-series';
 import { useReportChartContext } from '../context';
 import {
   buildRetentionPoints,
@@ -41,6 +42,10 @@ export function Chart({ data }: Props) {
 
   const points = useMemo(() => buildRetentionPoints(averageRow), [averageRow]);
 
+  // One point has no line, only a speck the width of its stroke.
+  const isSinglePoint =
+    points.filter((point) => point.percentage !== null).length === 1;
+
   const formatPeriod = useCallback((date: Date) => String(periodOf(date)), []);
 
   return (
@@ -66,6 +71,8 @@ export function Chart({ data }: Props) {
           curve={curveMonotoneX}
           dataKey="percentage"
           fill={RETENTION_COLOR}
+          markers={POINT_MARKER}
+          showMarkers={isSinglePoint}
           stroke={RETENTION_COLOR}
         />
         <Line
@@ -100,12 +107,14 @@ export function Chart({ data }: Props) {
           )}
         />
       </AreaChart>
-      <div
-        className="pointer-events-none absolute top-2 right-3 font-medium text-xs"
-        style={{ color: AVERAGE_COLOR }}
-      >
-        Average ({round(averageRate, 2)} %)
-      </div>
+      {averageRate !== null && (
+        <div
+          className="pointer-events-none absolute top-2 right-3 font-medium text-xs"
+          style={{ color: AVERAGE_COLOR }}
+        >
+          Average ({round(averageRate, 2)} %)
+        </div>
+      )}
     </div>
   );
 }

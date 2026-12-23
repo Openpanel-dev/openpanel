@@ -18,9 +18,14 @@ export interface RetentionPoint {
   total: number;
 }
 
-/** Mean of the curve in percent, over the periods at least one cohort has reached. */
-export function retentionAverageRate(averageRow: CohortRow | undefined) {
-  return average(averageRow?.percentages ?? [], true) * 100;
+/** Mean of the curve in percent, over the periods at least one cohort has reached; null when there are none. */
+export function retentionAverageRate(
+  averageRow: CohortRow | undefined
+): number | null {
+  const percentages = averageRow?.percentages ?? [];
+  return percentages.some((rate) => rate !== null)
+    ? average(percentages, true) * 100
+    : null;
 }
 
 /** Unreached periods keep their place on the x axis but draw nothing. */

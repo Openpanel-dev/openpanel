@@ -44,9 +44,15 @@ const ROWS = [
   },
 ];
 
-function renderTable(unit: string | undefined) {
+const UNREACHED = {
+  sum: 50,
+  values: [50, 15, null],
+  percentages: [1, 0.3, null],
+};
+
+function renderTable(unit: string | undefined, rows = ROWS) {
   report.current = { ...report.current, unit };
-  const { container } = render(<CohortTable data={ROWS} />);
+  const { container } = render(<CohortTable data={rows} />);
   const cohorts = () =>
     [...container.querySelectorAll('[data-report-table-row]')].map((row) =>
       row.getAttribute('data-report-table-row')
@@ -80,6 +86,27 @@ describe('CohortTable', () => {
     expect(cohorts()).toEqual(['2026-12-19', '2026-12-20', '2026-12-21']);
     fireEvent.click(day2);
     expect(cohorts()).toEqual(['2026-12-20', '2026-12-19', '2026-12-21']);
+  });
+
+  test.each([
+    ['descending', 1],
+    ['ascending', 2],
+  ])('with period sorted %s, orders unreached cohorts by the second column', (_, clicks) => {
+    const { cohorts } = renderTable('%', [
+      { ...UNREACHED, cohort_interval: 'a', sum: 30 },
+      { ...UNREACHED, cohort_interval: 'b', sum: 50 },
+      { ...UNREACHED, cohort_interval: 'c', sum: 40 },
+      { ...UNREACHED, cohort_interval: 'zero', percentages: [1, 0.3, 0] },
+    ]);
+    const total = screen.getByRole('button', { name: 'Total profiles' });
+    for (let click = 0; click < clicks; click++) {
+      fireEvent.click(screen.getByRole('button', { name: 'day 2' }));
+    }
+
+    fireEvent.click(total, { shiftKey: true });
+    expect(cohorts()).toEqual(['zero', 'b', 'c', 'a']);
+    fireEvent.click(total, { shiftKey: true });
+    expect(cohorts()).toEqual(['zero', 'a', 'c', 'b']);
   });
 
   test('exports an unreached period as an empty CSV field', () => {

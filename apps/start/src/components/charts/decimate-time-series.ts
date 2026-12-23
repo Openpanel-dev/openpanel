@@ -1,3 +1,7 @@
+function hasAnyValue(point: Record<string, unknown>, valueKeys: string[]) {
+  return valueKeys.some((key) => typeof point[key] === 'number');
+}
+
 /**
  * Largest-Triangle-Three-Buckets downsampling for time-series SVG paths.
  * Keeps first/last points and picks visually significant points per bucket.
@@ -10,6 +14,16 @@ export function decimateTimeSeries<T extends Record<string, unknown>>(
   const len = data.length;
   if (maxPoints >= len || maxPoints < 3) {
     return data;
+  }
+
+  // Points after the last value draw nothing, so they must not use up the
+  // budget or stand in for the last point.
+  let end = len;
+  while (end > 0 && !hasAnyValue(data[end - 1] as T, valueKeys)) {
+    end--;
+  }
+  if (end > 0 && end < len) {
+    return decimateTimeSeries(data.slice(0, end), maxPoints, valueKeys);
   }
 
   const getY = (point: T, index: number): number => {
