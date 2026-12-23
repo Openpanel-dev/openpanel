@@ -307,27 +307,33 @@ const ChartTooltipInner = memo(function ChartTooltipInner({
           width="100%"
         >
           <g transform={`translate(${margin.left},${margin.top})`}>
-            {lines.map((line, index) => (
-              <TooltipDot
-                color={resolveDotColor(line, index)}
-                cornerRadiusFraction={
-                  dotVariant === 'ring' ? dotRadiusFraction : undefined
-                }
-                haloOpacity={dotHaloOpacity}
-                haloScale={dotHaloScale}
-                key={line.dataKey}
-                size={resolvedDotSize}
-                springConfig={springConfig}
-                strokeColor={chartCssVars.background}
-                strokeWidth={dotStrokeWidth}
-                variant={dotVariant}
-                visible={
-                  visible && tooltipData?.yPositions[line.dataKey] !== undefined
-                }
-                x={tooltipData?.xPositions?.[line.dataKey] ?? x}
-                y={tooltipData?.yPositions[line.dataKey] ?? 0}
-              />
-            ))}
+            {lines.map((line, index) => {
+              const y = tooltipData?.yPositions[line.dataKey];
+              // Unmounted rather than hidden, so the dot's springs start at the
+              // next point with a value instead of sticking to this one.
+              if (y === undefined) {
+                return null;
+              }
+              return (
+                <TooltipDot
+                  color={resolveDotColor(line, index)}
+                  cornerRadiusFraction={
+                    dotVariant === 'ring' ? dotRadiusFraction : undefined
+                  }
+                  haloOpacity={dotHaloOpacity}
+                  haloScale={dotHaloScale}
+                  key={line.dataKey}
+                  size={resolvedDotSize}
+                  springConfig={springConfig}
+                  strokeColor={chartCssVars.background}
+                  strokeWidth={dotStrokeWidth}
+                  variant={dotVariant}
+                  visible={visible}
+                  x={tooltipData?.xPositions?.[line.dataKey] ?? x}
+                  y={y}
+                />
+              );
+            })}
           </g>
         </svg>
       )}

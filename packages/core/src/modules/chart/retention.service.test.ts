@@ -393,3 +393,87 @@ describe('processCohortData weighted average (pure)', () => {
     expect(avg.percentages[3]).toBe(round(10 / 240, 2));
   });
 });
+
+describe('processCohortData periods a cohort has not reached (pure)', () => {
+  // Tracking began on 2026-12-19 and the report is read on 2026-12-22 at 15:30.
+  // ClickHouse counts 0 for every period, reached or not.
+  const DAYS = 6;
+  const NOW = '2026-12-22 15:30:00';
+  function cohort(cohort_interval: string, counts: number[]) {
+    const row: Parameters<typeof processCohortData>[0][number] = {
+      cohort_interval,
+      total_first_event_count: counts[0] ?? 0,
+    };
+    for (let day = 0; day <= DAYS; day++) {
+      row[`interval_${day}_user_count`] = counts[day] ?? 0;
+    }
+    return row;
+  }
+  const data = [
+    cohort('2026-12-19', [120, 48, 32, 24]),
+    // Nobody has come back on day 2, which is today: a genuine zero.
+    cohort('2026-12-20', [80, 28, 0]),
+    cohort('2026-12-21', [50, 15]),
+    cohort('2026-12-22', [30]),
+  ];
+
+  it('leaves them null and keeps the genuine zero', () => {
+    const [, ...cohorts] = processCohortData(data, DAYS, 'day', NOW);
+
+    expect(cohorts.map((row) => row.values)).toEqual([
+      [120, 48, 32, 24, null, null, null],
+      [80, 28, 0, null, null, null, null],
+      [50, 15, null, null, null, null, null],
+      [30, null, null, null, null, null, null],
+    ]);
+    // 48/120, 32/120, 24/120; 28/80, 0/80; 15/50.
+    expect(cohorts.map((row) => row.percentages)).toEqual([
+      [1, 0.4, 0.27, 0.2, null, null, null],
+      [1, 0.35, 0, null, null, null, null],
+      [1, 0.3, null, null, null, null, null],
+      [1, null, null, null, null, null, null],
+    ]);
+  });
+
+  it('ends the average where the oldest cohort ends', () => {
+    const [average] = processCohortData(data, DAYS, 'day', NOW);
+
+    // 280 profiles over 4 cohorts. Day 1: 91/250, day 2: 32/200, day 3: 24/120.
+    expect(average?.sum).toBe(70);
+    expect(average?.percentages).toEqual([
+      1,
+      0.36,
+      0.16,
+      0.2,
+      null,
+      null,
+      null,
+    ]);
+    expect(average?.values).toEqual([70, 25, 11, 14, null, null, null]);
+  });
+
+  it('averages a reached period nobody came back in as 0, not null', () => {
+    const [average] = processCohortData(
+      [cohort('2026-12-21', [50]), cohort('2026-12-22', [30])],
+      DAYS,
+      'day',
+      NOW
+    );
+
+    expect(average?.percentages.slice(0, 3)).toEqual([1, 0, null]);
+    expect(average?.values.slice(0, 3)).toEqual([40, 0, null]);
+  });
+
+  it.each([
+    ['day', '2026-12-20', '2026-12-21 23:59:59', '2026-12-22 00:00:00', 2],
+    ['week', '2026-12-06', '2026-12-19 23:59:59', '2026-12-20 00:00:00', 2],
+    ['month', '2026-10-01', '2026-11-30 23:59:59', '2026-12-01 00:00:00', 2],
+  ] as const)('counts a %s as reached from its first second', (interval, start, before, after, period) => {
+    const cellAt = (until: string) =>
+      processCohortData([cohort(start, [80, 28])], DAYS, interval, until)[1]
+        ?.values[period];
+
+    expect(cellAt(before)).toBeNull();
+    expect(cellAt(after)).toBe(0);
+  });
+});

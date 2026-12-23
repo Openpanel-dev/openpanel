@@ -1,8 +1,15 @@
-import { average, round } from '@openpanel/shared';
+import { round } from '@openpanel/shared';
 import { curveMonotoneX } from 'd3-shape';
 import { useCallback, useMemo } from 'react';
 import { useChartChrome } from '../common/chart-size';
+import { POINT_MARKER } from '../common/time-series';
 import { useReportChartContext } from '../context';
+import {
+  buildRetentionPoints,
+  PERIOD_MS,
+  type RetentionPoint,
+  retentionAverageRate,
+} from './retention-points';
 import { Area, AreaChart } from '@/components/charts/area-chart';
 import { Grid } from '@/components/charts/grid';
 import { Line } from '@/components/charts/line';
@@ -14,24 +21,11 @@ import type { RouterOutputs } from '@/trpc/client';
 import { cn } from '@/utils/cn';
 import { getChartColor } from '@/utils/theme';
 
-// bklit's x axis is a time axis; periods since the cohort start are laid out
-// as consecutive days from the epoch and read back by the axis formatter.
-const PERIOD_MS = 86_400_000;
 const RETENTION_COLOR = getChartColor(0);
 const AVERAGE_COLOR = getChartColor(1);
 
 interface Props {
   data: RouterOutputs['chart']['cohort'];
-}
-
-interface RetentionPoint {
-  [key: string]: unknown;
-  date: Date;
-  period: number;
-  percentage: number;
-  average: number;
-  retained: number;
-  total: number;
 }
 
 const periodOf = (date: Date) => Math.round(date.getTime() / PERIOD_MS);
@@ -44,22 +38,13 @@ export function Chart({ data }: Props) {
   const chrome = useChartChrome();
   const number = useNumber();
   const averageRow = data[0];
-  const averageRate = average(averageRow?.percentages ?? [], true) * 100;
+  const averageRate = retentionAverageRate(averageRow);
 
-  const points = useMemo(
-    () =>
-      (averageRow?.percentages ?? []).map(
-        (rate, period): RetentionPoint => ({
-          date: new Date(period * PERIOD_MS),
-          period,
-          percentage: rate * 100,
-          average: averageRate,
-          retained: averageRow?.values?.[period] ?? 0,
-          total: averageRow?.sum ?? 0,
-        })
-      ),
-    [averageRow, averageRate]
-  );
+  const points = useMemo(() => buildRetentionPoints(averageRow), [averageRow]);
+
+  // One point has no line, only a speck the width of its stroke.
+  const isSinglePoint =
+    points.filter((point) => point.percentage !== null).length === 1;
 
   const formatPeriod = useCallback((date: Date) => String(periodOf(date)), []);
 
@@ -86,6 +71,8 @@ export function Chart({ data }: Props) {
           curve={curveMonotoneX}
           dataKey="percentage"
           fill={RETENTION_COLOR}
+          markers={POINT_MARKER}
+          showMarkers={isSinglePoint}
           stroke={RETENTION_COLOR}
         />
         <Line
@@ -120,12 +107,14 @@ export function Chart({ data }: Props) {
           )}
         />
       </AreaChart>
-      <div
-        className="pointer-events-none absolute top-2 right-3 font-medium text-xs"
-        style={{ color: AVERAGE_COLOR }}
-      >
-        Average ({round(averageRate, 2)} %)
-      </div>
+      {averageRate !== null && (
+        <div
+          className="pointer-events-none absolute top-2 right-3 font-medium text-xs"
+          style={{ color: AVERAGE_COLOR }}
+        >
+          Average ({round(averageRate, 2)} %)
+        </div>
+      )}
     </div>
   );
 }

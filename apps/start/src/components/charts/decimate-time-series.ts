@@ -1,6 +1,26 @@
+/** Index of the last point with a number, per key. Keys without one are left out. */
+function lastValueIndexes(
+  data: Record<string, unknown>[],
+  valueKeys: string[]
+): number[] {
+  const indexes: number[] = [];
+  for (const key of valueKeys) {
+    let index = data.length - 1;
+    while (index >= 0 && typeof data[index]?.[key] !== 'number') {
+      index--;
+    }
+    if (index >= 0) {
+      indexes.push(index);
+    }
+  }
+  return indexes;
+}
+
 /**
  * Largest-Triangle-Three-Buckets downsampling for time-series SVG paths.
  * Keeps first/last points and picks visually significant points per bucket.
+ * Where a series ends early, its last value and the point after it are kept on
+ * top of `maxPoints`: at most two extra points per series.
  */
 export function decimateTimeSeries<T extends Record<string, unknown>>(
   data: T[],
@@ -10,6 +30,14 @@ export function decimateTimeSeries<T extends Record<string, unknown>>(
   const len = data.length;
   if (maxPoints >= len || maxPoints < 3) {
     return data;
+  }
+
+  // Points after the last value draw nothing, so they must not use up the
+  // budget or stand in for the last point.
+  const lastIndexes = lastValueIndexes(data, valueKeys);
+  const end = lastIndexes.reduce((max, index) => Math.max(max, index + 1), 0);
+  if (end > 0 && end < len) {
+    return decimateTimeSeries(data.slice(0, end), maxPoints, valueKeys);
   }
 
   const getY = (point: T, index: number): number => {
@@ -34,7 +62,7 @@ export function decimateTimeSeries<T extends Record<string, unknown>>(
     return count > 0 ? sum / count : index;
   };
 
-  const sampled: T[] = [data[0] as T];
+  const sampled: number[] = [0];
   const bucketSize = (len - 2) / (maxPoints - 2);
   let previousIndex = 0;
 
@@ -77,12 +105,21 @@ export function decimateTimeSeries<T extends Record<string, unknown>>(
       }
     }
 
-    sampled.push(data[maxIndex] as T);
+    sampled.push(maxIndex);
     previousIndex = maxIndex;
   }
 
-  sampled.push(data[len - 1] as T);
-  return sampled;
+  sampled.push(len - 1);
+
+  const sampledIndexes = new Set(sampled);
+  const missingEnds = new Set(
+    lastIndexes
+      .flatMap((index) => [index, index + 1])
+      .filter((index) => index < len && !sampledIndexes.has(index))
+  );
+  return [...sampled, ...missingEnds]
+    .sort((a, b) => a - b)
+    .map((index) => data[index] as T);
 }
 
 /** ~1.5 points per pixel — enough for crisp curves without over-drawing. */

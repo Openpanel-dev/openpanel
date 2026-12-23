@@ -108,14 +108,21 @@ export function ReportDataTable<Row>({
       ...columns.map(
         (column): ColumnDef<Row> => ({
           id: column.id,
-          accessorFn: (row) => column.value(row) ?? null,
+          // `sortUndefined` only covers undefined; a null would sort as 0.
+          accessorFn: (row) => column.value(row) ?? undefined,
           enableSorting: column.sortable !== false,
-          sortUndefined: 'last',
+          // Last in both directions. 'last' would do that too, but it never
+          // ties two empty cells, so a second sort column could not order them.
+          sortUndefined: sorting.some(
+            ({ id, desc }) => id === column.id && desc
+          )
+            ? -1
+            : 1,
           sortingFn: isNumericFormat(column.format) ? 'basic' : 'alphanumeric',
         })
       ),
     ],
-    [columns, identity]
+    [columns, identity, sorting]
   );
 
   const table = useReactTable({

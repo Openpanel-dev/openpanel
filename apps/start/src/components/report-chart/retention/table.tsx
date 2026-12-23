@@ -42,10 +42,12 @@ export function CohortTable({ data }: { data: CohortRow[] }) {
         header: period === 0 ? `< ${interval} 1` : `${interval} ${period}`,
         value: (row: CohortRow) =>
           (isPercentage ? row.percentages : row.values)[period],
-        render: (row: CohortRow, formatted: string) =>
-          isPercentage && row.percentages[period] !== undefined
-            ? number.formatWithUnit(row.percentages[period], '%')
-            : formatted,
+        render: (row: CohortRow, formatted: string) => {
+          const share = row.percentages[period];
+          return isPercentage && typeof share === 'number'
+            ? number.formatWithUnit(share, '%')
+            : formatted;
+        },
         decorate: 'heat' as const,
       })),
     ],
