@@ -498,7 +498,7 @@ export function analyticsTools(ctx: ChatToolContext) {
 
     get_retention: tool({
       description:
-        'Weekly retention cohorts for the last 12 weeks: how many users who were first seen in a week came back in later weeks. Drawn as a retention chart.',
+        'Weekly retention cohorts for the last 12 weeks: how many users who were first seen in a week came back in later weeks. A week a cohort has not reached yet is null, not 0. Drawn as a retention chart.',
       inputSchema: z.object({}),
       execute: async () => {
         const cohorts = await getRetentionCohortCore(deps, projectId);

@@ -581,7 +581,8 @@ export const insightsRoutes = defineRoutes((app) =>
         params: projectIdParam,
         detail: {
           tags: INSIGHTS_TAGS,
-          description: 'Get retention cohort data.',
+          description:
+            'Get retention cohort data. A period a cohort has not reached yet is `null` in `values` and `percentages`; 0 means nobody came back.',
         },
       }
     )

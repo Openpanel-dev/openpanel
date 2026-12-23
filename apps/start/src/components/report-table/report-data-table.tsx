@@ -108,7 +108,8 @@ export function ReportDataTable<Row>({
       ...columns.map(
         (column): ColumnDef<Row> => ({
           id: column.id,
-          accessorFn: (row) => column.value(row) ?? null,
+          // `sortUndefined` only covers undefined; a null would sort as 0.
+          accessorFn: (row) => column.value(row) ?? undefined,
           enableSorting: column.sortable !== false,
           sortUndefined: 'last',
           sortingFn: isNumericFormat(column.format) ? 'basic' : 'alphanumeric',

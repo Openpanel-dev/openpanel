@@ -50,8 +50,10 @@ export interface IServiceRetentionRollingActiveUsers {
 export interface IRetentionCohortRow {
   cohort_interval: string;
   sum: number;
-  values: number[];
-  percentages: number[];
+  /** Per period since the cohort started; `null` for a period it has not reached yet. */
+  values: (number | null)[];
+  /** `values` as a share of `sum` (0-1), `null` in the same places. */
+  percentages: (number | null)[];
 }
 
 export interface IGetRetentionCohortInput {
@@ -287,8 +289,9 @@ export async function getRetentionCohort(
 }
 
 // Number of fully-elapsed periods between a cohort's start and the reference
-// date. Periods beyond this haven't happened yet, so they carry no return data
-// and must be excluded from the average. Fails open (treats everything as
+// date, which is also the index of the period in progress. Periods beyond this
+// haven't happened yet, so they carry no return data: they are `null` in the
+// cohort's row and excluded from the average. Fails open (treats everything as
 // mature) when dates are missing/unparseable.
 function maturePeriodCount(
   cohortInterval: string,
@@ -324,7 +327,7 @@ function maturePeriodCount(
 // from being read as churn AND keeps genuine zeros in, so the late curve is not
 // inflated. Counts are normalised to the representative (mean) cohort size, so
 // the row is internally consistent: period 0 equals Total profiles and the
-// curve starts at 100%.
+// curve starts at 100%. A period no cohort has reached is `null`.
 export function processCohortData(
   data: Array<{
     cohort_interval: string;
@@ -342,23 +345,30 @@ export function processCohortData(
   const columns = range(0, diffInterval + 1);
   const processed = data.map((row) => {
     const sum = row.total_first_event_count;
-    const values = columns.map(
-      (index) => (row[`interval_${index}_user_count`] || 0) as number
+    const maturePeriods = maturePeriodCount(
+      row.cohort_interval,
+      until,
+      interval
+    );
+    const values = columns.map((index) =>
+      index <= maturePeriods
+        ? ((row[`interval_${index}_user_count`] || 0) as number)
+        : null
     );
 
     return {
       cohort_interval: row.cohort_interval,
       sum,
       values,
-      percentages: values.map((value) =>
-        sum > 0 ? round(value / sum, RETENTION_PERCENTAGE_DECIMALS) : 0
-      ),
+      percentages: values.map((value) => {
+        if (value === null) {
+          return null;
+        }
+        return sum > 0 ? round(value / sum, RETENTION_PERCENTAGE_DECIMALS) : 0;
+      }),
     };
   });
 
-  const maturePeriods = processed.map((row) =>
-    maturePeriodCount(row.cohort_interval, until, interval)
-  );
   const totalSize = processed.reduce((acc, row) => acc + row.sum, 0);
   const representativeSize = round(
     totalSize / processed.length,
@@ -373,14 +383,22 @@ export function processCohortData(
   };
 
   for (const index of columns) {
+    let hasMatureCohort = false;
     let matureSize = 0;
     let retained = 0;
-    processed.forEach((row, i) => {
-      if (index <= (maturePeriods[i] as number)) {
+    for (const row of processed) {
+      const value = row.values[index] ?? null;
+      if (value !== null) {
+        hasMatureCohort = true;
         matureSize += row.sum;
-        retained += row.values[index] as number;
+        retained += value;
       }
-    });
+    }
+    if (!hasMatureCohort) {
+      averageRow.percentages.push(null);
+      averageRow.values.push(null);
+      continue;
+    }
     const rate = matureSize > 0 ? retained / matureSize : 0;
     averageRow.percentages.push(round(rate, RETENTION_PERCENTAGE_DECIMALS));
     averageRow.values.push(
