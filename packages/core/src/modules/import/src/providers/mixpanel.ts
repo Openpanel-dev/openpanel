@@ -321,6 +321,7 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
     const { serviceAccount, serviceSecret, projectId } = this.config;
     const pageSize = 5000;
     let page = 0;
+    let sessionId: string | undefined;
 
     while (true) {
       await this.waitForRateLimit();
@@ -330,6 +331,9 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
         page: String(page),
         page_size: String(pageSize),
       });
+      if (sessionId) {
+        body.set('session_id', sessionId);
+      }
 
       this.logger?.info(
         { page, page_size: pageSize, projectId },
@@ -368,8 +372,11 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
           $properties?: Record<string, unknown>;
         }>;
         page?: number;
+        page_size?: number;
+        session_id?: string;
         total?: number;
       };
+      sessionId = data.session_id;
 
       const results = data.results ?? [];
       for (const row of results) {
@@ -384,7 +391,7 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
         }
       }
 
-      if (results.length < pageSize) {
+      if (results.length < (data.page_size ?? pageSize)) {
         break;
       }
       page++;

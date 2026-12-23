@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
 import { omit } from 'ramda';
 import { MixpanelProvider } from './mixpanel';
 
@@ -342,5 +342,56 @@ describe('mixpanel', () => {
 
     // Undefined defaults to 'us' without throwing
     expect(() => new MixpanelProvider('pid', { ...base })).not.toThrow();
+  });
+
+  describe('streamProfiles', () => {
+    const originalFetch = globalThis.fetch;
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+    });
+
+    it('should keep the session of the first page on the next ones', async () => {
+      const pages = [['a', 'b'], ['c', 'd'], ['e']];
+      const requests: Array<{ page: string; sessionId: string | null }> = [];
+      globalThis.fetch = (async (_url: string, init: RequestInit) => {
+        const body = new URLSearchParams(String(init.body));
+        const page = Number(body.get('page'));
+        const sessionId = body.get('session_id');
+        requests.push({ page: String(page), sessionId });
+        if (page > 0 && sessionId !== 'session-1') {
+          return new Response('must have session_id when requesting page > 0', {
+            status: 400,
+          });
+        }
+        return Response.json({
+          page,
+          page_size: 2,
+          session_id: 'session-1',
+          results: pages[page]?.map((id) => ({ $distinct_id: id })),
+        });
+      }) as unknown as typeof fetch;
+
+      const provider = new MixpanelProvider('pid', {
+        from: '2025-01-01',
+        to: '2025-01-02',
+        serviceAccount: 'sa',
+        serviceSecret: 'ss',
+        projectId: '123',
+        provider: 'mixpanel',
+        type: 'api',
+      });
+      const ids: string[] = [];
+      for await (const profile of provider.streamProfiles()) {
+        ids.push(String(profile.$distinct_id));
+      }
+
+      expect(ids).toEqual(['a', 'b', 'c', 'd', 'e']);
+      expect(requests).toEqual([
+        { page: '0', sessionId: null },
+        { page: '1', sessionId: 'session-1' },
+        { page: '2', sessionId: 'session-1' },
+      ]);
+    });
   });
 });
