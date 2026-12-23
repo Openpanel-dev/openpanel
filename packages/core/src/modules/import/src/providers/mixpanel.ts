@@ -331,7 +331,6 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
         page: String(page),
         page_size: String(pageSize),
       });
-      // Page 0 opens a query session; Mixpanel rejects later pages without it.
       if (sessionId) {
         body.set('session_id', sessionId);
       }
