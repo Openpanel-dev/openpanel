@@ -375,7 +375,7 @@ export async function canShareViewLiveVisitors(
 function lockedShare(
   id: string,
   organization: { name: string },
-  project: { name: string }
+  project: { name: string; revenueCurrency: string }
 ) {
   return {
     id,
@@ -399,7 +399,7 @@ export async function getShareOverview(
       password: true,
       projectId: true,
       organization: { select: { name: true } },
-      project: { select: { name: true } },
+      project: { select: { name: true, revenueCurrency: true } },
     },
   });
 
@@ -515,7 +515,7 @@ export async function getShareDashboard(
       public: true,
       password: true,
       organization: { select: { name: true } },
-      project: { select: { name: true } },
+      project: { select: { name: true, revenueCurrency: true } },
       dashboard: { select: { name: true, filters: true } },
     },
   });
@@ -641,7 +641,7 @@ export async function getShareReport(
       password: true,
       projectId: true,
       organization: { select: { name: true } },
-      project: { select: { name: true } },
+      project: { select: { name: true, revenueCurrency: true } },
       report: true,
     },
   });

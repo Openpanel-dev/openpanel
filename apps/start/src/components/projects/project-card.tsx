@@ -8,6 +8,10 @@ import { Skeleton } from '../skeleton';
 import { LinkButton } from '../ui/button';
 import { ProjectChart } from './project-chart';
 import { useNumber } from '@/hooks/use-numer-formatter';
+import {
+  RevenueCurrencyContext,
+  useRevenueFormatter,
+} from '@/hooks/use-revenue-formatter';
 import { useTRPC } from '@/integrations/trpc/react';
 import { cn } from '@/utils/cn';
 
@@ -43,38 +47,46 @@ export function ProjectCardSkeleton() {
   );
 }
 
-function ProjectCard({ id, domain, name, organizationId }: IServiceProject) {
+function ProjectCard({
+  id,
+  domain,
+  name,
+  organizationId,
+  revenueCurrency,
+}: IServiceProject) {
   return (
-    <ProjectCardRoot>
-      <Link
-        className="col p-4 transition-transform"
-        params={{
-          organizationId,
-          projectId: id,
-        }}
-        to="/$organizationId/$projectId"
-      >
-        <div className="flex items-center gap-2 pb-2 font-medium text-lg">
-          <div className="row flex-1 gap-2">
-            {domain && <SerieIcon name={domain ?? ''} />}
-            {name}
+    <RevenueCurrencyContext.Provider value={revenueCurrency}>
+      <ProjectCardRoot>
+        <Link
+          className="col p-4 transition-transform"
+          params={{
+            organizationId,
+            projectId: id,
+          }}
+          to="/$organizationId/$projectId"
+        >
+          <div className="flex items-center gap-2 pb-2 font-medium text-lg">
+            <div className="row flex-1 gap-2">
+              {domain && <SerieIcon name={domain ?? ''} />}
+              {name}
+            </div>
           </div>
-        </div>
-        <div className="-mx-4 mb-4 aspect-[8/1]">
-          <ProjectChartOuter id={id} />
-        </div>
-        <div className="flex h-9 flex-1 gap-4 md:h-4">
-          <ProjectMetrics id={id} />
-        </div>
-      </Link>
-      <LinkButton
-        className="absolute top-2 right-2 text-muted-foreground"
-        href={`/${organizationId}/${id}/settings`}
-        variant="ghost"
-      >
-        <SettingsIcon size={16} />
-      </LinkButton>
-    </ProjectCardRoot>
+          <div className="-mx-4 mb-4 aspect-[8/1]">
+            <ProjectChartOuter id={id} />
+          </div>
+          <div className="flex h-9 flex-1 gap-4 md:h-4">
+            <ProjectMetrics id={id} />
+          </div>
+        </Link>
+        <LinkButton
+          className="absolute top-2 right-2 text-muted-foreground"
+          href={`/${organizationId}/${id}/settings`}
+          variant="ghost"
+        >
+          <SettingsIcon size={16} />
+        </LinkButton>
+      </ProjectCardRoot>
+    </RevenueCurrencyContext.Provider>
   );
 }
 
@@ -116,6 +128,7 @@ function Metric({
 }
 
 function ProjectMetrics({ id }: { id: string }) {
+  const formatRevenue = useRevenueFormatter();
   const number = useNumber();
   const trpc = useTRPC();
   const { data } = useQuery(
@@ -155,9 +168,7 @@ function ProjectMetrics({ id }: { id: string }) {
       {!!data?.metrics?.revenue && (
         <Metric
           label="Revenue"
-          value={number.currency(data?.metrics?.revenue / 100, {
-            short: true,
-          })}
+          value={formatRevenue(data?.metrics?.revenue, { short: true })}
         />
       )}
       <Metric

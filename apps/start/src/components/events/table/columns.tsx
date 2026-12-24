@@ -7,13 +7,13 @@ import { ProjectLink } from '@/components/links';
 import { ProfileAvatar } from '@/components/profiles/profile-avatar';
 import { SerieIcon } from '@/components/report-chart/common/serie-icon';
 import { KeyValueGrid } from '@/components/ui/key-value-grid';
-import { useNumber } from '@/hooks/use-numer-formatter';
+import { useRevenueFormatter } from '@/hooks/use-revenue-formatter';
 import { pushModal } from '@/modals';
 import { getProfileName } from '@/utils/getters';
 
 export function useColumns() {
+  const formatRevenue = useRevenueFormatter();
   const { openEvent } = useEventDrawer();
-  const number = useNumber();
   const columns: ColumnDef<IServiceEvent>[] = [
     {
       accessorKey: 'createdAt',
@@ -34,7 +34,7 @@ export function useColumns() {
           name === 'screen_view'
             ? path
             : name === 'revenue' && revenue
-              ? `${name} (${number.currency(revenue / 100)})`
+              ? `${name} (${formatRevenue(revenue)})`
               : name.replace(/_/g, ' ');
 
         const renderName = () => {
@@ -52,7 +52,7 @@ export function useColumns() {
           }
 
           if (name === 'revenue' && revenue) {
-            return `${name} (${number.currency(revenue / 100)})`;
+            return `${name} (${formatRevenue(revenue)})`;
           }
 
           if (name.startsWith('ai_')) {

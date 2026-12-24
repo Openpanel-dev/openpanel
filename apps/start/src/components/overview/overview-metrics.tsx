@@ -24,6 +24,7 @@ import { OverviewLiveHistogram } from './overview-live-histogram';
 import { OverviewMetricCard } from './overview-metric-card';
 import { useOverviewOptions } from '@/components/overview/useOverviewOptions';
 import { useEventQueryFilters } from '@/hooks/use-event-query-filters';
+import { useRevenueFormatter } from '@/hooks/use-revenue-formatter';
 import { useTRPC } from '@/integrations/trpc/react';
 import type { RouterOutputs } from '@/trpc/client';
 import { cn } from '@/utils/cn';
@@ -250,6 +251,7 @@ function Chart({
   projectId: string;
   shareId?: string;
 }) {
+  const formatRevenue = useRevenueFormatter();
   const { range, startDate, endDate } = useOverviewOptions();
   const trpc = useTRPC();
   const isRevenueTab = activeMetric.key === 'total_revenue';
@@ -350,11 +352,18 @@ function Chart({
       aspectRatio="auto"
       className="h-full"
       data={chartData}
-      margin={{ top: 0, right: 20, bottom: 40, left: 20 }}
+      margin={{ top: 0, right: 20, bottom: 40, left: isRevenueTab ? 56 : 20 }}
       xDataKey="date"
     >
       <Grid horizontal />
-      <YAxis numTicks={4} />
+      <YAxis
+        formatValue={
+          isRevenueTab
+            ? (value) => formatRevenue(value, { short: true })
+            : undefined
+        }
+        numTicks={4}
+      />
       <XAxis />
 
       <Area

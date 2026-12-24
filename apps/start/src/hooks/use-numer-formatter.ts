@@ -58,6 +58,7 @@ export const formatCurrency =
       const currencyFormatter = new Intl.NumberFormat(locale, {
         style: 'currency',
         currency,
+        currencyDisplay: 'narrowSymbol',
         minimumFractionDigits: 0,
         maximumFractionDigits: 0,
       });
@@ -69,6 +70,7 @@ export const formatCurrency =
     return new Intl.NumberFormat(locale, {
       style: 'currency',
       currency,
+      currencyDisplay: 'narrowSymbol',
       minimumFractionDigits: 0,
       maximumFractionDigits: 1,
     }).format(amount);

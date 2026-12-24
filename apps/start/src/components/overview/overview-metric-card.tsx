@@ -13,6 +13,7 @@ import { Skeleton } from '../skeleton';
 import { formatCost, formatLatency } from '@/components/ai/ai-format';
 import { useFormatDateInterval } from '@/hooks/use-format-date-interval';
 import { fancyMinutes, useNumber } from '@/hooks/use-numer-formatter';
+import { useRevenueFormatter } from '@/hooks/use-revenue-formatter';
 import { cn } from '@/utils/cn';
 import { formatDate as formatAbsoluteDate, timeAgo } from '@/utils/date';
 
@@ -201,6 +202,7 @@ const VALUE_CLASS =
 
 function MetricValue({ value, unit }: { value: number; unit?: MetricUnit }) {
   const number = useNumber();
+  const formatRevenue = useRevenueFormatter();
 
   if (unit === 'date') {
     return (
@@ -231,11 +233,10 @@ function MetricValue({ value, unit }: { value: number; unit?: MetricUnit }) {
   }
 
   if (unit === 'currency') {
-    const amount = value / 100;
     return (
       <span className={VALUE_CLASS}>
-        {number.currency(amount, {
-          short: Math.abs(amount) >= FULL_NUMBER_LIMIT,
+        {formatRevenue(value, {
+          short: Math.abs(value / 100) >= FULL_NUMBER_LIMIT,
         })}
       </span>
     );

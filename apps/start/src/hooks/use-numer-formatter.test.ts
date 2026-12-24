@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fancyMinutes } from './use-numer-formatter';
+import { fancyMinutes, formatCurrency } from './use-numer-formatter';
 
 describe('fancyMinutes', () => {
   it('carries rounded-up seconds into the minute', () => {
@@ -18,5 +18,17 @@ describe('fancyMinutes', () => {
     expect(fancyMinutes(3600)).toBe('1h 0m');
     expect(fancyMinutes(3659)).toBe('1h 0m');
     expect(fancyMinutes(3599.6)).toBe('1h 0m');
+  });
+});
+
+describe('formatCurrency with a project currency', () => {
+  const currency = formatCurrency('en-US');
+
+  it('uses the narrow symbol', () => {
+    expect(currency(161_251, { currency: 'IDR' })).toBe('Rp\u00a0161,251');
+  });
+
+  it('keeps the US dollar default', () => {
+    expect(currency(29)).toBe('$29');
   });
 });

@@ -6,6 +6,7 @@ import { Tooltiper } from '../ui/tooltip';
 import { WidgetTable, type Props as WidgetTableProps } from '../widget-table';
 import { useEventQueryFilters } from '@/hooks/use-event-query-filters';
 import { useNumber } from '@/hooks/use-numer-formatter';
+import { useRevenueFormatter } from '@/hooks/use-revenue-formatter';
 import type { RouterOutputs } from '@/trpc/client';
 import { cn } from '@/utils/cn';
 
@@ -279,6 +280,7 @@ export function OverviewWidgetTablePages({
   }[];
   showDomain?: boolean;
 }) {
+  const formatRevenue = useRevenueFormatter();
   const [_filters, setFilter] = useEventQueryFilters();
   const number = useNumber();
   const maxSessions = Math.max(...data.map((item) => item.sessions));
@@ -352,7 +354,7 @@ export function OverviewWidgetTablePages({
                         className="font-semibold"
                         style={{ color: '#3ba974' }}
                       >
-                        {revenue > 0 ? number.currency(revenue / 100) : '-'}
+                        {revenue > 0 ? formatRevenue(revenue) : '-'}
                       </span>
                       <RevenuePieChart percentage={revenuePercentage} />
                     </div>
@@ -416,6 +418,7 @@ export function OverviewWidgetTableEntries({
   }[];
   showDomain?: boolean;
 }) {
+  const formatRevenue = useRevenueFormatter();
   const [_filters, setFilter] = useEventQueryFilters();
   const number = useNumber();
   const maxSessions = Math.max(...data.map((item) => item.sessions));
@@ -489,7 +492,7 @@ export function OverviewWidgetTableEntries({
                         className="font-semibold"
                         style={{ color: '#3ba974' }}
                       >
-                        {revenue > 0 ? number.currency(revenue / 100) : '-'}
+                        {revenue > 0 ? formatRevenue(revenue) : '-'}
                       </span>
                       <RevenuePieChart percentage={revenuePercentage} />
                     </div>
@@ -617,6 +620,7 @@ export function OverviewWidgetTableGeneric({
     ) => React.ReactNode;
   };
 }) {
+  const formatRevenue = useRevenueFormatter();
   const number = useNumber();
   const maxSessions = Math.max(...data.map((item) => item.sessions));
   const totalRevenue = data.reduce((sum, item) => sum + (item.revenue ?? 0), 0);
@@ -651,7 +655,7 @@ export function OverviewWidgetTableGeneric({
                         style={{ color: '#3ba974' }}
                       >
                         {revenue > 0
-                          ? number.currency(revenue / 100, { short: true })
+                          ? formatRevenue(revenue, { short: true })
                           : '-'}
                       </span>
                       <RevenuePieChart percentage={revenuePercentage} />

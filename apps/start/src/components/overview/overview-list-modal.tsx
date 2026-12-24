@@ -5,6 +5,7 @@ import type React from 'react';
 import { useMemo, useRef, useState } from 'react';
 import { Input } from '../ui/input';
 import { useNumber } from '@/hooks/use-numer-formatter';
+import { useRevenueFormatter } from '@/hooks/use-revenue-formatter';
 import { ModalContent } from '@/modals/Modal/Container';
 
 const ROW_HEIGHT = 36;
@@ -80,6 +81,7 @@ export function OverviewListModal<T extends OverviewListItem>({
   showPageviews = true,
   showSessions = true,
 }: OverviewListModalProps<T>) {
+  const formatRevenue = useRevenueFormatter();
   const [searchQuery, setSearchQuery] = useState('');
   const scrollAreaRef = useRef<HTMLDivElement>(null);
   const number = useNumber();
@@ -208,9 +210,7 @@ export function OverviewListModal<T extends OverviewListItem>({
                         style={{ color: '#3ba974' }}
                       >
                         {(item.revenue ?? 0) > 0
-                          ? number.currency((item.revenue ?? 0) / 100, {
-                              short: true,
-                            })
+                          ? formatRevenue(item.revenue ?? 0, { short: true })
                           : '-'}
                       </span>
                       <RevenuePieChart percentage={revenuePercentage} />

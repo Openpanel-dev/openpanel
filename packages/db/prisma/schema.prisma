@@ -339,6 +339,8 @@ model Project {
   cors                       String[]      @default([])
   crossDomain                Boolean       @default(false)
   allowUnsafeRevenueTracking Boolean       @default(false)
+  /// ISO 4217 code used to display revenue
+  revenueCurrency            String        @default("USD")
   // AI observability: false keeps prompts, completions and tool definitions
   // out of ai_events; tokens, cost and latency are stored either way.
   aiStoreContent             Boolean       @default(true)

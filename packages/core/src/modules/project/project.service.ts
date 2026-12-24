@@ -400,6 +400,7 @@ export function createProjectService(
       cors?: string[];
       crossDomain?: boolean;
       allowUnsafeRevenueTracking?: boolean;
+      revenueCurrency?: string;
       aiStoreContent?: boolean;
       filters?: IProjectFilters[];
     }
@@ -430,6 +431,9 @@ export function createProjectService(
     }
     if (input.allowUnsafeRevenueTracking !== undefined) {
       updateData.allowUnsafeRevenueTracking = input.allowUnsafeRevenueTracking;
+    }
+    if (input.revenueCurrency !== undefined) {
+      updateData.revenueCurrency = input.revenueCurrency;
     }
     if (input.aiStoreContent !== undefined) {
       updateData.aiStoreContent = input.aiStoreContent;

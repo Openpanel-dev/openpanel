@@ -75,6 +75,7 @@ export const projectRouter = createTRPCRouter({
           cors: input.cors,
           crossDomain: input.crossDomain,
           allowUnsafeRevenueTracking: input.allowUnsafeRevenueTracking,
+          revenueCurrency: input.revenueCurrency,
           aiStoreContent: input.aiStoreContent,
           filters: input.filters,
         }
