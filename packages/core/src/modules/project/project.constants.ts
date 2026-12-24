@@ -82,6 +82,10 @@ export const zProjectFilters = z.discriminatedUnion('type', [
 ]);
 export type IProjectFilters = z.infer<typeof zProjectFilters>;
 
+export const zCurrencyCode = z
+  .string()
+  .regex(/^[A-Z]{3}$/, 'Use a three letter ISO 4217 code');
+
 export const zProject = z.object({
   id: z.string(),
   name: z.string().min(1),
@@ -90,6 +94,7 @@ export const zProject = z.object({
   cors: z.array(z.string()).default([]),
   crossDomain: z.boolean().default(false),
   allowUnsafeRevenueTracking: z.boolean().default(false),
+  revenueCurrency: zCurrencyCode.default('USD'),
   aiStoreContent: z.boolean().default(true),
 });
 export type IProjectEdit = z.infer<typeof zProject>;
@@ -102,6 +107,7 @@ export const zProjectUpdate = z.object({
   cors: z.array(z.string()).optional(),
   crossDomain: z.boolean().optional(),
   allowUnsafeRevenueTracking: z.boolean().optional(),
+  revenueCurrency: zCurrencyCode.optional(),
   aiStoreContent: z.boolean().optional(),
 });
 export type IProjectUpdate = z.infer<typeof zProjectUpdate>;
