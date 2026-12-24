@@ -45,7 +45,7 @@ const dashboardShareStore = new Map<string, FakeDashboardShare>();
 const reportShareStore = new Map<string, FakeReportShare>();
 
 const ORG = { name: 'Acme Inc' };
-const PROJECT = { name: 'Landing page' };
+const PROJECT = { revenueCurrency: 'USD', name: 'Landing page' };
 
 function findOverviewByProjectId(projectId: string) {
   return [...overviewStore.values()].find((s) => s.projectId === projectId);
