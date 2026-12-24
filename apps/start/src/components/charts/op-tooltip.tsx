@@ -11,6 +11,7 @@ import { ChartTooltip, type ChartTooltipProps } from './tooltip/chart-tooltip';
 import { SerieIcon } from '@/components/report-chart/common/serie-icon';
 import { useFormatDateInterval } from '@/hooks/use-format-date-interval';
 import { fancyMinutes, useNumber } from '@/hooks/use-numer-formatter';
+import { useRevenueFormatter } from '@/hooks/use-revenue-formatter';
 import { cn } from '@/utils/cn';
 
 const TOOLTIP_MIN_WIDTH = 168;
@@ -394,6 +395,7 @@ export function OPTooltipCard({
 
 function OPTooltipRowView({ row }: { row: OPTooltipRow }) {
   const number = useNumber();
+  const formatRevenue = useRevenueFormatter();
   const hasValue = row.value != null;
   const prev = row.previous ?? null;
   const showPrev = prev != null;
@@ -402,7 +404,9 @@ function OPTooltipRowView({ row }: { row: OPTooltipRow }) {
   const diff =
     showDiff && hasValue ? getPreviousMetric(row.value!, prev) : null;
   const formatValue = (value: number) =>
-    row.format ? row.format(value) : formatOPValue(value, row.unit, number);
+    row.format
+      ? row.format(value)
+      : formatOPValue(value, row.unit, number, formatRevenue);
 
   return (
     <div className="flex gap-2">
@@ -444,7 +448,12 @@ function OPTooltipRowView({ row }: { row: OPTooltipRow }) {
               >
                 <span className="text-muted-foreground">{s.label}</span>
                 <span style={s.color ? { color: s.color } : undefined}>
-                  {formatOPValue(s.value as number | string, s.unit, number)}
+                  {formatOPValue(
+                    s.value as number | string,
+                    s.unit,
+                    number,
+                    formatRevenue
+                  )}
                 </span>
               </div>
             ))}
@@ -458,7 +467,8 @@ function OPTooltipRowView({ row }: { row: OPTooltipRow }) {
 function formatOPValue(
   value: number | string | null | undefined,
   unit: OPTooltipUnit | undefined,
-  number: ReturnType<typeof useNumber>
+  number: ReturnType<typeof useNumber>,
+  formatRevenue: ReturnType<typeof useRevenueFormatter>
 ): string {
   if (value == null) {
     return '–';
@@ -469,8 +479,7 @@ function formatOPValue(
 
   switch (unit) {
     case 'currency':
-      // Stored in cents — convert to dollars
-      return number.currency(value / 100, { short: true });
+      return formatRevenue(value, { short: true });
     case 'min':
       return fancyMinutes(value);
     case 'pct':
