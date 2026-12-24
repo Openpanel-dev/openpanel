@@ -12,11 +12,18 @@ import { InputWithLabel, WithLabel } from '@/components/forms/input-with-label';
 import TagInput from '@/components/forms/tag-input';
 import { Button } from '@/components/ui/button';
 import { CheckboxInput } from '@/components/ui/checkbox';
+import { Combobox } from '@/components/ui/combobox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Widget, WidgetBody, WidgetHead } from '@/components/widget';
 import { handleError, useTRPC } from '@/integrations/trpc/react';
+
+const currencyNames = new Intl.DisplayNames('en-US', { type: 'currency' });
+const currencies = Intl.supportedValuesOf('currency').map((code) => ({
+  value: code,
+  label: `${code} - ${currencyNames.of(code)}`,
+}));
 
 type Props = { project: IServiceProjectWithClients };
 
@@ -27,6 +34,7 @@ const validator = zProject.pick({
   cors: true,
   crossDomain: true,
   allowUnsafeRevenueTracking: true,
+  revenueCurrency: true,
 });
 type IForm = z.infer<typeof validator>;
 
@@ -41,6 +49,7 @@ export default function EditProjectDetails({ project }: Props) {
       cors: project.cors,
       crossDomain: project.crossDomain,
       allowUnsafeRevenueTracking: project.allowUnsafeRevenueTracking,
+      revenueCurrency: project.revenueCurrency,
     },
   });
   const trpc = useTRPC();
@@ -195,6 +204,25 @@ export default function EditProjectDetails({ project }: Props) {
                 </WithLabel>
               );
             }}
+          />
+
+          <Controller
+            control={form.control}
+            name="revenueCurrency"
+            render={({ field }) => (
+              <WithLabel label="Revenue currency">
+                <Combobox
+                  items={currencies}
+                  onChange={field.onChange}
+                  placeholder="Select a currency"
+                  searchable
+                  value={field.value}
+                />
+                <div className="mt-2 text-muted-foreground text-sm">
+                  Changes how revenue is displayed. Amounts are not converted.
+                </div>
+              </WithLabel>
+            )}
           />
 
           <Button
