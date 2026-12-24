@@ -64,7 +64,10 @@ import {
   zRange,
   zReport,
 } from '../report/report.constants';
-import { getChartStartEndDate } from '../report/src/chart-dates';
+import {
+  DATE_ONLY_REGEX,
+  getChartStartEndDate,
+} from '../report/src/chart-dates';
 import { querySessionsCore } from '../session/session.service';
 import {
   resolveExportProjectId,
@@ -179,6 +182,22 @@ function parseDateParam(value: string | undefined): Date | undefined {
   return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 }
 
+/**
+ * A bare date passes through so that it keeps naming a whole day of the
+ * project; a timestamp is converted to the project's wall-clock time.
+ */
+function toProjectDate(value: string | null | undefined, timezone: string) {
+  if (!value) {
+    return undefined;
+  }
+  if (DATE_ONLY_REGEX.test(value)) {
+    return value;
+  }
+  return DateTime.fromISO(value)
+    .setZone(timezone)
+    .toFormat('yyyy-MM-dd HH:mm:ss');
+}
+
 export const exportRoutes = defineRoutes((app) =>
   app
     // Query-string coercion, LOCAL to this surface (see http/query.ts).
@@ -271,16 +290,8 @@ export const exportRoutes = defineRoutes((app) =>
 
         return ctx.services.chart.execute({
           ...rest,
-          startDate: rest.startDate
-            ? DateTime.fromISO(rest.startDate)
-                .setZone(timezone)
-                .toFormat('yyyy-MM-dd HH:mm:ss')
-            : undefined,
-          endDate: rest.endDate
-            ? DateTime.fromISO(rest.endDate)
-                .setZone(timezone)
-                .toFormat('yyyy-MM-dd HH:mm:ss')
-            : undefined,
+          startDate: toProjectDate(rest.startDate, timezone),
+          endDate: toProjectDate(rest.endDate, timezone),
           projectId: resolved.projectId,
           series: eventSeries,
           chartType: 'linear',
