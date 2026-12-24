@@ -24,6 +24,7 @@ interface ProjectDetails {
   cors: string[];
   crossDomain: boolean;
   allowUnsafeRevenueTracking: boolean;
+  revenueCurrency: string;
   filters: { type: string; ip?: string; profileId?: string }[];
   deleteAt: string | null;
 }
@@ -69,6 +70,7 @@ function resetDetails() {
     cors: [],
     crossDomain: false,
     allowUnsafeRevenueTracking: false,
+    revenueCurrency: 'USD',
   });
 }
 
@@ -125,6 +127,7 @@ test.describe('details', () => {
       cors: ['https://allowed.example.com', '*'],
       crossDomain: true,
       allowUnsafeRevenueTracking: true,
+      revenueCurrency: 'USD',
     });
 
     await page.reload();
