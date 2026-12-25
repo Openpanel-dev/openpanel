@@ -77,3 +77,35 @@ describe('umami remote file SSRF guard', () => {
     expect(hits).toEqual([]);
   });
 });
+
+describe('umami page url', () => {
+  const provider = new UmamiProvider('pid', {
+    provider: 'umami',
+    type: 'file',
+    fileUrl: 'https://files.example/export.csv',
+    projectMapper: [],
+  });
+
+  // Umami exports the query without its "?".
+  it.each([
+    'utm_source=google&plan=pro',
+    '?utm_source=google&plan=pro',
+  ])('keeps the query %s out of the path', (url_query) => {
+    const event = provider.transformEvent({
+      event_type: 1,
+      event_name: '',
+      created_at: new Date('2025-01-01T10:00:00Z'),
+      event_id: 'e1',
+      session_id: 's1',
+      website_id: 'w1',
+      hostname: 'shop.example',
+      url_path: '/pricing',
+      url_query,
+    });
+
+    expect(event.origin).toBe('https://shop.example');
+    expect(event.path).toBe('/pricing');
+    expect(event.properties['__query.utm_source']).toBe('google');
+    expect(event.properties['__query.plan']).toBe('pro');
+  });
+});

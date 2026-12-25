@@ -273,8 +273,10 @@ export class UmamiProvider extends BaseImportProvider<UmamiRawEvent> {
       });
     const profileId = rawEvent.distinct_id || deviceId;
 
+    // Umami stores the query without its "?".
+    const urlQuery = rawEvent.url_query?.replace(/^\??(?=.)/, '?');
     const url = rawEvent.url_path
-      ? `https://${[rawEvent.hostname, rawEvent.url_path, rawEvent.url_query]
+      ? `https://${[rawEvent.hostname, rawEvent.url_path, urlQuery]
           .filter(Boolean)
           .join('')}`
       : '';
