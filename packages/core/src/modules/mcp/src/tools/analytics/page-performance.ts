@@ -107,6 +107,7 @@ export function registerPagePerformanceTools(
               'pageviews',
               'bounce_rate',
               'avg_duration',
+              'origin',
             ],
             sum: ['sessions', 'pageviews'],
             sortedBy: col,

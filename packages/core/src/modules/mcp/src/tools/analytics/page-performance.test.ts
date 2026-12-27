@@ -184,6 +184,25 @@ describe('get_page_performance — sorting', () => {
     makePage({ path: '/c', bounce_rate: 50, sessions: 30 }),
   ];
 
+  it('keeps metrics with their origin when hosts share a path and title', async () => {
+    const blog = makePage({
+      origin: 'https://blog.example.com',
+      sessions: 10,
+      pageviews: 15,
+      bounce_rate: 80,
+      avg_duration: 0.5,
+    });
+    const docs = makePage({ origin: 'https://docs.example.com' });
+    mockGetTopPages.mockResolvedValue([blog, docs]);
+
+    const server = makeServer() as any;
+    registerPagePerformanceTools(server, TOOLS);
+    const result = await server.invoke({ projectId: READ_CTX.projectId });
+
+    expect(mockGetTopPages).toHaveBeenCalledTimes(1);
+    expect(rowsOf(JSON.parse(result.content[0].text))).toEqual([docs, blog]);
+  });
+
   it('sorts by sessions descending by default', async () => {
     mockGetTopPages.mockResolvedValue([...pages]);
 
