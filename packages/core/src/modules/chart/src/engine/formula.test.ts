@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { evaluateFormula, isValidFormula } from './formula';
+import { evaluateFormula, getFormulaKind, isValidFormula } from './formula';
 
 const scope = { A: 10, B: 4, C: 0 };
 
@@ -119,5 +119,70 @@ run()`;
   it('rejects unparseable and oversized input', () => {
     expect(isValidFormula('A +')).toBe(false);
     expect(isValidFormula('A'.repeat(1001))).toBe(false);
+  });
+});
+
+describe('getFormulaKind', () => {
+  // A, B and C add up over time, D is itself a rate, E is unclear.
+  const kinds = {
+    A: 'total',
+    B: 'total',
+    C: 'total',
+    D: 'rate',
+    E: undefined,
+  } as const;
+
+  it.each([
+    'A / B',
+    'A / B * 100',
+    '100 * A / B',
+    'A / (A + B)',
+    '(A - B) / A',
+    '1 - A / B',
+    'A * 2 / (B / 3)',
+    '-A / +B',
+    'A / B + B / C',
+    '(A / B) / (C / B)',
+    '1 / (A / B)',
+    'D * 100',
+  ])('%s is a rate', (formula) => {
+    expect(getFormulaKind(formula, kinds)).toBe('rate');
+  });
+
+  it.each([
+    'A',
+    'A + B',
+    'A - B',
+    'A * 2',
+    '2 * A',
+    'A / 2',
+    '-(A + B)',
+  ])('%s is a total', (formula) => {
+    expect(getFormulaKind(formula, kinds)).toBe('total');
+  });
+
+  it.each(['7', '1 + 2', '1 / 2'])('%s is a constant', (formula) => {
+    expect(getFormulaKind(formula, kinds)).toBe('constant');
+  });
+
+  it.each([
+    'A * B',
+    'A + 1',
+    '1 / A',
+    'A / (B + 1)',
+    'A + A / B',
+    'A / B * C',
+    'A * B / (C * C)',
+    'A / (B / C)',
+    'A % B',
+    'A ^ 2 / B ^ 2',
+    'round(A / B, 1)',
+    'max(A, B) / A',
+    'E / A',
+    'A / F',
+    'A /',
+    'matrix([[A]])',
+  ])('%s is unclear', (formula) => {
+    expect(getFormulaKind(formula, kinds)).toBeUndefined();
   });
 });

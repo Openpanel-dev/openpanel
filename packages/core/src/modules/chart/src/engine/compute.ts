@@ -1,8 +1,41 @@
 import { round } from '@openpanel/shared';
-import type { IChartFormula } from '../../../report/report.constants';
+import type {
+  IChartEventSegment,
+  IChartFormula,
+} from '../../../report/report.constants';
 import { alphabetIds } from '../../../report/report.constants';
-import { evaluateFormula } from './formula';
+import { evaluateFormula, type FormulaKind, getFormulaKind } from './formula';
 import type { ConcreteSeries } from './types';
+
+/**
+ * Segments with a figure for the whole period: their points add up, or, for
+ * `user`, the query returns it. Averages, percentiles and unique groups have none.
+ */
+const PERIOD_TOTAL_SEGMENTS = new Set<IChartEventSegment>([
+  'event',
+  'user',
+  'session',
+  'one_event_per_user',
+  'property_sum',
+]);
+
+function getPeriodValue(serie: ConcreteSeries | undefined): number {
+  if (!serie) {
+    return 0;
+  }
+  if (serie.period) {
+    return serie.period.value;
+  }
+  const { definition, data } = serie;
+  if (definition.type === 'event' && definition.segment === 'user') {
+    // Someone active on two days is one user of the period. Filled points carry 0.
+    const uniqueUsers = data.find((point) => point.total_count)?.total_count;
+    if (uniqueUsers) {
+      return uniqueUsers;
+    }
+  }
+  return data.reduce((total, point) => total + (point.count ?? 0), 0);
+}
 
 /** Formulas reference the event series by alphabet ID (A, B, C, ...). */
 export function compute(
@@ -11,21 +44,32 @@ export function compute(
     type: 'event' | 'formula';
     id?: string;
     formula?: string;
+    segment?: IChartEventSegment;
   }>,
   /** `date` holds a bucket label, already in order, rather than a date. */
   { datesAreBuckets = false }: { datesAreBuckets?: boolean } = {}
 ): ConcreteSeries[] {
   const results: ConcreteSeries[] = [...fetchedSeries];
+  const seriesKinds: Record<string, FormulaKind | undefined> = {};
 
   // In definition order: a formula may reference an earlier formula.
   definitions.forEach((definition, formulaIndex) => {
+    const alphaId = alphabetIds[formulaIndex];
     if (definition.type !== 'formula') {
+      if (alphaId && PERIOD_TOTAL_SEGMENTS.has(definition.segment ?? 'event')) {
+        seriesKinds[alphaId] = 'total';
+      }
       return;
     }
 
     const formula = definition as IChartFormula;
     if (!formula.formula) {
       return;
+    }
+
+    const kind = getFormulaKind(formula.formula, seriesKinds);
+    if (alphaId) {
+      seriesKinds[alphaId] = kind;
     }
 
     // Series sharing a breakdown signature are computed together. `results`
@@ -99,7 +143,14 @@ export function compute(
           }
           const totalCount =
             source?.data.find((d) => d.total_count != null)?.total_count ?? 0;
-          return [{ readableId, countByDate, totalCount }];
+          return [
+            {
+              readableId,
+              countByDate,
+              totalCount,
+              periodValue: getPeriodValue(source),
+            },
+          ];
         });
 
       // total_count is constant across all dates for a breakdown group, so
@@ -108,6 +159,13 @@ export function compute(
       for (const dependency of dependencies) {
         totalCountScope[dependency.readableId] = dependency.totalCount;
       }
+
+      const periodScope = Object.fromEntries(
+        dependencies.map(({ readableId, periodValue }) => [
+          readableId,
+          periodValue,
+        ])
+      );
 
       const totalCountResult = evaluateFormula(
         formula.formula,
@@ -154,6 +212,15 @@ export function compute(
         },
         data: formulaData,
         definition: formula,
+        // Buckets are not periods: there is nothing to total across them.
+        ...(kind && !datesAreBuckets
+          ? {
+              period: {
+                kind,
+                value: evaluateFormula(formula.formula, periodScope) ?? 0,
+              },
+            }
+          : {}),
       };
 
       results.push(formulaSeries);

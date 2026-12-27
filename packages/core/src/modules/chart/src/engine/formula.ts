@@ -103,10 +103,10 @@ function assertAllowedNode(node: mathjs.MathNode): void {
 }
 
 /**
- * Parse and validate a formula, returning a compiled expression.
+ * Parse and validate a formula.
  * Throws {@link InvalidFormulaError} for anything outside plain arithmetic.
  */
-function compileFormula(formula: string): mathjs.EvalFunction {
+function parseFormula(formula: string): mathjs.MathNode {
   if (formula.length > MAX_FORMULA_LENGTH) {
     throw new InvalidFormulaError('formula is too long');
   }
@@ -122,7 +122,11 @@ function compileFormula(formula: string): mathjs.EvalFunction {
   // applied to the whole expression tree rather than a hand-rolled walk.
   node.traverse(assertAllowedNode);
 
-  return node.compile();
+  return node;
+}
+
+function compileFormula(formula: string): mathjs.EvalFunction {
+  return parseFormula(formula).compile();
 }
 
 /**
@@ -190,4 +194,81 @@ export function evaluateFormula(
   }
 
   return result;
+}
+
+/**
+ * How a value behaves over time: a `total` adds up across buckets, a `rate` is
+ * one total over another and does not.
+ */
+export type FormulaKind = 'constant' | 'total' | 'rate';
+
+function combineKinds(
+  operator: string,
+  left: FormulaKind,
+  right: FormulaKind
+): FormulaKind | undefined {
+  const hasTotal = left === 'total' || right === 'total';
+  switch (operator) {
+    case 'add':
+    case 'subtract':
+      if (left === right) {
+        return left;
+      }
+      return hasTotal ? undefined : 'rate';
+    case 'multiply':
+      if (left === 'constant') {
+        return right;
+      }
+      if (right === 'constant') {
+        return left;
+      }
+      return hasTotal ? undefined : 'rate';
+    case 'divide':
+      if (right === 'constant') {
+        return left;
+      }
+      return left === right || !hasTotal ? 'rate' : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function nodeKind(
+  node: mathjs.MathNode,
+  seriesKinds: Record<string, FormulaKind | undefined>
+): FormulaKind | undefined {
+  switch (node.type) {
+    case 'ConstantNode':
+      return 'constant';
+    case 'SymbolNode':
+      return seriesKinds[(node as mathjs.SymbolNode).name];
+    case 'ParenthesisNode':
+      return nodeKind((node as mathjs.ParenthesisNode).content, seriesKinds);
+    case 'OperatorNode': {
+      const { fn, args } = node as mathjs.OperatorNode;
+      const [left, right] = args.map((arg) => nodeKind(arg, seriesKinds));
+      if (fn === 'unaryMinus' || fn === 'unaryPlus') {
+        return left;
+      }
+      return left && right ? combineKinds(fn, left, right) : undefined;
+    }
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * What a formula yields, given what each series it references is. Undefined
+ * when that is unclear (`A * B`, `A / (B + 1)`, any function call), so callers
+ * can keep treating its points as plain values.
+ */
+export function getFormulaKind(
+  formula: string,
+  seriesKinds: Record<string, FormulaKind | undefined>
+): FormulaKind | undefined {
+  try {
+    return nodeKind(parseFormula(formula), seriesKinds);
+  } catch {
+    return undefined;
+  }
 }

@@ -9,6 +9,19 @@ function periodKey(serie: ConcreteSeries): string {
   return `${serie.definitionIndex}:::${serie.name.slice(1).join(':::')}`;
 }
 
+function getPeriodRate({ period }: ConcreteSeries): number | undefined {
+  return period?.kind === 'rate' ? round(period.value, 2) : undefined;
+}
+
+/**
+ * The values a series' sum and average run over. Daily rates neither add up nor
+ * average to the period's rate, so a rate has one value: that of the period.
+ */
+function getSummaryValues(serie: ConcreteSeries): number[] {
+  const rate = getPeriodRate(serie);
+  return rate === undefined ? serie.data.map((point) => point.count) : [rate];
+}
+
 /**
  * Format concrete series into FinalChart format (backward compatible)
  * TODO: Migrate frontend to use cleaner ChartResponse format
@@ -79,9 +92,10 @@ export function format(
     }
 
     const counts = cs.data.map((d) => d.count);
+    const summaryValues = getSummaryValues(cs);
     const metrics = {
-      sum: sum(counts),
-      average: round(average(counts), 2),
+      sum: sum(summaryValues),
+      average: round(average(summaryValues), 2),
       min: min(counts),
       max: max(counts),
       count: cs.data.find((item) => !!item.total_count)?.total_count,
@@ -109,11 +123,11 @@ export function format(
               previous: {
                 sum: getPreviousMetric(
                   metrics.sum,
-                  sum(previousSerie.data.map((d) => d.count))
+                  sum(getSummaryValues(previousSerie))
                 ),
                 average: getPreviousMetric(
                   metrics.average,
-                  round(average(previousSerie.data.map((d) => d.count)), 2)
+                  round(average(getSummaryValues(previousSerie)), 2)
                 ),
                 min: getPreviousMetric(
                   metrics.min,
@@ -159,9 +173,15 @@ export function format(
   const allValues = visibleConcreteSeries.flatMap((cs) =>
     cs.data.map((d) => d.count)
   );
+  const allSummaryValues = visibleConcreteSeries.flatMap(getSummaryValues);
+  // A rate counts once per point here, so it weighs as much as other series.
+  const allAverageValues = visibleConcreteSeries.flatMap((cs) => {
+    const rate = getPeriodRate(cs);
+    return cs.data.map((point) => rate ?? point.count);
+  });
   const globalMetrics = {
-    sum: sum(allValues),
-    average: round(average(allValues), 2),
+    sum: sum(allSummaryValues),
+    average: round(average(allAverageValues), 2),
     min: min(allValues),
     max: max(allValues),
     count: undefined as number | undefined,
