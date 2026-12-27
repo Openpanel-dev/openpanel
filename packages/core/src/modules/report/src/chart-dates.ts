@@ -242,7 +242,7 @@ export function getDatesFromRange(
   };
 }
 
-const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+export const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 function normalizeBoundary(value: string, boundary: 'start' | 'end'): string {
   if (DATE_ONLY_REGEX.test(value)) {

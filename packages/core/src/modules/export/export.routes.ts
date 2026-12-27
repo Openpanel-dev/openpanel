@@ -64,7 +64,11 @@ import {
   zRange,
   zReport,
 } from '../report/report.constants';
-import { getChartStartEndDate } from '../report/src/chart-dates';
+import {
+  DATE_ONLY_REGEX,
+  getChartStartEndDate,
+  getDatesFromRange,
+} from '../report/src/chart-dates';
 import { querySessionsCore } from '../session/session.service';
 import {
   resolveExportProjectId,
@@ -179,6 +183,25 @@ function parseDateParam(value: string | undefined): Date | undefined {
   return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 }
 
+/**
+ * A bare date passes through so that it keeps naming a whole day of the
+ * project; a timestamp is converted to the project's wall-clock time. An
+ * unparseable value is treated as absent, as in `parseDateParam`.
+ */
+function toProjectDate(value: string | null | undefined, timezone: string) {
+  if (!value) {
+    return undefined;
+  }
+  const parsed = DateTime.fromISO(value);
+  if (!parsed.isValid) {
+    return undefined;
+  }
+  if (DATE_ONLY_REGEX.test(value)) {
+    return value;
+  }
+  return parsed.setZone(timezone).toFormat('yyyy-MM-dd HH:mm:ss');
+}
+
 export const exportRoutes = defineRoutes((app) =>
   app
     // Query-string coercion, LOCAL to this surface (see http/query.ts).
@@ -269,18 +292,17 @@ export const exportRoutes = defineRoutes((app) =>
           filters: event.filters ?? [],
         }));
 
+        const startDate = toProjectDate(rest.startDate, timezone);
+        let endDate = toProjectDate(rest.endDate, timezone);
+        if (startDate && !endDate) {
+          // The chart engine drops a start date that comes without an end.
+          endDate = getDatesFromRange(rest.range, timezone).endDate;
+        }
+
         return ctx.services.chart.execute({
           ...rest,
-          startDate: rest.startDate
-            ? DateTime.fromISO(rest.startDate)
-                .setZone(timezone)
-                .toFormat('yyyy-MM-dd HH:mm:ss')
-            : undefined,
-          endDate: rest.endDate
-            ? DateTime.fromISO(rest.endDate)
-                .setZone(timezone)
-                .toFormat('yyyy-MM-dd HH:mm:ss')
-            : undefined,
+          startDate,
+          endDate,
           projectId: resolved.projectId,
           series: eventSeries,
           chartType: 'linear',
