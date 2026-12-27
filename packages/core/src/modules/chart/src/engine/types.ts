@@ -3,6 +3,7 @@ import type {
   IChartEventItem,
   IReportInputWithDates,
 } from '../../../report/report.constants';
+import type { FormulaKind } from './formula';
 
 /** What the user asked for: one event or formula series from the report. */
 export type SeriesDefinition = IChartEventItem;
@@ -35,6 +36,8 @@ export interface ConcreteSeries {
     total_count?: number;
   }>;
   definition: SeriesDefinition;
+  /** A formula applied to its inputs over the whole period instead of per point. */
+  period?: { kind: FormulaKind; value: number };
 }
 
 export interface Plan {

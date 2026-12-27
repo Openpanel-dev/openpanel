@@ -10,6 +10,16 @@ function periodKey(serie: ConcreteSeries): string {
 }
 
 /**
+ * The values a series' sum and average run over. Daily rates neither add up nor
+ * average to the period's rate, so a rate has one value: that of the period.
+ */
+function getSummaryValues({ data, period }: ConcreteSeries): number[] {
+  return period?.kind === 'rate'
+    ? [round(period.value, 2)]
+    : data.map((point) => point.count);
+}
+
+/**
  * Format concrete series into FinalChart format (backward compatible)
  * TODO: Migrate frontend to use cleaner ChartResponse format
  */
@@ -79,9 +89,10 @@ export function format(
     }
 
     const counts = cs.data.map((d) => d.count);
+    const summaryValues = getSummaryValues(cs);
     const metrics = {
-      sum: sum(counts),
-      average: round(average(counts), 2),
+      sum: sum(summaryValues),
+      average: round(average(summaryValues), 2),
       min: min(counts),
       max: max(counts),
       count: cs.data.find((item) => !!item.total_count)?.total_count,
@@ -109,11 +120,11 @@ export function format(
               previous: {
                 sum: getPreviousMetric(
                   metrics.sum,
-                  sum(previousSerie.data.map((d) => d.count))
+                  sum(getSummaryValues(previousSerie))
                 ),
                 average: getPreviousMetric(
                   metrics.average,
-                  round(average(previousSerie.data.map((d) => d.count)), 2)
+                  round(average(getSummaryValues(previousSerie)), 2)
                 ),
                 min: getPreviousMetric(
                   metrics.min,
@@ -159,9 +170,10 @@ export function format(
   const allValues = visibleConcreteSeries.flatMap((cs) =>
     cs.data.map((d) => d.count)
   );
+  const allSummaryValues = visibleConcreteSeries.flatMap(getSummaryValues);
   const globalMetrics = {
-    sum: sum(allValues),
-    average: round(average(allValues), 2),
+    sum: sum(allSummaryValues),
+    average: round(average(allSummaryValues), 2),
     min: min(allValues),
     max: max(allValues),
     count: undefined as number | undefined,

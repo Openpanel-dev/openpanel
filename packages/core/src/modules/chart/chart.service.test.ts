@@ -245,6 +245,27 @@ describe('executeChart', () => {
     expect(seriesNamed(chart, 'Chrome')?.metrics.sum).toBe(1);
     expect(seriesNamed(chart, 'Firefox')?.metrics.sum).toBe(1);
   });
+
+  it('totals a rate formula over the period, not over its daily rates', async () => {
+    // Alice: 1 page view in 3 events (33.33%). Charlie: 1 in 5 (20%).
+    const chart = await service.execute(
+      report({
+        series: [
+          pageView(),
+          pageView({ id: 'B', name: '*' }),
+          {
+            type: 'formula',
+            id: 'C',
+            formula: 'A / B * 100',
+            hideSeries: ['A', 'B'],
+          },
+        ],
+      })
+    );
+
+    expect(chart.series).toHaveLength(1);
+    expect(chart.series[0]?.metrics).toMatchObject({ sum: 25, average: 25 });
+  });
 });
 
 describe('distribution chart', () => {
