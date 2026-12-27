@@ -1,7 +1,15 @@
 // `GET /export/charts` through `app.handle()`, with client auth, the project
 // timezone and the chart engine mocked so nothing reaches a database.
 
-import { beforeAll, beforeEach, expect, mock, test } from 'bun:test';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  mock,
+  setSystemTime,
+  test,
+} from 'bun:test';
 import { stubAppDeps } from '../../../test/http-fixtures';
 import type { ClientAuthResult } from '../../http/client-auth';
 import type { IReportInput } from '../report/report.constants';
@@ -48,9 +56,13 @@ beforeEach(() => {
   execute.mockClear();
 });
 
+afterEach(() => {
+  setSystemTime();
+});
+
 /** The window the chart engine queries for the given querystring. */
-async function exportedWindow(startDate: string, endDate: string) {
-  const query = new URLSearchParams({ startDate, endDate });
+async function exportedWindow(params: Record<string, string>) {
+  const query = new URLSearchParams(params);
   await exportRoutes(stubAppDeps().deps).handle(
     new Request(`http://localhost/export/charts?${query}`)
   );
@@ -59,7 +71,9 @@ async function exportedWindow(startDate: string, endDate: string) {
 }
 
 test('dates without a time cover whole days of the project', async () => {
-  expect(await exportedWindow('2026-03-01', '2026-03-03')).toEqual({
+  expect(
+    await exportedWindow({ startDate: '2026-03-01', endDate: '2026-03-03' })
+  ).toEqual({
     startDate: '2026-03-01 00:00:00',
     endDate: '2026-03-03 23:59:59',
   });
@@ -67,9 +81,33 @@ test('dates without a time cover whole days of the project', async () => {
 
 test('timestamps are converted to the project timezone', async () => {
   expect(
-    await exportedWindow('2026-03-01T05:00:00Z', '2026-03-03T17:00:00Z')
+    await exportedWindow({
+      startDate: '2026-03-01T05:00:00Z',
+      endDate: '2026-03-03T17:00:00Z',
+    })
   ).toEqual({
     startDate: '2026-03-01 00:00:00',
     endDate: '2026-03-03 12:00:00',
+  });
+});
+
+test('a start date without an end date runs to the end of the range', async () => {
+  // Still 14 May in New York.
+  setSystemTime(new Date('2026-05-15T02:00:00.000Z'));
+  expect(
+    await exportedWindow({ startDate: '2026-03-01', range: '7d' })
+  ).toEqual({
+    startDate: '2026-03-01 00:00:00',
+    endDate: '2026-05-15 00:00:00',
+  });
+});
+
+test('an unparseable date is treated as absent', async () => {
+  setSystemTime(new Date('2026-05-15T02:00:00.000Z'));
+  expect(
+    await exportedWindow({ startDate: '2026-13-45', range: '7d' })
+  ).toEqual({
+    startDate: '2026-05-07 00:00:00',
+    endDate: '2026-05-15 00:00:00',
   });
 });

@@ -67,6 +67,7 @@ import {
 import {
   DATE_ONLY_REGEX,
   getChartStartEndDate,
+  getDatesFromRange,
 } from '../report/src/chart-dates';
 import { querySessionsCore } from '../session/session.service';
 import {
@@ -184,18 +185,21 @@ function parseDateParam(value: string | undefined): Date | undefined {
 
 /**
  * A bare date passes through so that it keeps naming a whole day of the
- * project; a timestamp is converted to the project's wall-clock time.
+ * project; a timestamp is converted to the project's wall-clock time. An
+ * unparseable value is treated as absent, as in `parseDateParam`.
  */
 function toProjectDate(value: string | null | undefined, timezone: string) {
   if (!value) {
     return undefined;
   }
+  const parsed = DateTime.fromISO(value);
+  if (!parsed.isValid) {
+    return undefined;
+  }
   if (DATE_ONLY_REGEX.test(value)) {
     return value;
   }
-  return DateTime.fromISO(value)
-    .setZone(timezone)
-    .toFormat('yyyy-MM-dd HH:mm:ss');
+  return parsed.setZone(timezone).toFormat('yyyy-MM-dd HH:mm:ss');
 }
 
 export const exportRoutes = defineRoutes((app) =>
@@ -288,10 +292,17 @@ export const exportRoutes = defineRoutes((app) =>
           filters: event.filters ?? [],
         }));
 
+        const startDate = toProjectDate(rest.startDate, timezone);
+        let endDate = toProjectDate(rest.endDate, timezone);
+        if (startDate && !endDate) {
+          // The chart engine drops a start date that comes without an end.
+          endDate = getDatesFromRange(rest.range, timezone).endDate;
+        }
+
         return ctx.services.chart.execute({
           ...rest,
-          startDate: toProjectDate(rest.startDate, timezone),
-          endDate: toProjectDate(rest.endDate, timezone),
+          startDate,
+          endDate,
           projectId: resolved.projectId,
           series: eventSeries,
           chartType: 'linear',
