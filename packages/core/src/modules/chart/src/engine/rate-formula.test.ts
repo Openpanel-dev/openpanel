@@ -37,14 +37,19 @@ function eventSerie(definitionIndex: number, input: Input): ConcreteSeries {
   };
 }
 
-/** Charts formulas over A and B; only the formulas are visible. */
+/** Charts formulas over A and B; only the formulas are visible by default. */
 function chart(
   formulas: string[],
   current: [Input[], Input[]],
   {
     previous,
     datesAreBuckets,
-  }: { previous?: [Input[], Input[]]; datesAreBuckets?: boolean } = {}
+    hideSeries = ['A', 'B'],
+  }: {
+    previous?: [Input[], Input[]];
+    datesAreBuckets?: boolean;
+    hideSeries?: string[];
+  } = {}
 ) {
   const definitions = [
     ...current.map(([input], index) => ({
@@ -57,7 +62,7 @@ function chart(
       type: 'formula' as const,
       id: ALPHA_IDS[current.length + index]!,
       formula,
-      hideSeries: ['A', 'B'],
+      hideSeries,
     })),
   ];
   const run = (period: [Input[], Input[]]) =>
@@ -186,6 +191,21 @@ describe('sum and average of a rate formula', () => {
     expect(
       summary('A / B * 100', [[{ counts: [55] }], [{ counts: [2010] }]])
     ).toEqual({ sum: 2.74, average: 2.74 });
+  });
+});
+
+describe('average of a chart that mixes a rate with another series', () => {
+  it.each([
+    ['weighs both by their points', [16, 16], 50],
+    ['skips a rate of 0, like any 0', [0, 0], 20],
+  ])('%s', (_, counts, average) => {
+    const { metrics } = chart(
+      ['A / B * 100'],
+      [[{ counts }], [{ counts: [20, 20] }]],
+      { hideSeries: ['A'] }
+    );
+
+    expect(metrics.average).toBe(average);
   });
 });
 

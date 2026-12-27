@@ -9,14 +9,17 @@ function periodKey(serie: ConcreteSeries): string {
   return `${serie.definitionIndex}:::${serie.name.slice(1).join(':::')}`;
 }
 
+function getPeriodRate({ period }: ConcreteSeries): number | undefined {
+  return period?.kind === 'rate' ? round(period.value, 2) : undefined;
+}
+
 /**
  * The values a series' sum and average run over. Daily rates neither add up nor
  * average to the period's rate, so a rate has one value: that of the period.
  */
-function getSummaryValues({ data, period }: ConcreteSeries): number[] {
-  return period?.kind === 'rate'
-    ? [round(period.value, 2)]
-    : data.map((point) => point.count);
+function getSummaryValues(serie: ConcreteSeries): number[] {
+  const rate = getPeriodRate(serie);
+  return rate === undefined ? serie.data.map((point) => point.count) : [rate];
 }
 
 /**
@@ -171,9 +174,14 @@ export function format(
     cs.data.map((d) => d.count)
   );
   const allSummaryValues = visibleConcreteSeries.flatMap(getSummaryValues);
+  // A rate counts once per point here, so it weighs as much as other series.
+  const allAverageValues = visibleConcreteSeries.flatMap((cs) => {
+    const rate = getPeriodRate(cs);
+    return cs.data.map((point) => rate ?? point.count);
+  });
   const globalMetrics = {
     sum: sum(allSummaryValues),
-    average: round(average(allSummaryValues), 2),
+    average: round(average(allAverageValues), 2),
     min: min(allValues),
     max: max(allValues),
     count: undefined as number | undefined,
