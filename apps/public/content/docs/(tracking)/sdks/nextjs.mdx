@@ -270,17 +270,17 @@ You can use the same clientId but you should pass the associated client secret t
 </Callout>
 
 ```typescript
-import { OpenpanelSdk } from '@openpanel/nextjs';
+import { OpenPanel } from '@openpanel/nextjs';
 
-const opServer = new OpenpanelSdk({
+const opServer = new OpenPanel({
   clientId: '{YOUR_CLIENT_ID}',
   clientSecret: '{YOUR_CLIENT_SECRET}',
 });
 
-opServer.event('my_server_event', { ok: '✅' });
+opServer.track('my_server_event', { ok: '✅' });
 
 // Pass `profileId` to track events for a specific user
-opServer.event('my_server_event', { profileId: '123', ok: '✅' });
+opServer.track('my_server_event', { profileId: '123', ok: '✅' });
 ```
 
 Events sent from your backend get the location of your server by default. See [Location and IP address](/docs/api/track#location-and-ip-address) to use the visitor's location or none at all.
@@ -297,7 +297,7 @@ import { opServer } from 'path/to/your-sdk-instance';
 
 export function GET() {
   // Returns a response immediately while keeping the function alive
-  waitUntil(opServer.event('my_server_event', { foo: 'bar' }));
+  waitUntil(opServer.track('my_server_event', { foo: 'bar' }));
   return new Response(`You're event has been logged!`);
 }
 ```
