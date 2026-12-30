@@ -13,9 +13,9 @@ import {
   verifyJwsAccessToken,
 } from 'better-auth/oauth2';
 import { z } from 'zod';
-import { isAuthUrl } from '../auth.constants';
+import { isAuthEndpoint, isAuthIssuer } from '../auth.constants';
 
-const endpoint = z.string().refine(isAuthUrl);
+const endpoint = z.string().refine(isAuthEndpoint);
 const metadata = z.object({
   issuer: z.string(),
   authorization_endpoint: endpoint,
@@ -46,7 +46,7 @@ export async function createOidcProvider(
   key: string | undefined,
   redirectURI: string
 ): Promise<WorkspaceProvider> {
-  if (!(clientId && encryptedSecret && key && isAuthUrl(issuer))) {
+  if (!(clientId && encryptedSecret && key && isAuthIssuer(issuer))) {
     throw new Error('Invalid OIDC configuration');
   }
   const options = {
@@ -155,7 +155,7 @@ export async function createOidcProvider(
       if (payload.email === undefined || payload.email_verified === undefined) {
         const url = doc.userinfo_endpoint;
         if (
-          !(accessToken && url && isAuthUrl(url)) ||
+          !(accessToken && url && isAuthEndpoint(url)) ||
           new URL(url).origin !== origin
         ) {
           return null;

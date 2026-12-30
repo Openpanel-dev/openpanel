@@ -127,12 +127,16 @@ const policy = z.strictObject({
   clientSecret: z.string().trim().min(1).max(4096).optional(),
 });
 
-export function isAuthUrl(value: string) {
+export function isAuthIssuer(value: string) {
+  return !value.includes('?') && isAuthEndpoint(value);
+}
+
+export function isAuthEndpoint(value: string) {
   const url = URL.parse(value);
   if (url?.protocol !== 'https:' || url.username || url.password) {
     return false;
   }
-  return !(value.includes('?') || value.includes('#'));
+  return !value.includes('#');
 }
 
 const domain = z.string().trim().toLowerCase();
@@ -157,7 +161,7 @@ const provider = z.discriminatedUnion('provider', [
       .trim()
       .max(2048)
       .refine(
-        isAuthUrl,
+        isAuthIssuer,
         'Enter an HTTPS issuer without credentials, query or fragment'
       ),
     clientId: z.string().trim().min(1).max(512),
