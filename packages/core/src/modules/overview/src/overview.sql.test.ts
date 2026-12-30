@@ -87,15 +87,20 @@ describe('overview.sql — parses against ClickHouse', () => {
   });
 
   it('topPagesQuery', async () => {
-    await explain(
-      OV.topPagesQuery({
-        projectId: PROJECT_ID,
-        startDate: START,
-        endDate: END,
-        rawFilterWhere: null,
-        limit: 20,
-      })
-    );
+    const fragment = OV.topPagesQuery({
+      projectId: PROJECT_ID,
+      startDate: START,
+      endDate: END,
+      rawFilterWhere: null,
+      limit: 20,
+    });
+    await explain(fragment);
+    // Revenue lives on `revenue` events, so filtering to `screen_view` alone
+    // would sum a column that is always 0 there.
+    const { query } = fragment.toStatement();
+    expect(query).toContain("name IN ('screen_view', 'revenue')");
+    expect(query).toContain("countIf(name = 'screen_view') as pageviews");
+    expect(query).toContain('HAVING pageviews > 0');
   });
 
   it('topEntryExitQuery — plain sessions filter', async () => {
