@@ -6,6 +6,8 @@
 // the four sync inserts here.
 
 import type { ClickHouseSettings } from '@clickhouse/client';
+import { sql } from '@openpanel/db/src/clickhouse/sql';
+import { summarizeGsc } from '@openpanel/shared';
 import { decrypt, encrypt } from '@openpanel/shared/server';
 import { cacheablePerDeps } from '../../cacheable-per-deps';
 import type { CoreConfig } from '../../config';
@@ -328,6 +330,26 @@ export async function syncGscData(
   }
 }
 
+// Qualify source columns so ClickHouse cannot substitute the SELECT aliases
+// inside aggregate functions. A window can include zero-impression days.
+// UInt64 sums can be quoted in JSONEachRow. Keep the public counts numeric.
+const GSC_METRICS = sql`
+        toFloat64(sum(d.clicks)) as clicks,
+        toFloat64(sum(d.impressions)) as impressions,
+        ifNotFinite(sum(d.clicks) / sum(d.impressions), 0) as ctr,
+        ifNotFinite(sum(d.position * d.impressions) / sum(d.impressions), 0) as position`;
+
+const GSC_DATE_BUCKETS = {
+  day: sql`d.date`,
+  week: sql`toStartOfWeek(d.date)`,
+  month: sql`toStartOfMonth(d.date)`,
+};
+
+function gscDateFilter(projectId: string, startDate: string, endDate: string) {
+  return sql`d.project_id = ${sql.string(projectId)}
+        AND d.date BETWEEN ${sql.date(startDate)} AND ${sql.date(endDate)}`;
+}
+
 export async function getGscOverview(
   deps: ServiceDeps,
   projectId: string,
@@ -343,31 +365,18 @@ export async function getGscOverview(
     position: number;
   }>
 > {
-  const dateExpr =
-    interval === 'month'
-      ? 'toStartOfMonth(date)'
-      : interval === 'week'
-        ? 'toStartOfWeek(date)'
-        : 'date';
-
+  const dateExpr = GSC_DATE_BUCKETS[interval];
   const ch = deps.ch;
   const result = await ch.query({
-    query: `
+    ...sql`
       SELECT
         ${dateExpr} as date,
-        sum(clicks) as clicks,
-        sum(impressions) as impressions,
-        avg(ctr) as ctr,
-        avg(position) as position
-      FROM gsc_daily
-      FINAL
-      WHERE project_id = {projectId: String}
-        AND date >= {startDate: String}
-        AND date <= {endDate: String}
-      GROUP BY date
+        ${GSC_METRICS}
+      FROM gsc_daily AS d FINAL
+      WHERE ${gscDateFilter(projectId, startDate, endDate)}
+      GROUP BY ${dateExpr}
       ORDER BY date ASC
-    `,
-    query_params: { projectId, startDate, endDate },
+    `.toStatement(),
     format: 'JSONEachRow',
   });
   return result.json();
@@ -390,23 +399,16 @@ export async function getGscPages(
 > {
   const ch = deps.ch;
   const result = await ch.query({
-    query: `
+    ...sql`
       SELECT
         page,
-        sum(clicks) as clicks,
-        sum(impressions) as impressions,
-        avg(ctr) as ctr,
-        avg(position) as position
-      FROM gsc_pages_daily
-      FINAL
-      WHERE project_id = {projectId: String}
-        AND date >= {startDate: String}
-        AND date <= {endDate: String}
+        ${GSC_METRICS}
+      FROM gsc_pages_daily AS d FINAL
+      WHERE ${gscDateFilter(projectId, startDate, endDate)}
       GROUP BY page
       ORDER BY clicks DESC
-      LIMIT {limit: UInt32}
-    `,
-    query_params: { projectId, startDate, endDate, limit },
+      LIMIT ${sql.param('UInt32', limit)}
+    `.toStatement(),
     format: 'JSONEachRow',
     clickhouse_settings: GSC_TOP_N_QUERY_SETTINGS,
   });
@@ -676,23 +678,16 @@ export async function getGscQueries(
 > {
   const ch = deps.ch;
   const result = await ch.query({
-    query: `
+    ...sql`
       SELECT
         query,
-        sum(clicks) as clicks,
-        sum(impressions) as impressions,
-        avg(ctr) as ctr,
-        avg(position) as position
-      FROM gsc_queries_daily
-      FINAL
-      WHERE project_id = {projectId: String}
-        AND date >= {startDate: String}
-        AND date <= {endDate: String}
+        ${GSC_METRICS}
+      FROM gsc_queries_daily AS d FINAL
+      WHERE ${gscDateFilter(projectId, startDate, endDate)}
       GROUP BY query
       ORDER BY clicks DESC
-      LIMIT {limit: UInt32}
-    `,
-    query_params: { projectId, startDate, endDate, limit },
+      LIMIT ${sql.param('UInt32', limit)}
+    `.toStatement(),
     format: 'JSONEachRow',
     clickhouse_settings: GSC_TOP_N_QUERY_SETTINGS,
   });
@@ -1110,23 +1105,14 @@ export async function gscGetOverviewCore(
     input.endDate,
     input.interval ?? 'day'
   );
+  const totals = summarizeGsc(data);
   return {
     data,
     summary: {
-      total_clicks: data.reduce((s, r) => s + r.clicks, 0),
-      total_impressions: data.reduce((s, r) => s + r.impressions, 0),
-      avg_ctr:
-        data.length > 0
-          ? Math.round(
-              (data.reduce((s, r) => s + r.ctr, 0) / data.length) * 10_000
-            ) / 100
-          : 0,
-      avg_position:
-        data.length > 0
-          ? Math.round(
-              (data.reduce((s, r) => s + r.position, 0) / data.length) * 10
-            ) / 10
-          : 0,
+      total_clicks: totals.clicks,
+      total_impressions: totals.impressions,
+      avg_ctr: Math.round(totals.ctr * 10_000) / 100,
+      avg_position: Math.round(totals.position * 10) / 10,
     },
   };
 }

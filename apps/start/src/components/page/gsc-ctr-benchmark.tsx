@@ -1,3 +1,4 @@
+import { summarizeGsc } from '@openpanel/shared';
 import { Bar } from '@/components/charts/bar';
 import { BarChart } from '@/components/charts/bar-chart';
 import { BarXAxis } from '@/components/charts/bar-x-axis';
@@ -60,6 +61,8 @@ const BENCHMARK_SERIES: OPLineChartSeries = {
 
 interface PageEntry {
   path: string;
+  clicks: number;
+  position: number;
   ctr: number;
   impressions: number;
 }
@@ -76,17 +79,12 @@ interface ChartRow {
 const formatPercent = (value: number) => `${value.toFixed(1)}%`;
 
 interface GscCtrBenchmarkProps {
-  data: Array<{
-    page: string;
-    position: number;
-    ctr: number;
-    impressions: number;
-  }>;
+  data: Array<Omit<PageEntry, 'path'> & { page: string }>;
   isLoading: boolean;
 }
 
 export function GscCtrBenchmark({ data, isLoading }: GscCtrBenchmarkProps) {
-  const grouped = new Map<number, { ctrSum: number; pages: PageEntry[] }>();
+  const grouped = new Map<number, PageEntry[]>();
   for (const row of data) {
     const position = Math.round(row.position);
     const outOfRange = position < 1 || position > POSITION_COUNT;
@@ -99,9 +97,8 @@ export function GscCtrBenchmark({ data, isLoading }: GscCtrBenchmarkProps) {
     } catch {
       // keep as-is
     }
-    const entry = grouped.get(position) ?? { ctrSum: 0, pages: [] };
-    entry.ctrSum += row.ctr * 100;
-    entry.pages.push({ path, ctr: row.ctr, impressions: row.impressions });
+    const entry = grouped.get(position) ?? [];
+    entry.push({ ...row, path });
     grouped.set(position, entry);
   }
 
@@ -109,14 +106,12 @@ export function GscCtrBenchmark({ data, isLoading }: GscCtrBenchmarkProps) {
     const position = i + 1;
     const entry = grouped.get(position);
     const pages = entry
-      ? [...entry.pages]
-          .sort((a, b) => b.ctr - a.ctr)
-          .slice(0, PAGES_PER_POSITION)
+      ? [...entry].sort((a, b) => b.ctr - a.ctr).slice(0, PAGES_PER_POSITION)
       : [];
     return {
       position,
       label: `#${position}`,
-      yourCtr: entry ? entry.ctrSum / entry.pages.length : null,
+      yourCtr: entry ? summarizeGsc(entry).ctr * 100 : null,
       benchmark: BENCHMARK[position] ?? 0,
       pages,
     };

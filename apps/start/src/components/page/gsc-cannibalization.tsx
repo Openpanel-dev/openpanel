@@ -6,6 +6,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { AlertCircleIcon, ChevronsUpDownIcon, SearchIcon } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Pagination } from '@/components/pagination';
+import { Avatar, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
 import { useAppContext } from '@/hooks/use-app-context';
 import { useTRPC } from '@/integrations/trpc/react';
@@ -142,8 +143,9 @@ export function GscCannibalization({
           ))}
         {paginatedItems.map((item) => {
           const isOpen = expanded.has(item.query);
-          const avgCtr =
-            item.pages.reduce((s, p) => s + p.ctr, 0) / item.pages.length;
+          const ctr = item.totalImpressions
+            ? item.totalClicks / item.totalImpressions
+            : 0;
 
           return (
             <div key={item.query}>
@@ -169,7 +171,7 @@ export function GscCannibalization({
                 <div className="flex shrink-0 items-center gap-4">
                   <span className="whitespace-nowrap text-muted-foreground text-xs tabular-nums">
                     {item.totalImpressions.toLocaleString()} impr ·{' '}
-                    {(avgCtr * 100).toFixed(1)}% avg CTR
+                    {(ctr * 100).toFixed(1)}% CTR
                   </span>
                   <ChevronsUpDownIcon
                     className={cn(
@@ -221,16 +223,17 @@ export function GscCannibalization({
                           }
                           type="button"
                         >
-                          <img
-                            alt=""
-                            className="size-3.5 shrink-0 rounded-sm"
-                            loading="lazy"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).style.display =
-                                'none';
-                            }}
-                            src={`${apiUrl}/misc/favicon?url=${origin}`}
-                          />
+                          {origin && (
+                            <Avatar className="size-3.5 rounded-sm empty:hidden">
+                              <AvatarImage
+                                alt=""
+                                height={14}
+                                loading="lazy"
+                                src={`${apiUrl}/misc/favicon?url=${encodeURIComponent(origin)}`}
+                                width={14}
+                              />
+                            </Avatar>
+                          )}
                           <span className="min-w-0 flex-1 truncate text-xs tabular-nums">
                             {path || page.page}
                           </span>
