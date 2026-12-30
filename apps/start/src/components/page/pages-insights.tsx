@@ -7,7 +7,10 @@ import {
   TrendingUpIcon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { usePageWindow } from '@/components/pages/use-page-window';
+import {
+  usePageWindow,
+  useWindowPageIndex,
+} from '@/components/pages/use-page-window';
 import { Pagination } from '@/components/pagination';
 import { Avatar, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
@@ -74,7 +77,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
   const trpc = useTRPC();
   const dateInput = usePageWindow();
   const { apiUrl } = useAppContext();
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useWindowPageIndex(dateInput);
   const [search, setSearch] = useState('');
   const pageSize = 8;
 

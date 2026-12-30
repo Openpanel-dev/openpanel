@@ -187,7 +187,7 @@ export function PagesTable({ projectId }: PagesTableProps) {
           value={search ?? ''}
         />
         <div className="flex items-center gap-2">
-          <OverviewRange />
+          <OverviewRange onWindowChange={() => setPage(1)} />
           <OverviewInterval />
           <DataTableViewOptions table={table} />
         </div>

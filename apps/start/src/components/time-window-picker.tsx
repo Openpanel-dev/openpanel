@@ -49,6 +49,8 @@ interface Props {
   onChange: (value: IChartRange) => void;
   onStartDateChange: (date: string) => void;
   onEndDateChange: (date: string) => void;
+  /** Batch dependent URL updates with the selection, preserving history entries. */
+  onWindowChange?: () => void;
   onIntervalChange: (interval: IInterval) => void;
   /** The interval in effect; stepping keeps it since the window length does not change. */
   interval?: IInterval | null;
@@ -77,6 +79,7 @@ export function TimeWindowPicker({
   endDate,
   onEndDateChange,
   onIntervalChange,
+  onWindowChange,
   interval,
   className,
   variant = 'outline',
@@ -98,8 +101,13 @@ export function TimeWindowPicker({
 
   const applyBounds = useCallback(
     (next: TimeWindowBounds, nextInterval: IInterval | null | undefined) => {
-      onStartDateChange(formatTimeWindowBoundary(next.start));
-      onEndDateChange(formatTimeWindowBoundary(next.end));
+      const start = formatTimeWindowBoundary(next.start);
+      const end = formatTimeWindowBoundary(next.end);
+      if (!isCustom || start !== startDate || end !== endDate) {
+        onWindowChange?.();
+      }
+      onStartDateChange(start);
+      onEndDateChange(end);
       onChange('custom');
       const resolvedInterval =
         nextInterval ??
@@ -111,7 +119,16 @@ export function TimeWindowPicker({
         onIntervalChange(resolvedInterval);
       }
     },
-    [onChange, onStartDateChange, onEndDateChange, onIntervalChange]
+    [
+      endDate,
+      isCustom,
+      onChange,
+      onEndDateChange,
+      onIntervalChange,
+      onStartDateChange,
+      onWindowChange,
+      startDate,
+    ]
   );
 
   // Radix only reports its own dismissals, so every close path drops the draft here.
@@ -122,10 +139,13 @@ export function TimeWindowPicker({
 
   const selectPreset = useCallback(
     (range: IChartRange) => {
+      if (range !== value || startDate || endDate) {
+        onWindowChange?.();
+      }
       onChange(range);
       close();
     },
-    [onChange, close]
+    [close, endDate, onChange, onWindowChange, startDate, value]
   );
 
   const applyDraft = useCallback(() => {
