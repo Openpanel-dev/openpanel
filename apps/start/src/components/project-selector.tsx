@@ -24,7 +24,7 @@ import { pushModal } from '@/modals';
 
 interface ProjectSelectorProps {
   projects: Array<{ id: string; name: string; organizationId: string }>;
-  organizations?: IServiceOrganization[];
+  organizations?: Pick<IServiceOrganization, 'id' | 'name'>[];
   align?: 'start' | 'end';
 }
 

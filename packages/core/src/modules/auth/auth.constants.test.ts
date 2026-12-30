@@ -5,6 +5,8 @@
 import { describe, expect, test } from 'bun:test';
 import { MAX_PASSWORD, MAX_TOKEN } from '../../shared/limits.constants';
 import {
+  isAuthEndpoint,
+  isAuthIssuer,
   zPassword,
   zRequestResetPassword,
   zResetPassword,
@@ -15,6 +17,15 @@ import {
 } from './auth.constants';
 
 const long = (n: number) => 'a'.repeat(n);
+
+test('only discovered OIDC endpoints can include a fixed query', () => {
+  const url = 'https://id.example.org/token?tenant=example';
+  expect(isAuthEndpoint(url)).toBe(true);
+  expect(isAuthIssuer(url)).toBe(false);
+  expect(isAuthEndpoint(`${url}#fragment`)).toBe(false);
+  expect(isAuthEndpoint('https://user@id.example.org/token')).toBe(false);
+  expect(isAuthEndpoint('http://id.example.org/token')).toBe(false);
+});
 
 describe('passwords are bounded before argon2 sees them', () => {
   test('an ordinary password passes', () => {

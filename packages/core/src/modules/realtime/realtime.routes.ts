@@ -11,6 +11,7 @@ import { setSuperJson } from '@openpanel/shared';
 import { z } from 'zod';
 import type { HttpCtx } from '../../context';
 import { defineRoutes } from '../../http/define';
+import { runWithAlsSession } from '../../shared/als-session';
 import {
   getActiveVisitorCount,
   subscribeToOrganizationSubscriptionUpdates,
@@ -67,9 +68,18 @@ function hasMemberProjectAccess(
   userId: string,
   projectId: string
 ): Promise<boolean> {
-  return ctx.services.auth
-    .getProjectAccess({ userId, projectId })
-    .then((access) => !!access)
+  return ctx
+    .session()
+    .then((session) => {
+      if (session?.userId !== userId) {
+        return false;
+      }
+      return runWithAlsSession(
+        session.session?.id,
+        async () =>
+          !!(await ctx.services.auth.getProjectAccess({ userId, projectId }))
+      );
+    })
     .catch(() => false);
 }
 
@@ -140,10 +150,11 @@ export const realtimeRoutes = defineRoutes((app) =>
           return;
         }
 
-        const access = await ws.data.ctx.services.auth.getProjectAccess({
+        const access = await hasMemberProjectAccess(
+          ws.data.ctx,
           userId,
-          projectId,
-        });
+          projectId
+        );
         if (!access) {
           rejectNoAccess(ws);
           return;
@@ -151,7 +162,13 @@ export const realtimeRoutes = defineRoutes((app) =>
 
         rememberUnsubscribe(
           ws,
-          await subscribeToProjectEventBatches(projectId, (event) => {
+          await subscribeToProjectEventBatches(projectId, async (event) => {
+            if (
+              !(await hasMemberProjectAccess(ws.data.ctx, userId, projectId))
+            ) {
+              rejectNoAccess(ws);
+              return;
+            }
             ws.send(setSuperJson({ count: event.count }));
           })
         );
@@ -170,10 +187,11 @@ export const realtimeRoutes = defineRoutes((app) =>
           return;
         }
 
-        const access = await ws.data.ctx.services.auth.getProjectAccess({
+        const access = await hasMemberProjectAccess(
+          ws.data.ctx,
           userId,
-          projectId,
-        });
+          projectId
+        );
         if (!access) {
           rejectNoAccess(ws);
           return;
@@ -204,17 +222,21 @@ export const realtimeRoutes = defineRoutes((app) =>
       params: organizationParams,
       async open(ws) {
         const { organizationId } = ws.data.params;
-        const userId = (await ws.data.ctx.session())?.userId;
+        const session = await ws.data.ctx.session();
+        const userId = session?.userId;
         if (!userId) {
           rejectNoSession(ws);
           return;
         }
 
-        const access = await ws.data.ctx.services.auth.getOrganizationAccess({
-          userId,
-          organizationId,
-        });
-        if (!access) {
+        const hasAccess = () =>
+          runWithAlsSession(session.session?.id, () =>
+            ws.data.ctx.services.auth.getOrganizationAccess({
+              userId,
+              organizationId,
+            })
+          ).catch(() => null);
+        if (!(await hasAccess())) {
           rejectNoAccess(ws);
           return;
         }
@@ -226,7 +248,11 @@ export const realtimeRoutes = defineRoutes((app) =>
           // so the scope is the caller's own membership, not their input.
           await subscribeToOrganizationSubscriptionUpdates(
             organizationId,
-            (message) => {
+            async (message) => {
+              if (!(await hasAccess())) {
+                rejectNoAccess(ws);
+                return;
+              }
               ws.send(setSuperJson(message));
             }
           )

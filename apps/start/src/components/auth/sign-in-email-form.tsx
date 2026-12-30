@@ -19,15 +19,18 @@ import { unwrap, useAuthClient } from '@/integrations/auth/client';
 import { toastAuthError } from '@/integrations/auth/toast-auth-error';
 import { pushModal } from '@/modals';
 import { failureReason, trackFunnel } from '@/utils/funnel-tracking';
+import { afterLogin } from '@/utils/sign-in';
 
 const validator = zSignInEmail;
 type IForm = z.infer<typeof validator>;
 
 export function SignInEmailForm({
   isLastUsed,
+  returnTo,
   inviteId,
 }: {
   isLastUsed?: boolean;
+  returnTo?: string;
   inviteId?: string;
 }) {
   const authClient = useAuthClient();
@@ -42,11 +45,11 @@ export function SignInEmailForm({
       const totpRequired = 'twoFactorRedirect' in data;
       trackFunnel('auth_signin_succeeded', { provider: 'email', totpRequired });
       if (totpRequired) {
-        window.location.href = '/verify';
+        window.location.href = afterLogin(returnTo, true);
         return;
       }
       toast.success('Successfully signed in');
-      window.location.href = '/';
+      window.location.href = afterLogin(returnTo);
     },
     onError(error, variables) {
       trackFunnel('auth_signin_failed', {

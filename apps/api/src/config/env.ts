@@ -412,6 +412,7 @@ const rawSchema = z.object({
    * restart.
    */
   DASHBOARD_URL: optionalString,
+  API_URL: optionalString,
   API_CORS_ORIGINS: optionalString,
   /** Signs the three GSC OAuth cookies. Always set in a real deployment. */
   COOKIE_SECRET: z.preprocess(
@@ -763,6 +764,20 @@ function deriveDashboardUrl(raw: RawEnv): string {
   return raw.DASHBOARD_URL ?? '';
 }
 
+function deriveOidcRedirectUri(raw: RawEnv): string {
+  if (raw.API_URL) {
+    const base = raw.API_URL.endsWith('/') ? raw.API_URL : `${raw.API_URL}/`;
+    return URL.parse('oauth/oidc/callback', base)?.href ?? '';
+  }
+  // Older installations may only configure a public callback for social login.
+  const social = raw.GOOGLE_REDIRECT_URI || raw.GITHUB_REDIRECT_URI;
+  return (
+    URL.parse('../oidc/callback', social)?.href ??
+    URL.parse('/api/oauth/oidc/callback', raw.DASHBOARD_URL)?.href ??
+    ''
+  );
+}
+
 function deriveDashboardOrigins(raw: RawEnv): string[] {
   return [deriveDashboardUrl(raw), ...splitTokens(raw.API_CORS_ORIGINS)].filter(
     Boolean
@@ -874,6 +889,7 @@ function deriveCoreConfig(raw: RawEnv): CoreConfig {
         raw.ALLOW_INVITATION === undefined
           ? undefined
           : raw.ALLOW_INVITATION !== FALSE_STRING,
+      oidcRedirectUri: deriveOidcRedirectUri(raw),
       github: {
         clientId: raw.GITHUB_CLIENT_ID,
         clientSecret: raw.GITHUB_CLIENT_SECRET,

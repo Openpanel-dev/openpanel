@@ -6,6 +6,7 @@ import {
   type Auth,
   TRUSTED_IP_HEADER,
 } from './src/better-auth';
+import { WORKSPACE_STATE } from './src/workspace-sso';
 
 /** The part of Bun's server Elysia hands a route: the peer address. */
 interface SocketAddressSource {
@@ -28,7 +29,11 @@ function withTrustedIp(
 ): Request {
   const url = new URL(request.url);
   if (pathname) {
-    url.pathname = pathname;
+    // Both flows can share the operator's registered callback. The prefix
+    // only selects the handler. Better Auth verifies the state and cookie.
+    url.pathname = url.searchParams.get('state')?.startsWith(WORKSPACE_STATE)
+      ? pathname.replace('/callback/', '/workspace-sso/')
+      : pathname;
   }
   const headers = new Headers(request.headers);
   const { ip } = getTrustedIpFromHeaders(ipHeaders, request.headers, socketIp);
@@ -74,6 +79,11 @@ export const authRoutes = defineRoutes((app, deps) => {
   const route = { parse: 'none', detail: { hide: true } } as const;
   return app
     .all(`${AUTH_BASE_PATH}/*`, (context) => forward(context), route)
+    .get(
+      '/oauth/oidc/callback',
+      (context) => forward(context, `${AUTH_BASE_PATH}/workspace-sso/oidc`),
+      route
+    )
     .get(
       '/oauth/google/callback',
       (context) => forward(context, `${AUTH_BASE_PATH}/callback/google`),

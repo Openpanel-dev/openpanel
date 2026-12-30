@@ -132,6 +132,42 @@ GITHUB_REDIRECT_URI=https://analytics.example.com/api/oauth/github/callback
 OpenPanel requests the `user:email` and `user:read` scopes and uses the account's primary, verified email address. Users whose primary GitHub email is unverified will see `GitHub email not found or not verified`.
 </Callout>
 
+## Workspace single sign-on
+
+Owners can configure one provider under **Workspace settings → Single sign-on**. SSO is optional by default. Limit access at the provider before enabling SSO. Anyone the provider approves can join the workspace as a viewer with read access to all projects. Existing members keep their roles and project access.
+
+- **Google Workspace** uses the Google app above. Enter the domain that Google must confirm for each sign-in.
+- **GitHub organization** uses the GitHub app above. Enter the organization name. The workspace flow asks for `read:org` to check active membership and matches the numeric GitHub organization ID recorded during setup.
+- **OpenID Connect** uses a confidential client for this workspace. Set `API_URL` on the API service to its public URL, including any path prefix. Register `${API_URL}/oauth/oidc/callback` as shown in settings, enable the authorization code flow with PKCE and supply the HTTPS issuer, client ID and secret. Set `ENCRYPTION_KEY` on the API to encrypt client secrets.
+
+OpenPanel requests the `openid` and `email` scopes. Your OIDC provider must return the user's `email` and `email_verified: true` in the ID token or at a UserInfo endpoint on the issuer’s HTTPS origin. If the ID token marks the email as unverified, sign-in stops. For authentik, [configure email verification](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/verify-email-address) before testing.
+
+By default, discovery, token, key and UserInfo requests require public addresses. For an internal provider such as Keycloak, an operator can set `privateIssuer` on that specific connection in `organization_sso` after verifying the issuer. Its endpoints must share the issuer’s HTTPS origin. The dashboard cannot enable this exception.
+
+After saving the configuration, choose **Verify and activate** and authenticate with your owner email. Other members can use this provider only after that succeeds. To rotate an OIDC secret for the same client, use **Update client secret**. This preserves identities and sessions.
+
+### Require SSO
+
+Once you have signed in with the provider, you can turn on **Require SSO** in workspace settings. Password and ordinary social login still open your OpenPanel account. This workspace requires a separate SSO check for each session, renewed every seven days. Other workspaces keep their own policies. Automatic redirection is independent of this setting.
+
+Owners also need SSO. An owner without a connected identity can recover access through ordinary login only if no active owner has an identity for that provider. A linked owner cannot bypass SSO. Verify a second owner before enforcing SSO and keep a recovery plan for provider outages. Members cannot remove their SSO identity while SSO is required.
+
+### Sign in with your organization
+
+When you open a workspace or project link while signed out, the login page shows the workspace name and an **SSO** button if the owner has configured a provider. Choose **SSO** to return to the page you opened. Workspaces with optional SSO also offer your usual sign-in methods.
+
+If you start at `/login`, choose **Organization SSO**, enter the slug shown in workspace settings and select **Locate**. Check the workspace name, then choose **SSO**.
+
+Owners can copy the workspace sign-in link from settings. If automatic redirection is enabled, the copied link starts SSO on the login page. Opening `/<organizationId>` or using **Locate** waits for you to select **SSO**.
+
+- **Existing account** — Use the same email at the provider and in OpenPanel when you first connect. Sign in to OpenPanel with your usual method to verify your account. Later sign-ins use your provider’s stable account ID. Changing your verified email at the provider leaves your OpenPanel email unchanged. If you have no usable sign-in method, enter the eight-digit code sent to your account email within five minutes. Configure email delivery before migration. An existing OpenPanel session can confirm account ownership directly. If you use an authenticator, you may still need your second factor.
+- **New account** — With OpenID Connect, enter the eight-digit code OpenPanel emails you, even if you have an invitation. The code expires in five minutes. Configure email delivery before onboarding new users. Google and GitHub users can use their provider’s verified email directly. Choose **Create account and join**. The instance's registration rules apply.
+- **Invitation** — Open the invitation email and choose **Continue with Organization SSO** to use the role and project access assigned by the owner.
+
+SSO signs you into your OpenPanel account. Only connect a provider you trust to authenticate that account. You can switch workspaces without logging out. Each workspace that requires SSO checks its own verification before showing data.
+
+To revoke workspace access, remove the member in OpenPanel and at the provider. Removing only the provider assignment leaves existing verification valid until it expires and does not prevent ordinary access to optional workspaces. Disconnecting the provider disables the requirement and removes the associated identities and verifications. It does not delete memberships or log people out of their OpenPanel accounts.
+
 ## Apply the configuration
 
 All six variables belong to the API service. The dashboard and worker do not use them; the dashboard asks the API which providers are configured and renders buttons accordingly. Giving every service the full set is harmless, which is what the Docker Compose setup does.

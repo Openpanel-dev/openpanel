@@ -48,7 +48,14 @@ export const conversationRouter = createTRPCRouter({
         input.id,
         { withMessages: true }
       );
-      if (!conv || conv.userId !== userId) {
+      if (
+        !conv ||
+        conv.userId !== userId ||
+        !(await ctx.services.auth.getProjectAccess({
+          userId,
+          projectId: conv.projectId,
+        }))
+      ) {
         throw new TRPCNotFoundError('Conversation not found');
       }
       return conv;
@@ -84,7 +91,10 @@ export const conversationRouter = createTRPCRouter({
       const conv = await ctx.services.conversation.getConversationById(
         input.id
       );
-      if (conv && conv.userId !== userId) {
+      if (
+        conv &&
+        (conv.userId !== userId || conv.projectId !== input.projectId)
+      ) {
         throw new TRPCNotFoundError('Conversation not found');
       }
 
@@ -116,7 +126,14 @@ export const conversationRouter = createTRPCRouter({
       const conv = await ctx.services.conversation.getConversationById(
         input.id
       );
-      if (!conv || conv.userId !== userId) {
+      if (
+        !conv ||
+        conv.userId !== userId ||
+        !(await ctx.services.auth.getProjectAccess({
+          userId,
+          projectId: conv.projectId,
+        }))
+      ) {
         throw new TRPCNotFoundError('Conversation not found');
       }
       await ctx.services.conversation.deleteConversation(input.id);

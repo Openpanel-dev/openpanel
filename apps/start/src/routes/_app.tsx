@@ -16,9 +16,14 @@ import { cn } from '@/utils/cn';
 import { isSignedIn } from '@/utils/route-session';
 
 export const Route = createFileRoute('/_app')({
-  beforeLoad: async ({ context }) => {
+  beforeLoad: async ({ context, params, location }) => {
     if (!(await isSignedIn(context))) {
-      throw redirect({ to: '/login' });
+      const id = 'organizationId' in params && params.organizationId;
+      if (typeof id !== 'string') {
+        throw redirect({ to: '/login' });
+      }
+      const returnTo = location.href === `/${id}` ? undefined : location.href;
+      throw redirect({ to: '/login', search: { workspace: id, returnTo } });
     }
   },
   component: AppLayout,

@@ -5,6 +5,7 @@ import { LastUsedBadge } from './last-used-badge';
 import { useAppContext } from '@/hooks/use-app-context';
 import { unwrap, useAuthClient } from '@/integrations/auth/client';
 import { failureReason, trackFunnel } from '@/utils/funnel-tracking';
+import { dashboardCallback } from '@/utils/sign-in';
 
 export type OAuthProvider = 'google' | 'github';
 
@@ -59,23 +60,37 @@ export function SignInOAuth({
   provider,
   type,
   inviteId,
+  returnTo,
+  workspace,
   isLastUsed,
 }: {
   provider: OAuthProvider;
   type: 'sign-in' | 'sign-up';
   inviteId?: string;
   isLastUsed?: boolean;
+  returnTo?: string;
+  workspace?: string;
 }) {
   const authClient = useAuthClient();
   const { dashboardUrl } = useAppContext();
+  const callbackURL = dashboardCallback(dashboardUrl, returnTo);
+  const retry = new URL('/login', dashboardUrl);
+  if (workspace) {
+    retry.searchParams.set('workspace', workspace);
+  }
+  if (new URL(callbackURL).pathname === '/login') {
+    retry.search = new URL(callbackURL).search;
+  } else if (returnTo) {
+    retry.searchParams.set('returnTo', returnTo);
+  }
   const mutation = useMutation({
     // better-auth sends the browser to the provider itself.
     mutationFn: () =>
       unwrap(
         authClient.signIn.social({
           provider,
-          callbackURL: dashboardUrl,
-          errorCallbackURL: `${dashboardUrl}/login`,
+          callbackURL,
+          errorCallbackURL: retry.href,
           additionalData: inviteId ? { inviteId } : undefined,
         })
       ),

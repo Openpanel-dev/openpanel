@@ -81,9 +81,9 @@ function LandingPage() {
                 </span>
               </div>
               <span>
-                {number.format(org.subscriptionPeriodEventsCount)}
-                <span className="mx-1 opacity-50">/</span>
-                {number.format(org.subscriptionPeriodEventsLimit)}
+                {org.ssoRequired
+                  ? 'SSO required'
+                  : `${number.format(org.subscriptionPeriodEventsCount)} / ${number.format(org.subscriptionPeriodEventsLimit)}`}
               </span>
             </Link>
           ))}

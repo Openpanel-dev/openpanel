@@ -6,6 +6,7 @@ import { ModalContent, ModalHeader } from './Modal/Container';
 import { Button } from '@/components/ui/button';
 import { DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
+import { redirectAfterSignOut } from '@/hooks/use-logout';
 import { handleError, useTRPC } from '@/integrations/trpc/react';
 
 const CONFIRMATION = 'DELETE';
@@ -19,8 +20,7 @@ export default function ConfirmDeleteAccount() {
       onError: handleError,
       onSuccess: () => {
         toast.success('Your account has been deleted');
-        // The session is now gone server-side; send the user back to the start.
-        window.location.href = '/';
+        redirectAfterSignOut();
       },
     })
   );

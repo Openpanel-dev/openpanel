@@ -1,6 +1,7 @@
 import { redirect } from 'elysia';
 import { z } from 'zod';
 import { defineRoutes } from '../../http/define';
+import { runWithAlsSession } from '../../shared/als-session';
 import { completeSlackOAuthCallback } from './integration.service';
 
 const slackCallbackQuery = z.object({
@@ -21,7 +22,8 @@ export const integrationRoutes = defineRoutes((app) =>
   app.get(
     '/webhook/slack',
     async ({ query, ctx }) => {
-      const userId = (await ctx.session())?.userId;
+      const session = await ctx.session();
+      const userId = session?.userId;
       if (!userId) {
         return loginErrorRedirect(
           ctx.config.dashboardUrl,
@@ -30,9 +32,9 @@ export const integrationRoutes = defineRoutes((app) =>
       }
 
       try {
-        const { organizationId, projectId } = await completeSlackOAuthCallback(
-          ctx,
-          { ...query, userId }
+        const { organizationId, projectId } = await runWithAlsSession(
+          session.session?.id,
+          () => completeSlackOAuthCallback(ctx, { ...query, userId })
         );
 
         // Installs started before integrations were project-scoped may lack

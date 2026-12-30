@@ -1,4 +1,7 @@
-import { zEditOrganization } from '@openpanel/core/modules/organization/organization.constants';
+import {
+  DEFAULT_TIMEZONE,
+  zEditOrganization,
+} from '@openpanel/core/modules/organization/organization.constants';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { Building2Icon } from 'lucide-react';
@@ -10,10 +13,12 @@ import { InputWithLabel, WithLabel } from '@/components/forms/input-with-label';
 import FullPageLoadingState from '@/components/full-page-loading-state';
 import { PageHeader } from '@/components/page-header';
 import DeleteOrganization from '@/components/settings/delete-organization';
+import { WorkspaceSso } from '@/components/settings/workspace-sso';
 import { Button } from '@/components/ui/button';
 import { Combobox } from '@/components/ui/combobox';
 import { Widget, WidgetBody, WidgetHead } from '@/components/widget';
 import { handleError, useTRPC } from '@/integrations/trpc/react';
+import type { RouterOutputs } from '@/trpc/client';
 import { createOrganizationTitle, PAGE_TITLES } from '@/utils/title';
 
 const validator = zEditOrganization;
@@ -61,11 +66,28 @@ function Component() {
     );
   }
 
+  return (
+    <Settings
+      key={organization.id}
+      organization={organization}
+      refetch={refetch}
+    />
+  );
+}
+
+function Settings({
+  organization,
+  refetch,
+}: {
+  organization: NonNullable<RouterOutputs['organization']['get']>;
+  refetch: () => void;
+}) {
+  const trpc = useTRPC();
   const { register, handleSubmit, formState, reset, control } = useForm<IForm>({
     defaultValues: {
       id: organization.id,
       name: organization.name,
-      timezone: organization.timezone ?? undefined,
+      timezone: organization.timezone ?? DEFAULT_TIMEZONE,
     },
   });
 
@@ -141,6 +163,7 @@ function Component() {
           </WidgetBody>
         </Widget>
       </form>
+      <WorkspaceSso organizationId={organization.id} />
 
       <div className="mt-8">
         <DeleteOrganization organization={organization} />

@@ -26,6 +26,7 @@ import { isOAuthClientConfigured } from './oauth';
 import { hashPassword, verifyPasswordHash } from './password';
 import { getIsRegistrationAllowed } from './registration';
 import { generateSessionToken } from './token';
+import { workspaceSsoPlugin } from './workspace-sso';
 
 export const AUTH_BASE_PATH = '/api/auth';
 const COOKIE_PREFIX = 'openpanel';
@@ -59,12 +60,13 @@ const EXPOSED_PATHS = new Set([
   '/get-session',
   '/sign-in/email',
   '/sign-in/social',
+  '/sign-in/workspace',
   '/sign-up/email',
   '/sign-out',
   '/request-password-reset',
   '/reset-password',
 ]);
-const EXPOSED_PREFIXES = ['/callback/', '/two-factor/'];
+const EXPOSED_PREFIXES = ['/workspace-sso/', '/callback/', '/two-factor/'];
 
 interface AuthDeps {
   db: Db;
@@ -350,6 +352,7 @@ function buildAuth(deps: AuthDeps, secret: string) {
     },
     plugins: [
       exposedPathsPlugin,
+      workspaceSsoPlugin(deps),
       twoFactor({
         issuer: 'OpenPanel',
         twoFactorCookieMaxAge: TWO_FACTOR_CHALLENGE_SECONDS,

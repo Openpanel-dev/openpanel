@@ -63,7 +63,7 @@ export default function SidebarOrganizationMenu({
           <SidebarIcon icon={CreditCardIcon} />
           <div className="flex-1">Billing</div>
           {(() => {
-            if (!organization) {
+            if (!organization || organization.ssoRequired) {
               return null;
             }
             const badge = getSubscriptionStateMeta(
