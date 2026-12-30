@@ -62,6 +62,9 @@ const INSIGHT_CONFIG: Record<
   },
 };
 
+const BOUNCE_ADVICE =
+  'A session with one page view can still include a conversion. Check goal events in these sessions before changing the page.';
+
 interface PagesInsightsProps {
   projectId: string;
 }
@@ -89,7 +92,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
 
   const analyticsQuery = useQuery(
     trpc.event.pages.queryOptions(
-      { projectId, take: 1000, range, interval },
+      { projectId, take: 1000, ...dateInput, interval },
       { placeholderData: keepPreviousData }
     )
   );
@@ -162,7 +165,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
         });
       }
 
-      // 4. High bounce: good traffic but poor engagement (requires analytics match)
+      // 4. High bounce: single-view sessions (requires analytics match)
       if (
         analytics &&
         analytics.bounce_rate >= 70 &&
@@ -175,8 +178,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
           type: 'high_bounce',
           impact: analytics.sessions * (analytics.bounce_rate / 100),
           headline: `${Math.round(analytics.bounce_rate)}% bounce rate on a page with ${analytics.sessions} sessions`,
-          suggestion:
-            'Visitors are leaving without engaging. Check if the page delivers on its title/meta promise, improve page speed, and make sure key content is above the fold.',
+          suggestion: BOUNCE_ADVICE,
           metrics: `${Math.round(analytics.bounce_rate)}% bounce · ${analytics.sessions} sessions · ${gsc.impressions.toLocaleString()} impr`,
         });
       }
@@ -197,8 +199,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
           type: 'high_bounce',
           impact: p.sessions * (p.bounce_rate / 100),
           headline: `${Math.round(p.bounce_rate)}% bounce rate with ${p.sessions} sessions`,
-          suggestion:
-            'High bounce rate with no search visibility. Review content quality and check if the page is indexed and targeting the right keywords.',
+          suggestion: BOUNCE_ADVICE,
           metrics: `${Math.round(p.bounce_rate)}% bounce · ${p.sessions} sessions`,
         });
       }
