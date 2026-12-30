@@ -33,18 +33,15 @@ async function pendingSso(db: Db, userId: string, sessionId: string) {
 }
 
 // Memoize only inside this request. Redis membership grants are shared by devices.
-export async function ssoChallenges(userId: string) {
+export async function ssoChallenges(db: Db, userId: string) {
   const scope = als.getStore();
   if (!scope?.sessionId) {
     return new Set<string>();
   }
   if (scope.sso?.userId !== userId) {
-    const { sessionId } = scope;
     scope.sso = {
       userId,
-      pending: import('../context').then(async ({ unscopedDb }) =>
-        pendingSso(await unscopedDb(), userId, sessionId)
-      ),
+      pending: pendingSso(db, userId, scope.sessionId),
     };
   }
   return scope.sso.pending;

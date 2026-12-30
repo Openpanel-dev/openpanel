@@ -29,7 +29,7 @@ export const organizationRouter = createTRPCRouter({
     const userId = ctx.session.userId;
     const [organizations, pending] = await Promise.all([
       ctx.services.organization.list(userId),
-      ssoChallenges(userId),
+      ssoChallenges(ctx.db, userId),
     ]);
     return organizations.map((org) =>
       pending.has(org.id)

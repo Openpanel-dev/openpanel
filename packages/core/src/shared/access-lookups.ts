@@ -216,7 +216,7 @@ const cachedProjectAccess = cacheable(
 // procedures that only learn the project from a report or client id.
 export const getProjectAccess = Object.assign(
   async (args: Parameters<typeof cachedProjectAccess>[0]) => {
-    const pending = await ssoChallenges(args.userId);
+    const pending = await ssoChallenges(await unscopedDb(), args.userId);
     if (
       pending.size > 0 &&
       pending.has((await getProjectById(args.projectId))?.organizationId ?? '')
@@ -254,7 +254,7 @@ const cachedOrganizationAccess = cacheable(
 
 export const getOrganizationAccess = Object.assign(
   async (args: Parameters<typeof cachedOrganizationAccess>[0]) => {
-    const pending = await ssoChallenges(args.userId);
+    const pending = await ssoChallenges(await unscopedDb(), args.userId);
     if (pending.has(args.organizationId)) {
       return null;
     }
