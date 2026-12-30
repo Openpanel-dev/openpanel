@@ -6,6 +6,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { AlertCircleIcon, ChevronsUpDownIcon, SearchIcon } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Pagination } from '@/components/pagination';
+import { Avatar, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
 import { useAppContext } from '@/hooks/use-app-context';
 import { useTRPC } from '@/integrations/trpc/react';
@@ -222,16 +223,17 @@ export function GscCannibalization({
                           }
                           type="button"
                         >
-                          <img
-                            alt=""
-                            className="size-3.5 shrink-0 rounded-sm"
-                            loading="lazy"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).style.display =
-                                'none';
-                            }}
-                            src={`${apiUrl}/misc/favicon?url=${origin}`}
-                          />
+                          {origin && (
+                            <Avatar className="size-3.5 rounded-sm empty:hidden">
+                              <AvatarImage
+                                alt=""
+                                height={14}
+                                loading="lazy"
+                                src={`${apiUrl}/misc/favicon?url=${encodeURIComponent(origin)}`}
+                                width={14}
+                              />
+                            </Avatar>
+                          )}
                           <span className="min-w-0 flex-1 truncate text-xs tabular-nums">
                             {path || page.page}
                           </span>
