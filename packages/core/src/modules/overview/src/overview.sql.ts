@@ -330,20 +330,24 @@ export interface TopPagesQueryInput {
 }
 
 export function topPagesQuery(input: TopPagesQueryInput): SqlFragment {
+  // Revenue is carried by `revenue` events, never by the `screen_view` rows
+  // that define a page, so both names are read and only the views count
+  // towards sessions/pageviews. A page nobody viewed stays out.
   return sql`
     SELECT
       origin,
       path,
-      uniq(session_id) as sessions,
-      count() as pageviews,
+      uniqIf(session_id, name = 'screen_view') as sessions,
+      countIf(name = 'screen_view') as pageviews,
       sum(revenue) as revenue
     FROM events
     WHERE project_id = ${sql.string(input.projectId)}
-      AND name = 'screen_view'
+      AND name IN ('screen_view', 'revenue')
       AND path != ''
       AND ${dateRangeWhere('created_at', input.startDate, input.endDate)}
       ${rawWhere(input.rawFilterWhere)}
     GROUP BY origin, path
+    HAVING pageviews > 0
     ORDER BY sessions DESC
     LIMIT ${sql.uint64(input.limit)}
   `;
