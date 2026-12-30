@@ -214,7 +214,7 @@ export function metricsWithPageFilterQuery(
         ${input.rawEventFilterWhere ?? sql`true`} AS matches_filter
       FROM events
       WHERE project_id = ${sql.string(input.projectId)}
-        AND name IN ('screen_view', 'revenue')
+        AND name = 'screen_view'
         AND ${dateRangeWhere('created_at', input.startDate, input.endDate)}
     )
     WHERE matches_filter
@@ -567,7 +567,7 @@ function orderedEventsQuery(input: OrderedEventsQueryInput): SqlFragment {
     SELECT session_id, concat(origin, path) as path, created_at
     FROM events
     WHERE project_id = ${sql.string(input.projectId)}
-      AND name IN ('screen_view', 'revenue')
+      AND name = 'screen_view'
       AND session_id != ''
       AND path != ''
       AND path IS NOT NULL
