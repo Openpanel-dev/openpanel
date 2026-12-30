@@ -4,7 +4,7 @@ import {
   OPLineChartLegend,
   type OPLineChartSeries,
 } from '@/components/charts/op-line-chart';
-import { useOverviewOptions } from '@/components/overview/useOverviewOptions';
+import { usePageWindow } from '@/components/pages/use-page-window';
 import { Skeleton } from '@/components/skeleton';
 import { useTRPC } from '@/integrations/trpc/react';
 import { getChartColor } from '@/utils/theme';
@@ -32,14 +32,13 @@ export function PageViewsChart({
   origin,
   path,
 }: PageViewsChartProps) {
-  const { range, interval } = useOverviewOptions();
+  const dateInput = usePageWindow();
   const trpc = useTRPC();
 
   const query = useQuery(
     trpc.event.pageTimeseries.queryOptions({
       projectId,
-      range,
-      interval,
+      ...dateInput,
       origin,
       path,
     })
@@ -63,7 +62,7 @@ export function PageViewsChart({
         <OPLineChart
           data={data}
           height={CHART_HEIGHT}
-          interval={interval}
+          interval={dateInput.interval}
           series={SERIES}
         />
       )}

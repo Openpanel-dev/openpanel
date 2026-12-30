@@ -7,8 +7,9 @@ import {
   TrendingUpIcon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { useOverviewOptions } from '@/components/overview/useOverviewOptions';
+import { usePageWindow } from '@/components/pages/use-page-window';
 import { Pagination } from '@/components/pagination';
+import { Avatar, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
 import { useAppContext } from '@/hooks/use-app-context';
 import { useTRPC } from '@/integrations/trpc/react';
@@ -71,17 +72,11 @@ interface PagesInsightsProps {
 
 export function PagesInsights({ projectId }: PagesInsightsProps) {
   const trpc = useTRPC();
-  const { range, interval, startDate, endDate } = useOverviewOptions();
+  const dateInput = usePageWindow();
   const { apiUrl } = useAppContext();
   const [page, setPage] = useState(0);
   const [search, setSearch] = useState('');
   const pageSize = 8;
-
-  const dateInput = {
-    range,
-    startDate: startDate ?? undefined,
-    endDate: endDate ?? undefined,
-  };
 
   const gscPagesQuery = useQuery(
     trpc.gsc.getPages.queryOptions(
@@ -92,7 +87,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
 
   const analyticsQuery = useQuery(
     trpc.event.pages.queryOptions(
-      { projectId, take: 1000, ...dateInput, interval },
+      { projectId, take: 1000, ...dateInput },
       { placeholderData: keepPreviousData }
     )
   );
@@ -329,15 +324,17 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
                   {config.label}
                 </span>
                 <div className="flex items-center gap-2">
-                  <img
-                    alt=""
-                    className="size-3.5 shrink-0 rounded-sm"
-                    loading="lazy"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).style.display = 'none';
-                    }}
-                    src={`${apiUrl}/misc/favicon?url=${insight.origin}`}
-                  />
+                  {insight.origin && (
+                    <Avatar className="size-3.5 rounded-sm empty:hidden">
+                      <AvatarImage
+                        alt=""
+                        height={14}
+                        loading="lazy"
+                        src={`${apiUrl}/misc/favicon?url=${encodeURIComponent(insight.origin)}`}
+                        width={14}
+                      />
+                    </Avatar>
+                  )}
                   <span className="truncate font-medium text-xs tabular-nums">
                     {insight.path || insight.page}
                   </span>
