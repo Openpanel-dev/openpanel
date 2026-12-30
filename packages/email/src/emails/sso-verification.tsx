@@ -14,8 +14,8 @@ export function SsoVerification({
   return (
     <Layout>
       <Text>
-        Enter this code in OpenPanel to allow {organizationId} SSO to sign in to
-        your account.
+        Enter this code in OpenPanel to confirm your email and continue with{' '}
+        {organizationId} SSO.
       </Text>
       <Text style={{ fontSize: 24, letterSpacing: 4 }}>{code}</Text>
       <Text>

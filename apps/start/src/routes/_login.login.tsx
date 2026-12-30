@@ -188,16 +188,19 @@ function LoginPage() {
     });
   }, [inviteId, error, providers.google, providers.github, lastProvider]);
 
-  const proof = !error && workspace && (confirmEmail ? resume : join);
+  const proof = !error && workspace && (join ?? (confirmEmail && resume));
   const name = sso?.name ?? workspace;
 
   const lookup = locate && !sso;
   if (lookup || (proof && !signedIn)) {
     const confirm = join ? 'Create account and join' : 'Confirm and sign in';
-    const title = join ? `Join ${name}` : 'Check your email';
-    const description = join
-      ? 'Create your account with SSO. You won’t need an OpenPanel password.'
-      : `Enter the code we emailed you to let ${name}’s provider sign you into your OpenPanel account. It expires in five minutes.`;
+    const title = confirmEmail ? 'Check your email' : `Join ${name}`;
+    const action = join
+      ? `create your account and join ${name}`
+      : `let ${name}’s provider sign you into your OpenPanel account`;
+    const description = confirmEmail
+      ? `Enter the eight-digit code we emailed you to ${action}. It expires in five minutes.`
+      : 'Create your account with SSO. You won’t need an OpenPanel password.';
     const lookupError = workspace
       ? 'Could not find SSO for this workspace. Check the slug.'
       : undefined;
@@ -230,7 +233,7 @@ function LoginPage() {
         ) : (
           <AuthHeading description={description} title={title} />
         )}
-        {(lookup || !join) && (
+        {(lookup || confirmEmail) && (
           <InputWithLabel
             autoCapitalize="none"
             autoComplete={lookup ? 'off' : 'one-time-code'}

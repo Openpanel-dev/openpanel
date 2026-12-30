@@ -599,6 +599,47 @@ test('GitHub asks only for the scope users already granted', async () => {
   expect(params.get('redirect_uri')).toBe(github.redirectUri);
 });
 
+test('an invitation alone cannot confirm a new OIDC account', async () => {
+  const { enrollWorkspaceIdentity } = await import('./workspace-enrollment');
+  const { db } = deps;
+  const email = `${PREFIX}-oidc@openpanel.test`;
+  const inviteId = `${PREFIX}-oidc-invite`;
+  await createInvite(inviteId, email);
+  const connection = await db.organizationSso.create({
+    data: {
+      organizationId: ORG_ID,
+      provider: 'oidc',
+      enabled: true,
+      target: 'https://sso.example.test',
+    },
+  });
+  const data = {
+    email,
+    inviteId,
+    connectionId: connection.id,
+    subject: 'new',
+    userId: null,
+  };
+  try {
+    await expect(
+      enrollWorkspaceIdentity(deps, connection, data)
+    ).rejects.toThrow('Email confirmation required');
+    expect(await db.user.findUnique({ where: { email } })).toBeNull();
+    const { userId } = await enrollWorkspaceIdentity(
+      deps,
+      connection,
+      data,
+      true
+    );
+    expect(await membership(userId)).toEqual({ role: 'viewer' });
+    expect(await db.user.findUnique({ where: { email } })).toMatchObject({
+      emailVerified: true,
+    });
+  } finally {
+    await db.organizationSso.delete({ where: { id: connection.id } });
+  }
+});
+
 test('required SSO checks the workspace and session even with cached membership', async () => {
   const { runWithAlsSession } = await import('../../../shared/als-session');
   const { getOrganizationAccess } = await import(

@@ -29,10 +29,15 @@ export const proof = z.object({
 export async function enrollWorkspaceIdentity(
   deps: Pick<ServiceDeps, 'db' | 'config'>,
   connection: OrganizationSso,
-  data: z.infer<typeof proof>
+  data: z.infer<typeof proof>,
+  mailboxConfirmed = false
 ) {
   const { email, subject, userId, githubOrgId, inviteId, connectionId } = data;
   const { organizationId } = connection;
+  // Workspace issuers and admin-copyable invitations cannot prove mailbox ownership.
+  if (!userId && connection.provider === 'oidc' && !mailboxConfirmed) {
+    throw new Error('Email confirmation required');
+  }
   if (!(userId || (await getIsRegistrationAllowed(deps, inviteId)))) {
     throw new Error('Registration is closed');
   }
@@ -42,13 +47,11 @@ export async function enrollWorkspaceIdentity(
       deletedAt: null,
       email: workspaceEmailFilter(email),
     };
-    // A workspace-controlled issuer cannot verify an address globally.
-    const emailVerified = connection.provider !== 'oidc';
     const select = { id: true };
     const user = userId
       ? await tx.user.findFirstOrThrow({ where, select })
       : await tx.user.create({
-          data: { email, name: email, emailVerified },
+          data: { email, name: email, emailVerified: true },
           select,
         });
     let member = await tx.member.findUnique({

@@ -290,10 +290,14 @@ export function workspaceSsoPlugin(deps: Deps): BetterAuthPlugin {
       }
 
       let codeHash: string | undefined;
-      if (user && !linked && !user.twoFactorEnabled && !user.accounts.length) {
+      if (
+        user
+          ? !(linked || user.twoFactorEnabled || user.accounts.length)
+          : row.provider === 'oidc'
+      ) {
         const code = generateRandomString(8, '0-9');
         const sent = await sendEmail('sso-verification', {
-          to: user.email,
+          to: user?.email ?? email,
           data: { code, organizationId },
         });
         if (sent === null) {
@@ -342,12 +346,12 @@ export function workspaceSsoPlugin(deps: Deps): BetterAuthPlugin {
       const { connectionId, userId, identityId, subject, codeHash } =
         result.data;
       const current = await getSessionFromCtx(ctx);
-      const confirmed =
+      const confirmed = !!(
         !current &&
-        userId &&
         codeHash &&
         code &&
-        hashSessionToken(code) === codeHash;
+        hashSessionToken(code) === codeHash
+      );
       if (
         signup !== (userId === null) ||
         (!confirmed && (current?.user.id ?? null) !== userId)
@@ -370,7 +374,12 @@ export function workspaceSsoPlugin(deps: Deps): BetterAuthPlugin {
       const enrollment =
         identityId && current
           ? { identityId, userId: current.user.id }
-          : await enrollWorkspaceIdentity(deps, row, result.data).catch(() => {
+          : await enrollWorkspaceIdentity(
+              deps,
+              row,
+              result.data,
+              confirmed
+            ).catch(() => {
               throw new APIError('FORBIDDEN');
             });
       await verifySso(ctx, db, enrollment, current?.session.id);
