@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Tooltiper } from '../ui/tooltip';
 import { LazyComponent } from '@/components/lazy-component';
-import { useOverviewOptions } from '@/components/overview/useOverviewOptions';
+import { usePageWindow } from '@/components/pages/use-page-window';
 import { useTRPC } from '@/integrations/trpc/react';
 
 interface SparklineBarsProps {
@@ -101,14 +101,13 @@ interface PageSparklineProps {
 }
 
 export function PageSparkline({ projectId, origin, path }: PageSparklineProps) {
-  const { range, interval } = useOverviewOptions();
+  const dateInput = usePageWindow();
   const trpc = useTRPC();
 
   const query = useQuery(
     trpc.event.pageTimeseries.queryOptions({
       projectId,
-      range,
-      interval,
+      ...dateInput,
       origin,
       path,
     })

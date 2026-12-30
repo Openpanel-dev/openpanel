@@ -88,7 +88,7 @@ test('the arrows step the window by its own length and stop at today', async ({
     page.getByRole('button', { name: '8 oct – 15 oct', exact: true })
   ).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'Day', exact: true })
+    page.getByRole('button', { name: 'Interval: Day', exact: true })
   ).toBeVisible();
   await shot(page, 'range-stepper-previous', false);
 
@@ -125,13 +125,13 @@ test('stepping a minute window keeps the minute interval', async ({ page }) => {
   await gotoOverview(page, PROJECT, '?range=30min');
   await dismissFeedbackPrompt(page);
   await expect(
-    page.getByRole('button', { name: 'Minute', exact: true })
+    page.getByRole('button', { name: 'Interval: Minute', exact: true })
   ).toBeVisible();
 
   await page.getByRole('button', { name: 'Previous period' }).click();
   await expect(page).toHaveURL(/range=custom/);
   await expect(page).toHaveURL(/overrideInterval=minute/);
   await expect(
-    page.getByRole('button', { name: 'Minute', exact: true })
+    page.getByRole('button', { name: 'Interval: Minute', exact: true })
   ).toBeVisible();
 });

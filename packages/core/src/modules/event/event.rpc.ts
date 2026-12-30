@@ -6,6 +6,11 @@
 import { z } from 'zod';
 import { createTRPCRouter, protectedProcedure } from '../../rpc/base';
 import { TRPCNotFoundError } from '../../rpc/errors';
+import {
+  convertClickhouseDateToJs,
+  formatClickhouseDate,
+  toRangeBoundaryLiteral,
+} from '../../shared/ch-dates';
 import { getSettingsForProject } from '../organization/organization.service';
 import {
   zChartEventFilter,
@@ -49,11 +54,9 @@ const zChartWindow = z.object({
   projectId: z.string(),
   range: zRange,
   interval: zTimeInterval,
+  startDate: z.string().nullish(),
+  endDate: z.string().nullish(),
 });
-
-function formatClickhouseDateTime(date: Date): string {
-  return date.toISOString().slice(0, 19).replace('T', ' ');
-}
 
 export const eventRouter = createTRPCRouter({
   updateEventMeta: protectedProcedure
@@ -261,16 +264,20 @@ export const eventRouter = createTRPCRouter({
       const { timezone } = await getSettingsForProject(ctx, input.projectId);
       const { startDate, endDate } = getChartStartEndDate(input, timezone);
 
-      const startMs = new Date(startDate).getTime();
-      const endMs = new Date(endDate).getTime();
-      const duration = endMs - startMs;
-      const previousEnd = new Date(startMs - 1);
-      const previousStart = new Date(previousEnd.getTime() - duration);
+      // Compare the same boundaries as the page query, independent of the
+      // server's local time zone. ClickHouse uses inclusive whole seconds.
+      const start = convertClickhouseDateToJs(
+        toRangeBoundaryLiteral(startDate, 'start')
+      ).getTime();
+      const end = convertClickhouseDateToJs(
+        toRangeBoundaryLiteral(endDate, 'end')
+      ).getTime();
+      const previousEnd = start - 1000;
 
       return ctx.services.pages.getTopPages({
         projectId: input.projectId,
-        startDate: formatClickhouseDateTime(previousStart),
-        endDate: formatClickhouseDateTime(previousEnd),
+        startDate: formatClickhouseDate(new Date(previousEnd - (end - start))),
+        endDate: formatClickhouseDate(new Date(previousEnd)),
         timezone,
         pages: input.pages,
       });

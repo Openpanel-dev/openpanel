@@ -14,7 +14,7 @@ import { useMemo } from 'react';
 import { type PageRow, useColumns } from './columns';
 import { OverviewInterval } from '@/components/overview/overview-interval';
 import { OverviewRange } from '@/components/overview/overview-range';
-import { useOverviewOptions } from '@/components/overview/useOverviewOptions';
+import { usePageWindow } from '@/components/pages/use-page-window';
 import { DataTable } from '@/components/ui/data-table/data-table';
 import {
   useDataTableColumnVisibility,
@@ -44,7 +44,7 @@ interface PagesTableProps {
 
 export function PagesTable({ projectId }: PagesTableProps) {
   const trpc = useTRPC();
-  const { range, interval, startDate, endDate } = useOverviewOptions();
+  const dateInput = usePageWindow();
   const { debouncedSearch, setSearch, search } = useSearchQueryState();
   const {
     page,
@@ -71,8 +71,7 @@ export function PagesTable({ projectId }: PagesTableProps) {
       {
         projectId,
         search: debouncedSearch || undefined,
-        range,
-        interval,
+        ...dateInput,
         cursor: page - 1,
         take: PAGE_SIZE,
         sortBy: sort.sortBy,
@@ -97,9 +96,7 @@ export function PagesTable({ projectId }: PagesTableProps) {
     trpc.gsc.getPages.queryOptions(
       {
         projectId,
-        range,
-        startDate: startDate ?? undefined,
-        endDate: endDate ?? undefined,
+        ...dateInput,
         limit: 10_000,
       },
       { enabled: isGscConnected }
@@ -108,7 +105,7 @@ export function PagesTable({ projectId }: PagesTableProps) {
 
   const previousPagesQuery = useQuery(
     trpc.event.previousPages.queryOptions(
-      { projectId, range, interval, pages: pageKeys },
+      { projectId, ...dateInput, pages: pageKeys },
       { placeholderData: keepPreviousData, enabled: pageKeys.length > 0 }
     )
   );
@@ -190,7 +187,7 @@ export function PagesTable({ projectId }: PagesTableProps) {
           value={search ?? ''}
         />
         <div className="flex items-center gap-2">
-          <OverviewRange />
+          <OverviewRange onWindowChange={() => setPage(1)} />
           <OverviewInterval />
           <DataTableViewOptions table={table} />
         </div>

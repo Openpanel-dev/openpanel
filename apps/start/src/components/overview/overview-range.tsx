@@ -1,7 +1,11 @@
 import { useOverviewOptions } from '@/components/overview/useOverviewOptions';
 import { TimeWindowPicker } from '@/components/time-window-picker';
 
-export function OverviewRange() {
+interface OverviewRangeProps {
+  onWindowChange?: () => void;
+}
+
+export function OverviewRange({ onWindowChange }: OverviewRangeProps) {
   const {
     range,
     setRange,
@@ -21,6 +25,7 @@ export function OverviewRange() {
       onEndDateChange={setEndDate}
       onIntervalChange={setInterval}
       onStartDateChange={setStartDate}
+      onWindowChange={onWindowChange}
       startDate={startDate}
       value={range}
     />

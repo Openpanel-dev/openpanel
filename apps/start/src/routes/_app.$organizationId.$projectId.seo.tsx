@@ -9,7 +9,6 @@ import { OverviewInterval } from '@/components/overview/overview-interval';
 import { OverviewMetricCard } from '@/components/overview/overview-metric-card';
 import { OverviewRange } from '@/components/overview/overview-range';
 import { OverviewWidgetTable } from '@/components/overview/overview-widget-table';
-import { useOverviewOptions } from '@/components/overview/useOverviewOptions';
 import { GscCannibalization } from '@/components/page/gsc-cannibalization';
 import { GSC_CLICKS_SERIES } from '@/components/page/gsc-clicks-chart';
 import { GscCtrBenchmark } from '@/components/page/gsc-ctr-benchmark';
@@ -17,6 +16,10 @@ import { GscPositionChart } from '@/components/page/gsc-position-chart';
 import { PagesInsights } from '@/components/page/pages-insights';
 import { PageContainer } from '@/components/page-container';
 import { PageHeader } from '@/components/page-header';
+import {
+  usePageWindow,
+  useWindowPageIndex,
+} from '@/components/pages/use-page-window';
 import { Pagination } from '@/components/pagination';
 import { SerieIcon } from '@/components/report-chart/common/serie-icon';
 import { Skeleton } from '@/components/skeleton';
@@ -42,14 +45,8 @@ function SeoPage() {
   useRangePageContext('seo');
   const trpc = useTRPC();
   const navigate = useNavigate();
-  const { range, startDate, endDate, interval } = useOverviewOptions();
-
-  const dateInput = {
-    range,
-    interval,
-    startDate,
-    endDate,
-  };
+  const dateInput = usePageWindow();
+  const { range, startDate, endDate, interval } = dateInput;
 
   const connectionQuery = useQuery(
     trpc.gsc.getConnection.queryOptions({ projectId })
@@ -94,8 +91,8 @@ function SeoPage() {
     )
   );
 
-  const [pagesPage, setPagesPage] = useState(0);
-  const [queriesPage, setQueriesPage] = useState(0);
+  const [pagesPage, setPagesPage] = useWindowPageIndex(dateInput);
+  const [queriesPage, setQueriesPage] = useWindowPageIndex(dateInput);
   const pageSize = 15;
 
   const [pagesSearch, setPagesSearch] = useState('');

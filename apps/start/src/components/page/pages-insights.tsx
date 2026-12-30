@@ -7,8 +7,12 @@ import {
   TrendingUpIcon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { useOverviewOptions } from '@/components/overview/useOverviewOptions';
+import {
+  usePageWindow,
+  useWindowPageIndex,
+} from '@/components/pages/use-page-window';
 import { Pagination } from '@/components/pagination';
+import { Avatar, AvatarImage } from '@/components/ui/avatar';
 import { Input } from '@/components/ui/input';
 import { useAppContext } from '@/hooks/use-app-context';
 import { useTRPC } from '@/integrations/trpc/react';
@@ -62,23 +66,20 @@ const INSIGHT_CONFIG: Record<
   },
 };
 
+const BOUNCE_ADVICE =
+  'A session with one page view can still include a conversion. Check goal events in these sessions before changing the page.';
+
 interface PagesInsightsProps {
   projectId: string;
 }
 
 export function PagesInsights({ projectId }: PagesInsightsProps) {
   const trpc = useTRPC();
-  const { range, interval, startDate, endDate } = useOverviewOptions();
+  const dateInput = usePageWindow();
   const { apiUrl } = useAppContext();
-  const [page, setPage] = useState(0);
+  const [page, setPage] = useWindowPageIndex(dateInput);
   const [search, setSearch] = useState('');
   const pageSize = 8;
-
-  const dateInput = {
-    range,
-    startDate: startDate ?? undefined,
-    endDate: endDate ?? undefined,
-  };
 
   const gscPagesQuery = useQuery(
     trpc.gsc.getPages.queryOptions(
@@ -89,7 +90,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
 
   const analyticsQuery = useQuery(
     trpc.event.pages.queryOptions(
-      { projectId, take: 1000, range, interval },
+      { projectId, take: 1000, ...dateInput },
       { placeholderData: keepPreviousData }
     )
   );
@@ -162,7 +163,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
         });
       }
 
-      // 4. High bounce: good traffic but poor engagement (requires analytics match)
+      // 4. High bounce: single-view sessions (requires analytics match)
       if (
         analytics &&
         analytics.bounce_rate >= 70 &&
@@ -175,8 +176,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
           type: 'high_bounce',
           impact: analytics.sessions * (analytics.bounce_rate / 100),
           headline: `${Math.round(analytics.bounce_rate)}% bounce rate on a page with ${analytics.sessions} sessions`,
-          suggestion:
-            'Visitors are leaving without engaging. Check if the page delivers on its title/meta promise, improve page speed, and make sure key content is above the fold.',
+          suggestion: BOUNCE_ADVICE,
           metrics: `${Math.round(analytics.bounce_rate)}% bounce · ${analytics.sessions} sessions · ${gsc.impressions.toLocaleString()} impr`,
         });
       }
@@ -197,8 +197,7 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
           type: 'high_bounce',
           impact: p.sessions * (p.bounce_rate / 100),
           headline: `${Math.round(p.bounce_rate)}% bounce rate with ${p.sessions} sessions`,
-          suggestion:
-            'High bounce rate with no search visibility. Review content quality and check if the page is indexed and targeting the right keywords.',
+          suggestion: BOUNCE_ADVICE,
           metrics: `${Math.round(p.bounce_rate)}% bounce · ${p.sessions} sessions`,
         });
       }
@@ -328,15 +327,17 @@ export function PagesInsights({ projectId }: PagesInsightsProps) {
                   {config.label}
                 </span>
                 <div className="flex items-center gap-2">
-                  <img
-                    alt=""
-                    className="size-3.5 shrink-0 rounded-sm"
-                    loading="lazy"
-                    onError={(e) => {
-                      (e.target as HTMLImageElement).style.display = 'none';
-                    }}
-                    src={`${apiUrl}/misc/favicon?url=${insight.origin}`}
-                  />
+                  {insight.origin && (
+                    <Avatar className="size-3.5 rounded-sm empty:hidden">
+                      <AvatarImage
+                        alt=""
+                        height={14}
+                        loading="lazy"
+                        src={`${apiUrl}/misc/favicon?url=${encodeURIComponent(insight.origin)}`}
+                        width={14}
+                      />
+                    </Avatar>
+                  )}
                   <span className="truncate font-medium text-xs tabular-nums">
                     {insight.path || insight.page}
                   </span>
