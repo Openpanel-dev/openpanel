@@ -1,4 +1,5 @@
 import type { IInterval } from '@openpanel/core/modules/report/report.constants';
+import { summarizeGsc } from '@openpanel/shared';
 import { useQuery } from '@tanstack/react-query';
 import { createFileRoute, useNavigate } from '@tanstack/react-router';
 import { SearchIcon } from 'lucide-react';
@@ -184,21 +185,8 @@ function SeoPage() {
   const overview = overviewQuery.data ?? [];
   const prevOverview = previousOverviewQuery.data ?? [];
 
-  const sumOverview = (rows: typeof overview) =>
-    rows.reduce(
-      (acc, row) => ({
-        clicks: acc.clicks + row.clicks,
-        impressions: acc.impressions + row.impressions,
-        ctr: acc.ctr + row.ctr,
-        position: acc.position + row.position,
-      }),
-      { clicks: 0, impressions: 0, ctr: 0, position: 0 }
-    );
-
-  const totals = sumOverview(overview);
-  const prevTotals = sumOverview(prevOverview);
-  const n = Math.max(overview.length, 1);
-  const pn = Math.max(prevOverview.length, 1);
+  const totals = summarizeGsc(overview);
+  const prevTotals = summarizeGsc(prevOverview);
 
   return (
     <PageContainer>
@@ -243,10 +231,10 @@ function SeoPage() {
               }))}
               id="ctr"
               isLoading={overviewQuery.isLoading}
-              label="Avg CTR"
+              label="CTR"
               metric={{
-                current: (totals.ctr / n) * 100,
-                previous: (prevTotals.ctr / pn) * 100,
+                current: totals.ctr * 100,
+                previous: prevTotals.ctr * 100,
               }}
               unit="%"
             />
@@ -260,8 +248,8 @@ function SeoPage() {
               isLoading={overviewQuery.isLoading}
               label="Avg Position"
               metric={{
-                current: totals.position / n,
-                previous: prevTotals.position / pn,
+                current: totals.position,
+                previous: prevTotals.position,
               }}
             />
           </div>

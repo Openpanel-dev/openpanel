@@ -6,6 +6,7 @@
 // the four sync inserts here.
 
 import type { ClickHouseSettings } from '@clickhouse/client';
+import { summarizeGsc } from '@openpanel/shared';
 import { decrypt, encrypt } from '@openpanel/shared/server';
 import { cacheablePerDeps } from '../../cacheable-per-deps';
 import type { CoreConfig } from '../../config';
@@ -328,6 +329,15 @@ export async function syncGscData(
   }
 }
 
+// Qualify source columns so ClickHouse cannot substitute the SELECT aliases
+// inside aggregate functions. A window can include zero-impression days.
+// UInt64 sums can be quoted in JSONEachRow. Keep the public counts numeric.
+const GSC_METRICS = `
+        toFloat64(sum(d.clicks)) as clicks,
+        toFloat64(sum(d.impressions)) as impressions,
+        ifNotFinite(sum(d.clicks) / sum(d.impressions), 0) as ctr,
+        ifNotFinite(sum(d.position * d.impressions) / sum(d.impressions), 0) as position`;
+
 export async function getGscOverview(
   deps: ServiceDeps,
   projectId: string,
@@ -345,26 +355,22 @@ export async function getGscOverview(
 > {
   const dateExpr =
     interval === 'month'
-      ? 'toStartOfMonth(date)'
+      ? 'toStartOfMonth(d.date)'
       : interval === 'week'
-        ? 'toStartOfWeek(date)'
-        : 'date';
+        ? 'toStartOfWeek(d.date)'
+        : 'd.date';
 
   const ch = deps.ch;
   const result = await ch.query({
     query: `
       SELECT
         ${dateExpr} as date,
-        sum(clicks) as clicks,
-        sum(impressions) as impressions,
-        avg(ctr) as ctr,
-        avg(position) as position
-      FROM gsc_daily
-      FINAL
+        ${GSC_METRICS}
+      FROM gsc_daily AS d FINAL
       WHERE project_id = {projectId: String}
-        AND date >= {startDate: String}
-        AND date <= {endDate: String}
-      GROUP BY date
+        AND d.date >= {startDate: String}
+        AND d.date <= {endDate: String}
+      GROUP BY ${dateExpr}
       ORDER BY date ASC
     `,
     query_params: { projectId, startDate, endDate },
@@ -393,12 +399,8 @@ export async function getGscPages(
     query: `
       SELECT
         page,
-        sum(clicks) as clicks,
-        sum(impressions) as impressions,
-        avg(ctr) as ctr,
-        avg(position) as position
-      FROM gsc_pages_daily
-      FINAL
+        ${GSC_METRICS}
+      FROM gsc_pages_daily AS d FINAL
       WHERE project_id = {projectId: String}
         AND date >= {startDate: String}
         AND date <= {endDate: String}
@@ -679,12 +681,8 @@ export async function getGscQueries(
     query: `
       SELECT
         query,
-        sum(clicks) as clicks,
-        sum(impressions) as impressions,
-        avg(ctr) as ctr,
-        avg(position) as position
-      FROM gsc_queries_daily
-      FINAL
+        ${GSC_METRICS}
+      FROM gsc_queries_daily AS d FINAL
       WHERE project_id = {projectId: String}
         AND date >= {startDate: String}
         AND date <= {endDate: String}
@@ -1110,23 +1108,14 @@ export async function gscGetOverviewCore(
     input.endDate,
     input.interval ?? 'day'
   );
+  const totals = summarizeGsc(data);
   return {
     data,
     summary: {
-      total_clicks: data.reduce((s, r) => s + r.clicks, 0),
-      total_impressions: data.reduce((s, r) => s + r.impressions, 0),
-      avg_ctr:
-        data.length > 0
-          ? Math.round(
-              (data.reduce((s, r) => s + r.ctr, 0) / data.length) * 10_000
-            ) / 100
-          : 0,
-      avg_position:
-        data.length > 0
-          ? Math.round(
-              (data.reduce((s, r) => s + r.position, 0) / data.length) * 10
-            ) / 10
-          : 0,
+      total_clicks: totals.clicks,
+      total_impressions: totals.impressions,
+      avg_ctr: Math.round(totals.ctr * 10_000) / 100,
+      avg_position: Math.round(totals.position * 10) / 10,
     },
   };
 }

@@ -142,8 +142,9 @@ export function GscCannibalization({
           ))}
         {paginatedItems.map((item) => {
           const isOpen = expanded.has(item.query);
-          const avgCtr =
-            item.pages.reduce((s, p) => s + p.ctr, 0) / item.pages.length;
+          const ctr = item.totalImpressions
+            ? item.totalClicks / item.totalImpressions
+            : 0;
 
           return (
             <div key={item.query}>
@@ -169,7 +170,7 @@ export function GscCannibalization({
                 <div className="flex shrink-0 items-center gap-4">
                   <span className="whitespace-nowrap text-muted-foreground text-xs tabular-nums">
                     {item.totalImpressions.toLocaleString()} impr ·{' '}
-                    {(avgCtr * 100).toFixed(1)}% avg CTR
+                    {(ctr * 100).toFixed(1)}% CTR
                   </span>
                   <ChevronsUpDownIcon
                     className={cn(

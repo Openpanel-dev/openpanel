@@ -6,6 +6,7 @@ export {
   getTime,
   resolveDateRange,
 } from './date';
+export { summarizeGsc } from './gsc';
 export { generateId, generateSecureId, shortId } from './id';
 export { getSafeJson, getSuperJson, setSuperJson } from './json';
 export { average, ifNaN, max, min, round, sum } from './math';
