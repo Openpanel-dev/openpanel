@@ -31,7 +31,7 @@ test('an invalid session cookie is treated as signed out, not as an error', asyn
     { name: 'session', value: 'not-a-session', url: baseURL ?? '' },
   ]);
   await page.goto(`/${seed.organizationId}`);
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL(`/login?workspace=${seed.organizationId}`);
   await expect(
     page.getByRole('heading', { name: 'Welcome back' })
   ).toBeVisible();

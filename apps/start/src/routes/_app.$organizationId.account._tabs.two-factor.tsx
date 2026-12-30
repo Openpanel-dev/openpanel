@@ -24,11 +24,12 @@ function Component() {
         <span className="title">Two-factor authentication</span>
       </WidgetHead>
       <WidgetBody className="col gap-4">
-        <p className="text-muted-foreground text-sm">
-          Protect your account with an authenticator app (Google Authenticator,
-          1Password, Authy, etc.). You'll be asked for a 6-digit code each time
-          you sign in with email and password.
-        </p>
+        {status.data.hasPassword && (
+          <p className="text-muted-foreground text-sm">
+            Use an authenticator app to require a six-digit code when signing
+            in.
+          </p>
+        )}
 
         {status.data.enabled ? (
           <EnabledView />
@@ -55,12 +56,11 @@ function DisabledView({
       <div className="col gap-2 rounded-md border border-border bg-def-100 px-4 py-3 text-sm">
         <div className="row items-center gap-2">
           <ShieldOffIcon className="size-4 text-muted-foreground" />
-          <span>Two-factor authentication is not available.</span>
+          <span>Managed by your sign-in provider</span>
         </div>
         <p className="text-muted-foreground">
-          Your account signs in with Google or GitHub, which handle two-factor
-          authentication in their account settings. Enable it in your provider's
-          security settings.
+          To set up or change two-factor authentication, go to your provider’s
+          security settings or contact your administrator.
         </p>
       </div>
     );

@@ -1,5 +1,6 @@
 import { defineRoutes } from '../../http/define';
 import { getProjectAccess } from '../../shared/access-lookups';
+import { runWithAlsSession } from '../../shared/als-session';
 import {
   getOrganizationByProjectIdCached,
   getSettingsForProject,
@@ -13,8 +14,9 @@ const TOO_MANY_REQUESTS = 429;
 export const assistantRoutes = defineRoutes((app) =>
   app.post(
     '/ai/chat',
-    async ({ body, session, status, request, ctx }) => {
-      const userId = session.userId;
+    async ({ body, status, request, ctx }) => {
+      const session = await ctx.session();
+      const userId = session?.userId;
       if (!userId) {
         return status(401, { message: 'Sign in required' });
       }
@@ -27,10 +29,11 @@ export const assistantRoutes = defineRoutes((app) =>
         });
       }
       const chat = parsed.data;
-
       const [access, organization, settings, project, conversation] =
         await Promise.all([
-          getProjectAccess({ projectId: chat.projectId, userId }),
+          runWithAlsSession(session.session?.id, () =>
+            getProjectAccess({ projectId: chat.projectId, userId })
+          ),
           getOrganizationByProjectIdCached(ctx, chat.projectId),
           getSettingsForProject(ctx, chat.projectId).catch(() => ({
             timezone: 'UTC',
@@ -72,6 +75,6 @@ export const assistantRoutes = defineRoutes((app) =>
         abortSignal: request.signal,
       });
     },
-    { session: true, detail: { hide: true } }
+    { detail: { hide: true } }
   )
 );

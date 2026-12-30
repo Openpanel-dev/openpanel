@@ -8,6 +8,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 interface SessionScope {
   sessionId: string | null;
+  sso?: { userId: string; pending: Promise<Set<string>> };
 }
 
 export const als = new AsyncLocalStorage<SessionScope>();

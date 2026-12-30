@@ -2,6 +2,7 @@ import { useMutation } from '@tanstack/react-query';
 import { createFileRoute } from '@tanstack/react-router';
 import { useState } from 'react';
 import { toast } from 'sonner';
+import { z } from 'zod';
 import { AuthHeading } from '@/components/auth/auth-shell';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -11,10 +12,12 @@ import {
   InputOTPSlot,
 } from '@/components/ui/input-otp';
 import { unwrap, useAuthClient } from '@/integrations/auth/client';
+import { afterLogin } from '@/utils/sign-in';
 import { createTitle, PAGE_TITLES } from '@/utils/title';
 
 export const Route = createFileRoute('/_login/verify')({
   component: VerifyPage,
+  validateSearch: z.object({ returnTo: z.string().optional() }),
   head: () => ({
     meta: [
       { title: createTitle(PAGE_TITLES.LOGIN) },
@@ -24,6 +27,7 @@ export const Route = createFileRoute('/_login/verify')({
 });
 
 function VerifyPage() {
+  const { returnTo } = Route.useSearch();
   const authClient = useAuthClient();
   const [mode, setMode] = useState<'totp' | 'recovery'>('totp');
   const [code, setCode] = useState('');
@@ -37,7 +41,7 @@ function VerifyPage() {
       ),
     onSuccess() {
       toast.success('Signed in');
-      window.location.href = '/';
+      window.location.href = afterLogin(returnTo);
     },
     onError(error) {
       toast.error(error.message);

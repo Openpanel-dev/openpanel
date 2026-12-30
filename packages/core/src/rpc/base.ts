@@ -282,8 +282,7 @@ export const protectedProcedure = procedure
   .use(enforceUserIsAuthed)
   .use(rejectNonPlainInput)
   .use(enforceAccess)
-  .use(loggerMiddleware)
-  .use(sessionScopeMiddleware);
+  .use(loggerMiddleware);
 // Authenticated but WITHOUT the org/project membership check, for endpoints
 // that answer any logged-in user (e.g. checking your own access to an org you
 // may not belong to).

@@ -25,6 +25,7 @@ import { LinkButton } from '@/components/ui/button';
 import { getCookiesFn } from '@/hooks/use-cookie-store';
 import type { RouterOutputs } from '@/trpc/client';
 import { op } from '@/utils/op';
+import { setSignedIn } from '@/utils/sign-in';
 
 if (import.meta.env.VITE_OP_CLIENT_ID) {
   op.init();
@@ -94,14 +95,14 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
   pendingComponent: FullPageLoadingState,
 });
 
-// Tie dashboard events to the signed-in user so activation funnels
-// (signup -> project created -> first event -> report) can be measured.
-function OpIdentify() {
+// The organization picker and onboarding also receive successful sign-ins.
+function SessionEffects() {
   const context = useRouteContext({ strict: false });
   const user = context.session?.user;
 
   useEffect(() => {
     if (user?.id) {
+      setSignedIn(true);
       op.identify({
         profileId: user.id,
         email: user.email,
@@ -117,11 +118,12 @@ function OpIdentify() {
 function RootDocument({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
+      {/* biome-ignore lint/style/noHeadElement: TanStack Start renders the document head here. */}
       <head>
         <HeadContent />
       </head>
       <body className="grainy min-h-screen bg-def-100 font-sans text-sm antialiased">
-        <OpIdentify />
+        <SessionEffects />
         <Providers>{children}</Providers>
         <ThemeScriptOnce />
         <Scripts />

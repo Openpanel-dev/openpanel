@@ -598,3 +598,78 @@ test('GitHub asks only for the scope users already granted', async () => {
   expect(params.get('scope')).toBe('user:email');
   expect(params.get('redirect_uri')).toBe(github.redirectUri);
 });
+
+test('required SSO checks the workspace and session even with cached membership', async () => {
+  const { runWithAlsSession } = await import('../../../shared/als-session');
+  const { getOrganizationAccess } = await import(
+    '../../../shared/access-lookups'
+  );
+  const { changeSso } = await import('./workspace-settings');
+  const auth = authWith();
+  const email = `${PREFIX}-owner@openpanel.test`;
+  const credentials = { email, password: PASSWORD };
+  async function login(path: string) {
+    const res = await call(auth, path, { ...credentials, name: 'Owner' });
+    const cookie = res.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ');
+    const headers = new Headers({ cookie });
+    const result = await constants.getAuthSession(
+      auth,
+      deps.config,
+      headers,
+      () => undefined
+    );
+    if (!result?.session) {
+      throw new Error('Expected an authenticated session');
+    }
+    return result;
+  }
+  const first = await login('/sign-up/email');
+  const second = await login('/sign-in/email');
+  const { userId } = first;
+  const organizationId = ORG_ID;
+  const member = { userId, email, role: 'owner' };
+  const { db } = deps;
+  const connection = await db.organizationSso.create({
+    data: {
+      organizationId,
+      provider: 'oidc',
+      enabled: true,
+      target: 'https://sso.example.test',
+    },
+  });
+  const identity = { connectionId: connection.id, subject: userId };
+  const owner = await db.member.create({
+    data: { ...member, organizationId, ssoIdentity: { create: identity } },
+    include: { ssoIdentity: true },
+  });
+  if (!owner.ssoIdentity) {
+    throw new Error('Expected a workspace identity');
+  }
+  const where = {
+    sessionId: first.session.id,
+    identityId: owner.ssoIdentity.id,
+  };
+  const access = (sessionId: string) =>
+    runWithAlsSession(sessionId, () =>
+      getOrganizationAccess({ organizationId, userId })
+    );
+  expect(await access(second.session.id)).toMatchObject(member);
+  const requireSso = { organizationId, change: { requireSso: true } };
+  await expect(changeSso(deps, second, requireSso)).rejects.toThrow(
+    'Sign in with SSO'
+  );
+  await db.organizationSsoVerification.create({ data: where });
+  await changeSso(deps, first, requireSso);
+  expect(await access(first.session.id)).toMatchObject(member);
+  expect(await access(second.session.id)).toBeNull();
+  await db.organizationSsoVerification.updateMany({
+    where,
+    data: { verifiedAt: new Date(0) },
+  });
+  expect(await access(first.session.id)).toBeNull();
+  await db.session.delete({ where: { id: first.session.id } });
+  expect(await db.organizationSsoVerification.count({ where })).toBe(0);
+});

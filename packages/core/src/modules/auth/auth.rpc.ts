@@ -13,6 +13,8 @@ import {
   zRegistrationAllowed,
   zSignInDev,
   zSignInShare,
+  zWorkspace,
+  zWorkspaceSso,
 } from './auth.constants';
 import {
   getConfiguredProviders,
@@ -22,6 +24,11 @@ import {
   signOutUser,
 } from './auth.service';
 import { getIsRegistrationAllowed } from './src/registration';
+import {
+  changeSso,
+  workspaceCallback,
+  workspaceInfo,
+} from './src/workspace-settings';
 
 const rateLimit = createRateLimitMiddleware(enforceRateLimit);
 
@@ -52,9 +59,22 @@ export const authRouter = createTRPCRouter({
     .input(zRegistrationAllowed)
     .query(({ input, ctx }) => getIsRegistrationAllowed(ctx, input.inviteId)),
 
-  /** Ends either kind of session and clears both cookies. */
+  // Server-rendered login pages share one IP. Better Auth limits sign-in itself.
+  workspaceSso: publicProcedure
+    .input(zWorkspace)
+    .query(({ ctx, input }) =>
+      workspaceInfo(ctx.db, input.organizationId, ctx.session)
+    ),
+  workspaceProviders: protectedProcedure.query(({ ctx }) => ({
+    ...getConfiguredProviders(ctx.config),
+    callback: workspaceCallback(ctx.config, 'oidc'),
+  })),
+  updateWorkspaceSso: protectedProcedure
+    .input(zWorkspaceSso)
+    .mutation(({ ctx, input }) => changeSso(ctx, ctx.session, input)),
+
   signOut: publicProcedure.mutation(async ({ ctx }) => {
-    await signOutUser(ctx, ctx.setCookie, ctx.session?.session?.id);
+    await signOutUser(ctx, ctx.setCookie, ctx.session.session?.id);
   }),
 
   /** One click on a local box; `DEV_LOGIN` cannot be set in production. */

@@ -5,6 +5,7 @@ import {
   createFileRoute,
   notFound,
   Outlet,
+  redirect,
   useLocation,
   useMatches,
 } from '@tanstack/react-router';
@@ -42,7 +43,7 @@ const isStaticFile = (path: string) => {
 
 export const Route = createFileRoute('/_app/$organizationId')({
   component: Component,
-  beforeLoad: async ({ context, params }) => {
+  beforeLoad: async ({ context, params, location }) => {
     if (IGNORE_ORGANIZATION_IDS.includes(params.organizationId)) {
       throw notFound();
     }
@@ -60,6 +61,17 @@ export const Route = createFileRoute('/_app/$organizationId')({
       })
     );
     if (access === null) {
+      const connection = await context.queryClient.fetchQuery(
+        context.trpc.auth.workspaceSso.queryOptions({
+          organizationId: params.organizationId,
+        })
+      );
+      if (connection?.enabled) {
+        throw redirect({
+          to: '/login',
+          search: { workspace: params.organizationId, returnTo: location.href },
+        });
+      }
       throw notFound();
     }
   },

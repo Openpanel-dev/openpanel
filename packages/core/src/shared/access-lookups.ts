@@ -12,6 +12,7 @@ import type {
 } from '@openpanel/db/src/prisma-client';
 import { cacheable } from '@openpanel/redis';
 import type { Db } from '../context';
+import { ssoChallenges } from './sso-access';
 
 // Lazy: `context.ts` value-imports `services.ts`, and a static import would
 // drag the whole services graph into everything that reaches this file.
@@ -173,7 +174,7 @@ export async function listProjectMemberEmails(
  * renaming it would serve old entries for up to 5 minutes across a rolling
  * deploy.
  */
-export const getProjectAccess = cacheable(
+const cachedProjectAccess = cacheable(
   'getProjectAccessV3',
   async ({
     userId,
@@ -211,10 +212,26 @@ export const getProjectAccess = cacheable(
   REVOCABLE_CACHE_OPTIONS
 );
 
+// Check the workspace *before* the shared user cache, including for
+// procedures that only learn the project from a report or client id.
+export const getProjectAccess = Object.assign(
+  async (args: Parameters<typeof cachedProjectAccess>[0]) => {
+    const pending = await ssoChallenges(args.userId);
+    if (
+      pending.size > 0 &&
+      pending.has((await getProjectById(args.projectId))?.organizationId ?? '')
+    ) {
+      return null;
+    }
+    return cachedProjectAccess(args);
+  },
+  { clear: cachedProjectAccess.clear }
+);
+
 export type IOrganizationAccess = Member;
 
 // V3: roles are stored under their new names, and V2 entries carry the old ones.
-export const getOrganizationAccess = cacheable(
+const cachedOrganizationAccess = cacheable(
   'getOrganizationAccessV3',
   async ({
     userId,
@@ -233,6 +250,17 @@ export const getOrganizationAccess = cacheable(
   },
   60 * 5,
   REVOCABLE_CACHE_OPTIONS
+);
+
+export const getOrganizationAccess = Object.assign(
+  async (args: Parameters<typeof cachedOrganizationAccess>[0]) => {
+    const pending = await ssoChallenges(args.userId);
+    if (pending.has(args.organizationId)) {
+      return null;
+    }
+    return cachedOrganizationAccess(args);
+  },
+  { clear: cachedOrganizationAccess.clear }
 );
 
 export async function getClientAccess({

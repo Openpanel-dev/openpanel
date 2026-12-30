@@ -6,8 +6,10 @@ import { z } from 'zod';
 import { AuthHeading } from '@/components/auth/auth-shell';
 import { Or } from '@/components/auth/or';
 import { SignInOAuth } from '@/components/auth/sign-in-oauth';
+import { useWorkspaceSignIn } from '@/components/auth/sign-in-workspace';
 import { SignUpEmailForm } from '@/components/auth/sign-up-email-form';
 import FullPageLoadingState from '@/components/full-page-loading-state';
+import { Button } from '@/components/ui/button';
 import { useAppContext } from '@/hooks/use-app-context';
 import { useTRPC } from '@/integrations/trpc/react';
 import { trackFunnel } from '@/utils/funnel-tracking';
@@ -83,6 +85,14 @@ function Component() {
       }
     )
   );
+  const workspace = useWorkspaceSignIn();
+  const organizationId =
+    invite && !invite.isExpired ? invite.organizationId : '';
+  const { data: sso } = useQuery({
+    ...trpc.auth.workspaceSso.queryOptions({ organizationId }),
+    enabled: !!organizationId,
+  });
+  const signIn = () => workspace.mutate({ organizationId, inviteId });
   useEffect(() => {
     trackFunnel('auth_page_viewed', {
       page: 'signup',
@@ -135,9 +145,19 @@ function Component() {
         </div>
       )}
 
-      {hasOAuthProviders && (
+      {(hasOAuthProviders || (sso && organizationId)) && (
         <>
           <div className="col gap-3">
+            {sso && organizationId && (
+              <Button
+                loading={workspace.isPending}
+                onClick={signIn}
+                size="xl"
+                variant="outline"
+              >
+                Continue with Organization SSO
+              </Button>
+            )}
             {providers.google && (
               <SignInOAuth
                 inviteId={inviteId}

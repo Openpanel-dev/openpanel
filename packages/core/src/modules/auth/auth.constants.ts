@@ -83,3 +83,87 @@ export const zSignInShare = z.object({
     .default('overview'),
 });
 export type ISignInShare = z.infer<typeof zSignInShare>;
+
+export const zWorkspace = z.object({ organizationId: zShortId.min(1) });
+
+export function dashboardPath(base: string, path?: string) {
+  if (!path?.startsWith('/') || path.startsWith('//') || path.includes('\\')) {
+    return;
+  }
+  const url = URL.parse(path, base);
+  return url?.origin === new URL(base).origin ? url : undefined;
+}
+
+export const zStartSso = zWorkspace.extend({
+  inviteId: zShortId.min(1).optional(),
+  returnTo: z.string().max(8192).optional(),
+});
+export const zCompleteSso = zWorkspace.extend({
+  state: z.string().length(32),
+  signup: z.boolean(),
+  code: z
+    .string()
+    .regex(/^\d{8}$/)
+    .optional(),
+});
+
+// Validate the normalized path on both sides of the sign-in round trip.
+// A workspace provider may return only to that workspace on this dashboard.
+export function workspacePath(
+  dashboardUrl: string,
+  organizationId: string,
+  returnTo?: string
+) {
+  const root = `/${encodeURIComponent(organizationId)}`;
+  const url = dashboardPath(dashboardUrl, returnTo);
+  return url && (url.pathname === root || url.pathname.startsWith(`${root}/`))
+    ? url.pathname + url.search + url.hash
+    : root;
+}
+
+const policy = z.strictObject({
+  autoRedirect: z.boolean().optional(),
+  requireSso: z.boolean().optional(),
+  clientSecret: z.string().trim().min(1).max(4096).optional(),
+});
+
+export function isAuthUrl(value: string) {
+  const url = URL.parse(value);
+  if (url?.protocol !== 'https:' || url.username || url.password) {
+    return false;
+  }
+  return !(value.includes('?') || value.includes('#'));
+}
+
+const domain = z.string().trim().toLowerCase();
+const provider = z.discriminatedUnion('provider', [
+  z.object({
+    provider: z.literal('google'),
+    target: domain
+      .pipe(z.hostname())
+      .refine((value) => value.includes('.'), 'Enter a Workspace domain'),
+  }),
+  z.object({
+    provider: z.literal('github'),
+    target: domain.regex(
+      /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/,
+      'Enter a GitHub organization name'
+    ),
+  }),
+  z.object({
+    provider: z.literal('oidc'),
+    target: z
+      .string()
+      .trim()
+      .max(2048)
+      .refine(
+        isAuthUrl,
+        'Enter an HTTPS issuer without credentials, query or fragment'
+      ),
+    clientId: z.string().trim().min(1).max(512),
+    clientSecret: z.string().min(1).max(4096),
+  }),
+]);
+export const zWorkspaceSso = zWorkspace.extend({
+  change: z.union([provider, policy, z.enum(['disconnect', 'unlink'])]),
+});

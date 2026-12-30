@@ -230,7 +230,7 @@ function writeMemberProjects(
  * implicit org-wide default on all the others. Call it after the write, or a
  * concurrent request can cache the old answer again.
  */
-async function clearMemberAccessCache(
+export async function clearMemberAccessCache(
   deps: MembershipDeps,
   { userId, organizationId }: { userId: string; organizationId: string }
 ): Promise<void> {

@@ -1,4 +1,3 @@
-import type { IServiceOrganization } from '@openpanel/core';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { BookOpenIcon, HeartIcon, MenuIcon, XIcon } from 'lucide-react';
@@ -15,6 +14,7 @@ import SidebarProjectMenu from './sidebar-project-menu';
 import { Button } from './ui/button';
 import { useAppContext } from '@/hooks/use-app-context';
 import { useTRPC } from '@/integrations/trpc/react';
+import type { RouterOutputs } from '@/trpc/client';
 import { cn } from '@/utils/cn';
 
 export function Sidebar() {
@@ -63,7 +63,7 @@ export function Sidebar() {
 }
 
 interface SidebarContainerProps {
-  organizations: IServiceOrganization[];
+  organizations: RouterOutputs['organization']['list'];
   projects: Array<{ id: string; name: string; organizationId: string }>;
   children: React.ReactNode;
 }

@@ -11,6 +11,7 @@ import {
   publicProcedure,
 } from '../../rpc/base';
 import { TRPCBadRequestError, TRPCForbiddenError } from '../../rpc/errors';
+import { ssoChallenges } from '../../shared/sso-access';
 import {
   zEditOrganization,
   zInviteUser,
@@ -26,7 +27,15 @@ export const organizationRouter = createTRPCRouter({
 
   list: protectedProcedure.query(async ({ ctx }) => {
     const userId = ctx.session.userId;
-    return ctx.services.organization.list(userId);
+    const [organizations, pending] = await Promise.all([
+      ctx.services.organization.list(userId),
+      ssoChallenges(userId),
+    ]);
+    return organizations.map((org) =>
+      pending.has(org.id)
+        ? { id: org.id, name: org.name, ssoRequired: true as const }
+        : { ...org, ssoRequired: false as const }
+    );
   }),
 
   // Membership-exempt on purpose: any logged-in user may ask whether they have

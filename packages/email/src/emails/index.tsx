@@ -17,6 +17,7 @@ import OnboardingWelcome, { zOnboardingWelcome } from './onboarding-welcome';
 import OnboardingWhatToTrack, {
   zOnboardingWhatToTrack,
 } from './onboarding-what-to-track';
+import { SsoVerification, zSsoVerification } from './sso-verification';
 import TrackingDataStopped, {
   zTrackingDataStopped,
 } from './tracking-data-stopped';
@@ -36,6 +37,11 @@ import WindDownStoppingSoon, {
 } from './wind-down-stopping-soon';
 
 export const templates = {
+  'sso-verification': {
+    subject: () => 'Confirm your OpenPanel SSO sign-in',
+    Component: SsoVerification,
+    schema: zSsoVerification,
+  },
   invite: {
     subject: (data: z.infer<typeof zEmailInvite>) =>
       `Invite to join ${data.organizationName}`,
@@ -43,7 +49,7 @@ export const templates = {
     schema: zEmailInvite,
   },
   'reset-password': {
-    subject: (data: z.infer<typeof zEmailResetPassword>) =>
+    subject: (_data: z.infer<typeof zEmailResetPassword>) =>
       'Reset your password',
     Component: EmailResetPassword,
     schema: zEmailResetPassword,

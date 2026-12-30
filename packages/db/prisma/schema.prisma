@@ -75,6 +75,7 @@ model Organization {
   slug            String?          @unique
   projects        Project[]
   members         Member[]
+  sso             OrganizationSso?
   createdByUserId String?
   createdBy       User?            @relation(name: "organizationCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
   Client          Client[]
@@ -254,6 +255,8 @@ model Session {
   updatedAt DateTime @default(now()) @updatedAt
   user      User     @relation(references: [id], fields: [userId], onDelete: Cascade)
 
+  ssoVerifications OrganizationSsoVerification[]
+
   @@map("sessions")
 }
 
@@ -267,6 +270,54 @@ model Verification {
 
   @@index([identifier])
   @@map("verifications")
+}
+
+// A connection belongs to one organization. Replacing it invalidates its links.
+model OrganizationSso {
+  id              String                    @id @default(dbgenerated("gen_random_uuid()"))
+  organizationId  String                    @unique
+  organization    Organization              @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  provider        String
+  // Workspace domain, GitHub organization or OIDC issuer.
+  target          String
+  clientId        String?
+  encryptedSecret String?
+  autoRedirect    Boolean                   @default(false)
+  enabled         Boolean                   @default(false)
+  requireSso      Boolean                   @default(false)
+  githubOrgId     String?
+  // Only the operator may opt a specific connection into private-network access.
+  privateIssuer   Boolean                   @default(false)
+  identities      OrganizationSsoIdentity[]
+
+  @@map("organization_sso")
+}
+
+// Membership removal revokes SSO proof across all devices.
+model OrganizationSsoIdentity {
+  id            String                        @id @default(dbgenerated("gen_random_uuid()"))
+  connectionId  String
+  connection    OrganizationSso               @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  memberId      String                        @unique @db.Uuid
+  member        Member                        @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  subject       String
+  verifications OrganizationSsoVerification[]
+
+  @@unique([connectionId, subject])
+  @@map("organization_sso_identities")
+}
+
+// A sign-in can satisfy SSO for several organizations independently.
+model OrganizationSsoVerification {
+  sessionId  String
+  session    Session                 @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  identityId String
+  identity   OrganizationSsoIdentity @relation(fields: [identityId], references: [id], onDelete: Cascade)
+  verifiedAt DateTime                @default(now())
+
+  @@id([sessionId, identityId])
+  @@index([identityId])
+  @@map("organization_sso_verifications")
 }
 
 model Member {
@@ -283,6 +334,7 @@ model Member {
   // `all` follows projects created later; `selected` with no rows is no access.
   projectScope   ProjectScope    @default(all)
   projects       MemberProject[]
+  ssoIdentity    OrganizationSsoIdentity?
   meta           Json?
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @default(now()) @updatedAt

@@ -210,6 +210,27 @@ describe('derived values, computed once in the transform', () => {
     ).toBe('https://own');
   });
 
+  it('uses the public API origin and path for OIDC callbacks', () => {
+    const env = { ...base, DASHBOARD_URL: 'https://app.example.com' };
+    const callback = (vars: NodeJS.ProcessEnv) =>
+      loadConfig({ ...env, ...vars }).core.auth.oidcRedirectUri;
+    expect(callback({ API_URL: 'https://api.example.com' })).toBe(
+      'https://api.example.com/oauth/oidc/callback'
+    );
+    const social = {
+      GOOGLE_REDIRECT_URI: 'https://old.example.com/api/oauth/google/callback',
+    };
+    expect(
+      callback({ ...social, API_URL: 'https://api.example.com/v3/' })
+    ).toBe('https://api.example.com/v3/oauth/oidc/callback');
+    expect(callback(social)).toBe(
+      'https://old.example.com/api/oauth/oidc/callback'
+    );
+    expect(callback({})).toBe(
+      'https://app.example.com/api/oauth/oidc/callback'
+    );
+  });
+
   it('adminAuth needs both halves or neither', () => {
     expect(loadConfig(base).core.adminAuth).toBeUndefined();
     expect(

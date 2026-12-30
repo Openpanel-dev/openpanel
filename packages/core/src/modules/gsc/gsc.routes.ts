@@ -5,6 +5,7 @@
 import { redirect } from 'elysia';
 import { z } from 'zod';
 import { defineRoutes } from '../../http/define';
+import { runWithAlsSession } from '../../shared/als-session';
 import { completeGscOAuthCallback } from './gsc.service';
 
 const gscCallbackQuery = z.object({
@@ -25,7 +26,8 @@ export const gscRoutes = defineRoutes((app) =>
   app.get(
     '/gsc/callback',
     async ({ query, ctx }) => {
-      const userId = (await ctx.session())?.userId;
+      const session = await ctx.session();
+      const userId = session?.userId;
       if (!userId) {
         return loginErrorRedirect(
           ctx.config.dashboardUrl,
@@ -45,14 +47,18 @@ export const gscRoutes = defineRoutes((app) =>
       }
 
       try {
-        const { organizationId } = await completeGscOAuthCallback(ctx, {
-          code: query.code,
-          state: query.state,
-          storedState,
-          codeVerifier,
-          projectId,
-          userId,
-        });
+        const { organizationId } = await runWithAlsSession(
+          session.session?.id,
+          () =>
+            completeGscOAuthCallback(ctx, {
+              code: query.code,
+              state: query.state,
+              storedState,
+              codeVerifier,
+              projectId,
+              userId,
+            })
+        );
         return redirect(
           `${ctx.config.dashboardUrl}/${organizationId}/${projectId}/settings/gsc`
         );

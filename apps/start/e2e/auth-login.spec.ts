@@ -38,21 +38,50 @@ test('signed-out visitors are sent to /login from every protected route', async 
   ];
   for (const path of protectedPaths) {
     await page.goto(path);
-    await expect(page, `from ${path}`).toHaveURL(/\/login$/);
+    const login = new URL(page.url());
+    expect(login.pathname, `from ${path}`).toBe('/login');
+    const root = `/${seed.organizationId}`;
+    expect(login.searchParams.get('workspace')).toBe(
+      path.startsWith(root) ? seed.organizationId : null
+    );
+    expect(login.searchParams.get('returnTo')).toBe(
+      path.startsWith(`${root}/`) ? path : null
+    );
   }
   await expect(
     page.getByRole('heading', { name: 'Welcome back' })
   ).toBeVisible();
 
-  // The onboarding steps send a signed-out visitor to the sign-up page instead.
-  await page.goto('/onboarding/project');
-  await expect(page).toHaveURL(/\/onboarding$/);
-  await page.goto(`/onboarding/${seed.projects[0]?.id}/connect`);
-  await expect(page).toHaveURL(/\/onboarding$/);
-  await page.goto(`/onboarding/${seed.projects[0]?.id}/verify`);
-  await expect(page).toHaveURL(/\/onboarding$/);
+  const onboarding =
+    process.env.ALLOW_REGISTRATION === 'false' ? '/login' : '/onboarding';
+  const project = seed.projects[0]?.id;
+  for (const step of ['project', `${project}/connect`, `${project}/verify`]) {
+    await page.goto(`/onboarding/${step}`);
+    await expect(page).toHaveURL(onboarding);
+  }
 
   expect(issues.unexpected()).toEqual([]);
+});
+
+test('Organization SSO locates a workspace without starting sign-in', async ({
+  page,
+}) => {
+  await page.setViewportSize(MOBILE_VIEWPORT);
+  await gotoHydrated(page, '/login?workspace=no-such-workspace&error=rejected');
+  await expect(
+    page.getByText(/could not verify your SSO sign-in/i)
+  ).toBeVisible();
+  const button = (name: string) => page.getByRole('button', { name }).click();
+  await button('Organization SSO');
+  const slug = page.getByLabel('Organization slug');
+  await expect(slug).toBeFocused();
+  await slug.fill('missing');
+  await button('Locate');
+  await expect(page.getByText(/Could not find SSO/)).toBeVisible();
+  expect(await hasHorizontalOverflow(page)).toBe(false);
+  await button('Back to sign in');
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.locator('input[name=email]')).toBeVisible();
 });
 
 test('the login form validates before it calls the API', async ({ page }) => {
@@ -172,7 +201,7 @@ test('sign in, land on the organization, then log out from the profile menu', as
   const afterLogout = (await context.cookies()).map((cookie) => cookie.name);
   expect(afterLogout).not.toContain(SESSION_COOKIE);
   await page.goto(`/${seed.organizationId}`);
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL(`/login?workspace=${seed.organizationId}`);
 
   // The server forgot the session too: replaying the old cookie is anonymous.
   const replay = await request.get(`${apiUrl()}/trpc/auth.session`, {

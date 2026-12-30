@@ -39,6 +39,8 @@ export interface AuthConfig {
    */
   allowRegistration: boolean | undefined;
   allowInvitation: boolean | undefined;
+  /** Public callback shared by all workspace OIDC clients. */
+  oidcRedirectUri: string;
   github: OAuthClientConfig;
   google: OAuthClientConfig;
   /** The same Google client, redirected at the Search Console callback. */
