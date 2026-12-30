@@ -6,6 +6,7 @@
 // the four sync inserts here.
 
 import type { ClickHouseSettings } from '@clickhouse/client';
+import { sql } from '@openpanel/db/src/clickhouse/sql';
 import { summarizeGsc } from '@openpanel/shared';
 import { decrypt, encrypt } from '@openpanel/shared/server';
 import { cacheablePerDeps } from '../../cacheable-per-deps';
@@ -332,11 +333,22 @@ export async function syncGscData(
 // Qualify source columns so ClickHouse cannot substitute the SELECT aliases
 // inside aggregate functions. A window can include zero-impression days.
 // UInt64 sums can be quoted in JSONEachRow. Keep the public counts numeric.
-const GSC_METRICS = `
+const GSC_METRICS = sql`
         toFloat64(sum(d.clicks)) as clicks,
         toFloat64(sum(d.impressions)) as impressions,
         ifNotFinite(sum(d.clicks) / sum(d.impressions), 0) as ctr,
         ifNotFinite(sum(d.position * d.impressions) / sum(d.impressions), 0) as position`;
+
+const GSC_DATE_BUCKETS = {
+  day: sql`d.date`,
+  week: sql`toStartOfWeek(d.date)`,
+  month: sql`toStartOfMonth(d.date)`,
+};
+
+function gscDateFilter(projectId: string, startDate: string, endDate: string) {
+  return sql`d.project_id = ${sql.string(projectId)}
+        AND d.date BETWEEN ${sql.date(startDate)} AND ${sql.date(endDate)}`;
+}
 
 export async function getGscOverview(
   deps: ServiceDeps,
@@ -353,27 +365,18 @@ export async function getGscOverview(
     position: number;
   }>
 > {
-  const dateExpr =
-    interval === 'month'
-      ? 'toStartOfMonth(d.date)'
-      : interval === 'week'
-        ? 'toStartOfWeek(d.date)'
-        : 'd.date';
-
+  const dateExpr = GSC_DATE_BUCKETS[interval];
   const ch = deps.ch;
   const result = await ch.query({
-    query: `
+    ...sql`
       SELECT
         ${dateExpr} as date,
         ${GSC_METRICS}
       FROM gsc_daily AS d FINAL
-      WHERE project_id = {projectId: String}
-        AND d.date >= {startDate: String}
-        AND d.date <= {endDate: String}
+      WHERE ${gscDateFilter(projectId, startDate, endDate)}
       GROUP BY ${dateExpr}
       ORDER BY date ASC
-    `,
-    query_params: { projectId, startDate, endDate },
+    `.toStatement(),
     format: 'JSONEachRow',
   });
   return result.json();
@@ -396,19 +399,16 @@ export async function getGscPages(
 > {
   const ch = deps.ch;
   const result = await ch.query({
-    query: `
+    ...sql`
       SELECT
         page,
         ${GSC_METRICS}
       FROM gsc_pages_daily AS d FINAL
-      WHERE project_id = {projectId: String}
-        AND date >= {startDate: String}
-        AND date <= {endDate: String}
+      WHERE ${gscDateFilter(projectId, startDate, endDate)}
       GROUP BY page
       ORDER BY clicks DESC
-      LIMIT {limit: UInt32}
-    `,
-    query_params: { projectId, startDate, endDate, limit },
+      LIMIT ${sql.param('UInt32', limit)}
+    `.toStatement(),
     format: 'JSONEachRow',
     clickhouse_settings: GSC_TOP_N_QUERY_SETTINGS,
   });
@@ -678,19 +678,16 @@ export async function getGscQueries(
 > {
   const ch = deps.ch;
   const result = await ch.query({
-    query: `
+    ...sql`
       SELECT
         query,
         ${GSC_METRICS}
       FROM gsc_queries_daily AS d FINAL
-      WHERE project_id = {projectId: String}
-        AND date >= {startDate: String}
-        AND date <= {endDate: String}
+      WHERE ${gscDateFilter(projectId, startDate, endDate)}
       GROUP BY query
       ORDER BY clicks DESC
-      LIMIT {limit: UInt32}
-    `,
-    query_params: { projectId, startDate, endDate, limit },
+      LIMIT ${sql.param('UInt32', limit)}
+    `.toStatement(),
     format: 'JSONEachRow',
     clickhouse_settings: GSC_TOP_N_QUERY_SETTINGS,
   });

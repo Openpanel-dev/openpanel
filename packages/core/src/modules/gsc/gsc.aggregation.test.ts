@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { createClient } from '@openpanel/db/src/clickhouse/client';
+import { sql } from '@openpanel/db/src/clickhouse/sql';
 import { bootstrapTestDatabases } from '../../../../../test/bootstrap-databases';
 import { TEST_CLICKHOUSE_URL } from '../../../../../test/databases';
 import type { ServiceDeps } from '../../services';
@@ -63,11 +64,9 @@ beforeAll(async () => {
 
 afterAll(async () => {
   for (const [table] of sources) {
-    await ch.command({
-      query:
-        'DELETE FROM {table:Identifier} WHERE project_id = {projectId:String}',
-      query_params: { table, projectId },
-    });
+    await ch.command(
+      sql`DELETE FROM ${sql.identifier(table)} WHERE project_id = ${sql.string(projectId)}`.toStatement()
+    );
   }
   await ch.close();
 });
