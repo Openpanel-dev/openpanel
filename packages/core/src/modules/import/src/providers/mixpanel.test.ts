@@ -177,6 +177,57 @@ describe('mixpanel', () => {
     });
   });
 
+  describe('event properties named like a parameter of the page URL', () => {
+    const transform = (url: string, properties: Record<string, unknown>) =>
+      new MixpanelProvider('pid', {
+        from: '2025-01-01',
+        to: '2025-01-02',
+        serviceAccount: 'sa',
+        serviceSecret: 'ss',
+        projectId: '123',
+        provider: 'mixpanel',
+        type: 'api',
+        mapScreenViewProperty: undefined,
+      }).transformEvent({
+        event: 'Checkout Started',
+        properties: {
+          time: 1_746_097_970,
+          distinct_id: 'user-1',
+          $device_id: 'device-1',
+          $current_url: url,
+          mp_lib: 'web',
+          ...properties,
+        },
+      }).properties;
+
+    it('should keep the value the event was sent with', () => {
+      expect(
+        transform('https://shop.example/buy?plan=pro', {
+          plan: 'free',
+          price: 10,
+        })
+      ).toMatchObject({ plan: 'free', price: '10', '__query.plan': 'pro' });
+    });
+
+    it('should keep the property when both values are equal', () => {
+      expect(
+        transform('https://shop.example/buy?plan=pro', { plan: 'pro' })
+      ).toMatchObject({ plan: 'pro', '__query.plan': 'pro' });
+    });
+
+    it('should drop the property when the parameter is dropped from the URL', () => {
+      const properties = transform(
+        'https://shop.example/buy?token=SENTINEL&contact=sentinel@shop.example&plan=pro',
+        { token: 'SENTINEL', contact: 'sentinel@shop.example', plan: 'free' }
+      );
+
+      expect(JSON.stringify(properties).toLowerCase()).not.toContain(
+        'sentinel'
+      );
+      expect(properties.plan).toBe('free');
+    });
+  });
+
   it('should handle react-native referrer', async () => {
     const provider = new MixpanelProvider('pid', {
       from: '2025-01-01',

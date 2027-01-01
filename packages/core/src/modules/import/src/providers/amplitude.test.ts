@@ -106,6 +106,28 @@ describe('amplitude', () => {
     });
   });
 
+  it('keeps event properties named like a parameter of the page URL', () => {
+    const provider = new AmplitudeProvider('pid', baseConfig);
+
+    const { properties } = provider.transformEvent({
+      event_type: 'Checkout Started',
+      event_properties: {
+        page_url:
+          'https://shop.example/buy?plan=pro&token=SENTINEL&contact=sentinel@shop.example',
+        plan: 'free',
+        token: 'SENTINEL',
+        contact: 'sentinel@shop.example',
+      },
+      user_properties: {},
+      device_id: 'd1',
+      event_time: '2025-02-05 22:58:30.568000',
+      platform: 'Web',
+    });
+
+    expect(properties).toMatchObject({ plan: 'free', '__query.plan': 'pro' });
+    expect(JSON.stringify(properties).toLowerCase()).not.toContain('sentinel');
+  });
+
   it('falls back to amplitude_id for device, device for profile', () => {
     const provider = new AmplitudeProvider('pid', baseConfig);
     const res = provider.transformEvent({
