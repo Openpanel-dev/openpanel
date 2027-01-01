@@ -571,7 +571,8 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
   ): Record<string, any> {
     const strip = new Set([...URL_LIKE_KEYS, 'referrer', '$referrer']);
     const repeatsDroppedParam = (key: string, value: unknown) =>
-      Object.hasOwn(query, key) && isDroppedQueryParam(key, value);
+      Object.hasOwn(query, key) &&
+      (isDroppedQueryParam(key, query[key]) || isDroppedQueryParam(key, value));
     const result: Record<string, any> = {};
 
     for (const [key, value] of Object.entries(props)) {

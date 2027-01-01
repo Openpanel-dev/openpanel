@@ -226,6 +226,20 @@ describe('mixpanel', () => {
       );
       expect(properties.plan).toBe('free');
     });
+
+    it.each([
+      [['sentinel@shop.example']],
+      ['["sentinel@shop.example"]'],
+      [{ email: 'sentinel@shop.example' }],
+    ])('should drop a dropped parameter repeated as %j', (contact) => {
+      const properties = transform(
+        'https://shop.example/buy?contact=sentinel@shop.example',
+        { contact, price: 10 }
+      );
+
+      expect(JSON.stringify(properties)).not.toContain('sentinel');
+      expect(properties.price).toBe('10');
+    });
   });
 
   it('should handle react-native referrer', async () => {

@@ -128,6 +128,30 @@ describe('amplitude', () => {
     expect(JSON.stringify(properties).toLowerCase()).not.toContain('sentinel');
   });
 
+  it.each([
+    [['sentinel@shop.example']],
+    ['["sentinel@shop.example"]'],
+    [{ email: 'sentinel@shop.example' }],
+  ])('drops a dropped parameter repeated as %j', (contact) => {
+    const provider = new AmplitudeProvider('pid', baseConfig);
+
+    const { properties } = provider.transformEvent({
+      event_type: 'Checkout Started',
+      event_properties: {
+        page_url: 'https://shop.example/buy?contact=sentinel@shop.example',
+        contact,
+        price: 10,
+      },
+      user_properties: {},
+      device_id: 'd1',
+      event_time: '2025-02-05 22:58:30.568000',
+      platform: 'Web',
+    });
+
+    expect(JSON.stringify(properties)).not.toContain('sentinel');
+    expect(properties.price).toBe('10');
+  });
+
   it('falls back to amplitude_id for device, device for profile', () => {
     const provider = new AmplitudeProvider('pid', baseConfig);
     const res = provider.transformEvent({

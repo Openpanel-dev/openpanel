@@ -684,7 +684,9 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
       'current_domain',
     ];
     const repeatsDroppedParam = (key: string, value: unknown) =>
-      Object.hasOwn(searchParams, key) && isDroppedQueryParam(key, value);
+      Object.hasOwn(searchParams, key) &&
+      (isDroppedQueryParam(key, searchParams[key]) ||
+        isDroppedQueryParam(key, value));
     const filtered = Object.fromEntries(
       Object.entries(properties).filter(
         ([key, value]) =>
