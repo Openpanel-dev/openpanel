@@ -11,6 +11,7 @@ import {
 } from '../../../../shared/parse-referrer';
 import type { IClickhouseEvent } from '../../../event/event.service';
 import {
+  isDroppedQueryParam,
   sanitizeQueryRecord,
   sanitizeTrackedProperties,
   sanitizeTrackedUrl,
@@ -447,8 +448,8 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
     let path = '';
     let origin = '';
     let query: Record<string, string> = {};
-    // Names what to strip from the properties below; only the sanitized query
-    // is stored.
+    // Finds properties that repeat a dropped parameter; only the sanitized
+    // query is stored.
     let rawQuery: Record<string, string> = {};
 
     if (fullUrl) {
@@ -681,11 +682,19 @@ export class MixpanelProvider extends BaseImportProvider<MixpanelRawEvent> {
       'current_url_protocol',
       'current_url_search',
       'current_domain',
-      ...Object.keys(searchParams),
     ];
+    const repeatsDroppedParam = (key: string, value: unknown) =>
+      Object.hasOwn(searchParams, key) &&
+      (isDroppedQueryParam(key, searchParams[key]) ||
+        isDroppedQueryParam(key, value));
     const filtered = Object.fromEntries(
       Object.entries(properties).filter(
-        ([key]) => !(key.match(/^(\$|mp_|utm_)/) || strip.includes(key))
+        ([key, value]) =>
+          !(
+            key.match(/^(\$|mp_|utm_)/) ||
+            strip.includes(key) ||
+            repeatsDroppedParam(key, value)
+          )
       )
     );
 

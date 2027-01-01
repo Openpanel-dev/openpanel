@@ -14,6 +14,7 @@ import {
 } from '../../../../shared/parse-referrer';
 import type { IClickhouseEvent } from '../../../event/event.service';
 import {
+  isDroppedQueryParam,
   sanitizeTrackedProperties,
   sanitizeTrackedUrl,
   toOriginAndPath,
@@ -323,8 +324,8 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
     let path = '';
     let origin = '';
     let query: Record<string, string> = {};
-    // Names what to strip from the properties below; only the sanitized query
-    // is stored.
+    // Finds properties that repeat a dropped parameter; only the sanitized
+    // query is stored.
     let rawQuery: Record<string, string> = {};
     if (rawUrl) {
       const parsed = parsePath(sanitizeTrackedUrl(rawUrl));
@@ -561,23 +562,21 @@ export class AmplitudeProvider extends BaseImportProvider<AmplitudeRawEvent> {
 
   /**
    * Build the OpenPanel properties bag from Amplitude event_properties: drop
-   * keys already represented elsewhere (URLs, query params) and parse
+   * keys already represented elsewhere (URLs, referrer) and parse
    * stringified JSON so toDots() can flatten nested structures.
    */
   private buildProperties(
     props: Record<string, unknown>,
     query: Record<string, string>
   ): Record<string, any> {
-    const strip = new Set([
-      ...URL_LIKE_KEYS,
-      'referrer',
-      '$referrer',
-      ...Object.keys(query),
-    ]);
+    const strip = new Set([...URL_LIKE_KEYS, 'referrer', '$referrer']);
+    const repeatsDroppedParam = (key: string, value: unknown) =>
+      Object.hasOwn(query, key) &&
+      (isDroppedQueryParam(key, query[key]) || isDroppedQueryParam(key, value));
     const result: Record<string, any> = {};
 
     for (const [key, value] of Object.entries(props)) {
-      if (strip.has(key) || value == null) {
+      if (strip.has(key) || value == null || repeatsDroppedParam(key, value)) {
         continue;
       }
       if (
