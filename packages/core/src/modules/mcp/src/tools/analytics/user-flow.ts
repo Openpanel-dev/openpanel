@@ -2,9 +2,9 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { getUserFlowCore } from '../../../../chart/sankey.service';
 import {
+  localDays,
   type McpToolDeps,
   projectIdSchema,
-  resolveDateRange,
   resolveProjectId,
   table,
   withErrorHandling,
@@ -74,7 +74,7 @@ export function registerUserFlowTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await localDays(deps, projectId, sd, ed);
         const take = limit ?? DEFAULT_FLOW_NODES;
         const flow = await getUserFlowCore(deps, {
           projectId,

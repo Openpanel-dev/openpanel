@@ -3,9 +3,9 @@ import { z } from 'zod';
 import type { TrafficColumn } from '../../../../overview/overview.service';
 import { getTrafficBreakdownCore } from '../../../../overview/overview.service';
 import {
+  localDays,
   type McpToolDeps,
   projectIdSchema,
-  resolveDateRange,
   resolveProjectId,
   table,
   withErrorHandling,
@@ -91,7 +91,7 @@ export function registerTrafficTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await localDays(deps, projectId, sd, ed);
         const rows = await getTrafficBreakdownCore(deps, {
           projectId,
           startDate,
@@ -128,7 +128,7 @@ export function registerTrafficTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await localDays(deps, projectId, sd, ed);
         const rows = await getTrafficBreakdownCore(deps, {
           projectId,
           startDate,
@@ -167,7 +167,7 @@ export function registerTrafficTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await localDays(deps, projectId, sd, ed);
         const rows = await getTrafficBreakdownCore(deps, {
           projectId,
           startDate,

@@ -6,6 +6,7 @@ import {
   projectIdSchema,
   resolveProjectId,
   table,
+  utcBounds,
   withErrorHandling,
   zDateRange,
   zLimit,
@@ -80,6 +81,7 @@ export function registerEventTools(
         const take = input.limit ?? DEFAULT_EVENT_LIMIT;
         const events = await queryEventsCore(deps, {
           ...input,
+          ...(await utcBounds(deps, projectId, input.startDate, input.endDate)),
           projectId,
           limit: take + 1,
         });
