@@ -139,6 +139,24 @@ describe('dates in the organization timezone', () => {
     });
   });
 
+  it.each([
+    '2026-07-01T12:00:00.000Z',
+    '2026-12-15T12:00:00.000Z',
+  ])('starts a day with two midnights at the first one, on %s', async (now) => {
+    setSystemTime(new Date(now));
+    expect(
+      await utcBounds(
+        depsIn('America/Havana'),
+        'proj-abc',
+        '2027-11-07',
+        '2027-11-07'
+      )
+    ).toEqual({
+      startDate: '2027-11-07 04:00:00',
+      endDate: '2027-11-08 04:59:59',
+    });
+  });
+
   it('defaults UTC bounds to the last 30 local days', async () => {
     expect(await utcBounds(depsIn('Europe/Paris'), 'proj-abc')).toEqual({
       startDate: '2026-02-27 23:00:00',

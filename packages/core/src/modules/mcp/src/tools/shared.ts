@@ -129,8 +129,15 @@ function toUtcBoundary(
   if (!day.isValid) {
     return value;
   }
-  const edge = boundary === 'start' ? day.startOf('day') : day.endOf('day');
-  return formatClickhouseDate(edge.toJSDate());
+  if (boundary === 'end') {
+    return formatClickhouseDate(day.endOf('day').toJSDate());
+  }
+  // Midnight happens twice when clocks go back then; the day starts at the first.
+  const midnights = day
+    .startOf('day')
+    .getPossibleOffsets()
+    .map((midnight) => midnight.toMillis());
+  return formatClickhouseDate(new Date(Math.min(...midnights)));
 }
 
 /**
