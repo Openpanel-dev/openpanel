@@ -1,6 +1,9 @@
+import { DateTime } from '@openpanel/shared';
 import { z } from 'zod';
 import type { ServiceDeps, Services } from '../../../../services';
+import { formatClickhouseDate } from '../../../../shared/ch-dates';
 import { classifyDriverError } from '../../../../shared/driver-errors';
+import { getSettingsForProject } from '../../../organization/organization.service';
 import { resolveClientProjectId } from '../../../project/project.service';
 import type { McpAuthContext } from '../auth';
 
@@ -71,15 +74,70 @@ export const zDateRange = {
     ),
 };
 
+const DATE_FORMAT = 'yyyy-MM-dd';
+const DEFAULT_RANGE_DAYS = 30;
+
 export function resolveDateRange(
   startDate?: string,
-  endDate?: string
+  endDate?: string,
+  timezone = 'UTC'
 ): { startDate: string; endDate: string } {
-  const end = endDate ?? new Date().toISOString().slice(0, 10);
-  const start =
-    startDate ??
-    new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
-  return { startDate: start, endDate: end };
+  const today = DateTime.now().setZone(timezone);
+  return {
+    startDate:
+      startDate ??
+      today.minus({ days: DEFAULT_RANGE_DAYS }).toFormat(DATE_FORMAT),
+    endDate: endDate ?? today.toFormat(DATE_FORMAT),
+  };
+}
+
+/** For queries that run in the organization's timezone. */
+export async function localDays(
+  deps: ServiceDeps,
+  projectId: string,
+  startDate?: string,
+  endDate?: string
+) {
+  if (startDate && endDate) {
+    return { startDate, endDate };
+  }
+  const { timezone } = await getSettingsForProject(deps, projectId);
+  return resolveDateRange(startDate, endDate, timezone);
+}
+
+/** For queries that run in UTC, where the organization's day starts at another hour. */
+export async function utcBounds(
+  deps: ServiceDeps,
+  projectId: string,
+  startDate?: string,
+  endDate?: string
+) {
+  const { timezone } = await getSettingsForProject(deps, projectId);
+  const range = resolveDateRange(startDate, endDate, timezone);
+  return {
+    startDate: toUtcBoundary(range.startDate, 'start', timezone),
+    endDate: toUtcBoundary(range.endDate, 'end', timezone),
+  };
+}
+
+function toUtcBoundary(
+  value: string,
+  boundary: 'start' | 'end',
+  timezone: string
+): string {
+  const day = DateTime.fromFormat(value, DATE_FORMAT, { zone: timezone });
+  if (!day.isValid) {
+    return value;
+  }
+  if (boundary === 'end') {
+    return formatClickhouseDate(day.endOf('day').toJSDate());
+  }
+  // Midnight happens twice when clocks go back then; the day starts at the first.
+  const midnights = day
+    .startOf('day')
+    .getPossibleOffsets()
+    .map((midnight) => midnight.toMillis());
+  return formatClickhouseDate(new Date(Math.min(...midnights)));
 }
 
 /**

@@ -99,7 +99,16 @@ const READ_CTX = {
 const TOOLS: McpToolDeps = {
   context: READ_CTX,
   dbJsonNull: null,
-  deps: { logger: noopLogger } as unknown as ServiceDeps,
+  deps: {
+    logger: noopLogger,
+    db: {
+      project: {
+        findUniqueOrThrow: async () => ({
+          organization: { id: 'org-1', timezone: 'Pacific/Honolulu' },
+        }),
+      },
+    },
+  } as unknown as ServiceDeps,
   services: {} as McpToolDeps['services'],
 };
 
@@ -179,6 +188,26 @@ describe('get_page_conversions — output structure', () => {
 });
 
 describe('get_page_conversions — arguments forwarding', () => {
+  it('passes a day of the organization timezone as UTC bounds', async () => {
+    mockGetPageConversionsCore.mockResolvedValue([]);
+    const server = makeServer();
+    registerPageConversionTools(server as any, TOOLS);
+
+    await server.invoke({
+      conversionEvent: 'purchase',
+      startDate: '2026-11-30',
+      endDate: '2026-11-30',
+    });
+
+    expect(mockGetPageConversionsCore).toHaveBeenCalledWith(
+      TOOLS.deps,
+      expect.objectContaining({
+        startDate: '2026-11-30 10:00:00',
+        endDate: '2026-12-01 09:59:59',
+      })
+    );
+  });
+
   it('passes conversionEvent to core function', async () => {
     mockGetPageConversionsCore.mockResolvedValue([]);
 

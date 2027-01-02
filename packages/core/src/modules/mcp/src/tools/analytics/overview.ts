@@ -3,10 +3,10 @@ import { z } from 'zod';
 import { countTimeBuckets } from '../../../../../shared/time-buckets';
 import { getAnalyticsOverviewCore } from '../../../../overview/overview.service';
 import {
+  localDays,
   MAX_SERIES_POINTS,
   type McpToolDeps,
   projectIdSchema,
-  resolveDateRange,
   resolveProjectId,
   table,
   withErrorHandling,
@@ -98,7 +98,7 @@ export function registerOverviewTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await localDays(deps, projectId, sd, ed);
         const fitted = fitInterval(interval ?? 'day', startDate, endDate);
 
         const result = await getAnalyticsOverviewCore(deps, {

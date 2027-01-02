@@ -761,6 +761,43 @@ describe('a date-only endDate includes that day', () => {
     );
   });
 
+  it('reads that day in the organization timezone in every tool', async () => {
+    const setTimezone = (timezone: string) =>
+      TOOLS.deps.db.organization.update({
+        where: { id: TEST_ORG_ID },
+        data: { timezone },
+      });
+    const server = makeServer();
+    registerEventTools(server as any, TOOLS);
+    registerSessionTools(server as any, TOOLS);
+    registerPageTools(server as any, TOOLS);
+    registerTrafficTools(server as any, TOOLS);
+    const countRows = (startDate: string, endDate: string) =>
+      Promise.all(
+        [
+          'query_events',
+          'query_sessions',
+          'get_top_pages',
+          'get_country_breakdown',
+        ].map(async (name) => {
+          const input = { projectId: TEST_PROJECT_ID, startDate, endDate };
+          return rowsOf(await server.invoke(name, input)).length;
+        })
+      );
+
+    // Charlie's events are at noon UTC, already the next day at UTC+14.
+    const nextDay = new Date(Date.parse(CHARLIE_DAY) + 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    await setTimezone('Pacific/Kiritimati');
+    try {
+      expect(await countRows(CHARLIE_DAY, CHARLIE_DAY)).toEqual([0, 0, 0, 0]);
+      expect(await countRows(nextDay, nextDay)).toEqual([5, 1, 1, 1]);
+    } finally {
+      await setTimezone('UTC');
+    }
+  });
+
   it('get_funnel counts a conversion on a single day', async () => {
     const server = makeServer();
     registerFunnelTools(server as any, TOOLS);

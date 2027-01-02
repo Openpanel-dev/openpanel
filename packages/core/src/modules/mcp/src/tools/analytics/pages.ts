@@ -5,9 +5,9 @@ import {
   getTopPagesCore,
 } from '../../../../overview/pages.service';
 import {
+  localDays,
   type McpToolDeps,
   projectIdSchema,
-  resolveDateRange,
   resolveProjectId,
   table,
   withErrorHandling,
@@ -67,7 +67,7 @@ export function registerPageTools(
     async ({ projectId: inputProjectId, startDate: sd, endDate: ed, limit }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await localDays(deps, projectId, sd, ed);
         const take = limit ?? DEFAULT_PAGE_LIMIT;
         const rows = await getTopPagesCore(deps, {
           projectId,
@@ -101,7 +101,7 @@ export function registerPageTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await localDays(deps, projectId, sd, ed);
         const take = limit ?? DEFAULT_PAGE_LIMIT;
         const rows = await getEntryExitPagesCore(deps, {
           projectId,

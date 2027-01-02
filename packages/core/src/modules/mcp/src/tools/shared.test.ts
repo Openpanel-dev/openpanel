@@ -9,7 +9,14 @@ import {
 import type { ServiceDeps } from '../../../../services';
 import { resolveClientProjectId } from '../../../project/project.service';
 import type { McpAuthContext } from '../auth';
-import { MAX_RESPONSE_CHARS, resolveDateRange, table, toText } from './shared';
+import {
+  localDays,
+  MAX_RESPONSE_CHARS,
+  resolveDateRange,
+  table,
+  toText,
+  utcBounds,
+} from './shared';
 
 const noop = () => undefined;
 /** Neither subject under test here touches a connection: `resolveClientProjectId`
@@ -67,6 +74,107 @@ describe('resolveDateRange', () => {
     const result = resolveDateRange();
     expect(result.endDate).toBe('2024-03-15');
     expect(result.startDate).toBe('2024-02-14');
+  });
+});
+
+describe('dates in the organization timezone', () => {
+  const depsIn = (timezone: string | null) =>
+    ({
+      ...deps,
+      db: {
+        project: {
+          findUniqueOrThrow: async () => ({
+            organization: { id: 'org-1', timezone },
+          }),
+        },
+      },
+    }) as unknown as ServiceDeps;
+
+  // 00:30 on 30 March in Paris, the night after clocks went forward.
+  beforeEach(() => {
+    setSystemTime(new Date('2026-03-29T22:30:00.000Z'));
+  });
+
+  afterEach(() => {
+    setSystemTime();
+  });
+
+  it('defaults to the last 30 local days', async () => {
+    expect(await localDays(depsIn('Europe/Paris'), 'proj-abc')).toEqual({
+      startDate: '2026-02-28',
+      endDate: '2026-03-30',
+    });
+    expect(await localDays(depsIn(null), 'proj-abc')).toEqual({
+      startDate: '2026-02-27',
+      endDate: '2026-03-29',
+    });
+  });
+
+  it.each([
+    ['UTC', '2026-11-30', '2026-11-30 00:00:00', '2026-11-30 23:59:59'],
+    [null, '2026-11-30', '2026-11-30 00:00:00', '2026-11-30 23:59:59'],
+    [
+      'Pacific/Honolulu',
+      '2026-11-30',
+      '2026-11-30 10:00:00',
+      '2026-12-01 09:59:59',
+    ],
+    // 23 hours long, then 25.
+    [
+      'Europe/Paris',
+      '2026-03-29',
+      '2026-03-28 23:00:00',
+      '2026-03-29 21:59:59',
+    ],
+    [
+      'Europe/Paris',
+      '2026-10-25',
+      '2026-10-24 22:00:00',
+      '2026-10-25 22:59:59',
+    ],
+  ])('%s: %s is one whole day in UTC', async (timezone, day, startDate, endDate) => {
+    expect(await utcBounds(depsIn(timezone), 'proj-abc', day, day)).toEqual({
+      startDate,
+      endDate,
+    });
+  });
+
+  it.each([
+    '2026-07-01T12:00:00.000Z',
+    '2026-12-15T12:00:00.000Z',
+  ])('starts a day with two midnights at the first one, on %s', async (now) => {
+    setSystemTime(new Date(now));
+    expect(
+      await utcBounds(
+        depsIn('America/Havana'),
+        'proj-abc',
+        '2027-11-07',
+        '2027-11-07'
+      )
+    ).toEqual({
+      startDate: '2027-11-07 04:00:00',
+      endDate: '2027-11-08 04:59:59',
+    });
+  });
+
+  it('defaults UTC bounds to the last 30 local days', async () => {
+    expect(await utcBounds(depsIn('Europe/Paris'), 'proj-abc')).toEqual({
+      startDate: '2026-02-27 23:00:00',
+      endDate: '2026-03-30 21:59:59',
+    });
+  });
+
+  it('leaves a full timestamp as it is', async () => {
+    const startDate = '2026-11-30T06:15:00-10:00';
+    const endDate = '2026-12-01 03:00:00';
+    expect(
+      await utcBounds(
+        depsIn('Pacific/Honolulu'),
+        'proj-abc',
+        startDate,
+        endDate
+      )
+    ).toEqual({ startDate, endDate });
   });
 });
 

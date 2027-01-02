@@ -3,9 +3,9 @@ import { z } from 'zod';
 import { getFunnelCore } from '../../../../chart/funnel.service';
 import { zTimeToConvertAggregation } from '../../../../report/report.constants';
 import {
+  localDays,
   type McpToolDeps,
   projectIdSchema,
-  resolveDateRange,
   resolveProjectId,
   withErrorHandling,
   zDateRange,
@@ -61,7 +61,7 @@ export function registerFunnelTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await localDays(deps, projectId, sd, ed);
         return getFunnelCore(deps, {
           projectId,
           startDate,

@@ -4,9 +4,9 @@ import { getPageConversionsCore } from '../../../../overview/pages.service';
 import {
   type McpToolDeps,
   projectIdSchema,
-  resolveDateRange,
   resolveProjectId,
   table,
+  utcBounds,
   withErrorHandling,
   zDateRange,
   zLimit,
@@ -51,7 +51,7 @@ export function registerPageConversionTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
+        const { startDate, endDate } = await utcBounds(deps, projectId, sd, ed);
         const take = limit ?? DEFAULT_CONVERSION_LIMIT;
         const pages = await getPageConversionsCore(deps, {
           projectId,

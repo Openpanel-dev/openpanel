@@ -7,6 +7,7 @@ import {
   projectIdSchema,
   resolveProjectId,
   table,
+  utcBounds,
   withErrorHandling,
   zDateRange,
   zLimit,
@@ -61,6 +62,7 @@ export function registerSessionTools(
         const take = input.limit ?? DEFAULT_SESSION_LIMIT;
         const sessions = await querySessionsCore(deps, {
           ...input,
+          ...(await utcBounds(deps, projectId, input.startDate, input.endDate)),
           projectId,
           limit: take + 1,
         });

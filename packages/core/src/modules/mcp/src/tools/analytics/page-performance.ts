@@ -69,8 +69,8 @@ export function registerPagePerformanceTools(
     }) =>
       withErrorHandling(deps, async () => {
         const projectId = await resolveProjectId(deps, context, inputProjectId);
-        const { startDate, endDate } = resolveDateRange(sd, ed);
         const { timezone } = await getSettingsForProject(deps, projectId);
+        const { startDate, endDate } = resolveDateRange(sd, ed, timezone);
         const pages = await services.pages.getTopPages({
           projectId,
           startDate,
